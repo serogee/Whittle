@@ -1,0 +1,42 @@
+# Whittle
+
+Offline Android file manager built with Flutter and Dart, focused on calm, reversible file cleanup.
+
+## Highlights
+
+- **100% Offline**: No accounts, no cloud sync, and no `INTERNET` permission in `AndroidManifest.xml`.
+- **Safe Until Final Review**: Every `Move`, `Discard`, and `Keep` decision is queued in local SQLite until confirmed via **Apply changes**.
+- **Files with Folder Tabs**: Browse accessible MediaStore collections and Storage Access Framework (SAF) folders across independent tabs with search, sort, list/grid views, rename, new folders, multi-select copy/move between tabs, and **Clean**.
+- **Fast Cleanup & Exact Duplicate Images**: Filter by folder (this folder only or recursive), file type (Simple categories & Advanced formats), modified date range, or newest-first item limit. Includes byte-identical duplicate image detection (`size → SHA-256 → byte-by-byte`).
+- **Interchangeable Gallery & Individual Review**: Tap tiles in a grid to cycle marks, long-press to inspect one file at a time with swipe gestures, full-screen preview, 1-tap Move preset chips, and unified persistent Undo.
+- **Interactive Onboarding & Rive Motion**: 4-step first-launch walkthrough with a practice swipe card, storage permission checklist, and lightweight Rive animations in `assets/rive/`.
+
+## Requirements
+
+- Flutter SDK `3.47+` (Dart `3.13+`)
+- Android SDK (API 24+ / Android 7.0+) & JDK 17+
+
+## Run Locally
+
+```bash
+flutter pub get
+flutter test
+flutter run --release
+```
+
+> Tip: You can toggle **Demo Sandbox Mode** in onboarding or Settings to test every workflow safely with sample files before granting access to real folders.
+
+## Project Structure
+
+```text
+lib/
+  domain/      # File classifier, filter engine, duplicate scanner, session engine
+  data/        # SQLite persistence (sqflite), Android & Demo storage gateways
+  features/    # Onboarding, Files, Fast Cleanup, Duplicates, Sessions, Review, Settings
+  theme/       # Adaptive Light/Dark design tokens and motion curves
+  widgets/     # Reusable UI primitives, previews, and Rive animation wrappers
+android/       # Kotlin MediaStore + SAF platform channel bridge & adaptive icons
+assets/        # Compiled .riv animations and brand logo SVG/PNG
+rive_src/      # Source RML files for all Rive animations
+test/          # Unit and widget test suite
+```
