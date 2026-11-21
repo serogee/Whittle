@@ -1,0 +1,121 @@
+<Rive version="1" kind="fragment">
+    <Artboard defaultStateMachineId="0:10" styleId="0:5" width="220" height="220" name="ScanRadar" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <!-- Center icon pair -->
+        <Shape x="114" y="112" name="DocFront" id="0:20">
+            <Rectangle originX="0.5" originY="0.5" width="38" height="46" cornerRadiusTL="8" name="FrontRect"/>
+            <Fill name="FrontFill">
+                <SolidColor colorValue="FF007AFF" name="Blue"/>
+            </Fill>
+        </Shape>
+        <Shape x="104" y="104" name="DocBack" id="0:21">
+            <Rectangle originX="0.5" originY="0.5" width="38" height="46" cornerRadiusTL="8" name="BackRect"/>
+            <Fill name="BackFill">
+                <SolidColor colorValue="885AC8FA" name="SoftBlue"/>
+            </Fill>
+        </Shape>
+
+        <!-- Progress arc driven by BlendState1DInput progress (0..100) -->
+        <Shape x="110" y="110" rotation="-1.5707963" name="ProgressRing" id="0:22">
+            <Ellipse originX="0.5" originY="0.5" width="166" height="166" name="ProgressEllipse"/>
+            <Stroke thickness="6" cap="round" name="ProgressStroke">
+                <SolidColor colorValue="FF007AFF" name="ProgressColor"/>
+                <TrimPath start="0" end="0" offset="0" modeValue="sequential" id="0:23"/>
+            </Stroke>
+        </Shape>
+
+        <!-- Sweeping radar arc -->
+        <Shape x="110" y="110" name="SweepArc" id="0:24">
+            <Ellipse originX="0.5" originY="0.5" width="144" height="144" name="SweepEllipse"/>
+            <Stroke thickness="10" cap="round" name="SweepStroke">
+                <SolidColor colorValue="44007AFF" name="SweepColor"/>
+                <TrimPath start="0" end="0.24" offset="0" modeValue="sequential"/>
+            </Stroke>
+        </Shape>
+
+        <!-- Concentric reference rings -->
+        <Shape x="110" y="110" name="RingOuter" id="0:25">
+            <Ellipse originX="0.5" originY="0.5" width="166" height="166" name="OuterCircle"/>
+            <Stroke thickness="2" name="OuterStroke">
+                <SolidColor colorValue="24007AFF" name="OuterColor"/>
+            </Stroke>
+        </Shape>
+        <Shape x="110" y="110" name="RingMid" id="0:26">
+            <Ellipse originX="0.5" originY="0.5" width="118" height="118" name="MidCircle"/>
+            <Stroke thickness="1.5" name="MidStroke">
+                <SolidColor colorValue="20007AFF" name="MidColor"/>
+            </Stroke>
+        </Shape>
+
+        <StateMachine name="ScanSM" id="0:10">
+            <StateMachineNumber name="progress" id="0:11"/>
+            <StateMachineBool name="isScanning" value="true" id="0:12"/>
+
+            <StateMachineLayer name="SweepLayer" id="0:13">
+                <AnyState x="440" y="-100"/>
+                <ExitState x="600" y="-100"/>
+                <EntryState x="0" y="0">
+                    <StateTransition stateToId="0:14"/>
+                </EntryState>
+                <AnimationState x="160" y="0" animationId="0:30" id="0:14">
+                    <StateTransition stateToId="0:15" duration="150">
+                        <TransitionBoolCondition inputId="0:12" opValue="equal"/>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="360" y="0" animationId="0:31" id="0:15">
+                    <StateTransition stateToId="0:14" duration="150">
+                        <TransitionBoolCondition inputId="0:12" opValue="notEqual"/>
+                    </StateTransition>
+                </AnimationState>
+            </StateMachineLayer>
+
+            <StateMachineLayer name="ProgressLayer" id="0:16">
+                <AnyState x="440" y="140"/>
+                <ExitState x="600" y="140"/>
+                <EntryState x="0" y="140">
+                    <StateTransition stateToId="0:17"/>
+                </EntryState>
+                <BlendState1DInput x="200" y="140" inputId="0:11" id="0:17">
+                    <BlendAnimation1D animationId="0:32" value="0"/>
+                    <BlendAnimation1D animationId="0:33" value="100"/>
+                </BlendState1DInput>
+            </StateMachineLayer>
+        </StateMachine>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Idle" id="0:30">
+            <KeyedObject objectId="0:24">
+                <KeyedProperty property="opacity">
+                    <KeyFrameDouble value="0.25" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="loop" duration="90" name="Sweep" id="0:31">
+            <KeyedObject objectId="0:24">
+                <KeyedProperty property="opacity">
+                    <KeyFrameDouble value="1" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="rotation">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                    <KeyFrameDouble value="6.2831855" frame="90" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Progress0" id="0:32">
+            <KeyedObject objectId="0:23">
+                <KeyedProperty property="end">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Progress100" id="0:33">
+            <KeyedObject objectId="0:23">
+                <KeyedProperty property="end">
+                    <KeyFrameDouble value="1" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+</Rive>

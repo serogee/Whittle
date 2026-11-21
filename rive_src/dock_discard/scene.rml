@@ -1,0 +1,79 @@
+<Rive version="1" kind="fragment">
+    <Artboard defaultStateMachineId="0:10" styleId="0:5" width="48" height="48" name="DockDiscard" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <Node x="14" y="15" name="LidPivot" id="0:20">
+            <Shape x="10" y="0" name="LidBar" id="0:21">
+                <Rectangle originX="0.5" originY="0.5" width="24" height="3.5" cornerRadiusTL="2" name="LidRect"/>
+                <Fill name="LidFill">
+                    <SolidColor colorValue="FFFF3B30" name="LidColor"/>
+                </Fill>
+            </Shape>
+            <Shape x="10" y="-3.5" name="LidHandle" id="0:22">
+                <Rectangle originX="0.5" originY="0.5" width="9" height="3" cornerRadiusTL="1.5" name="HandleRect"/>
+                <Fill name="HandleFill">
+                    <SolidColor colorValue="FFFF3B30" name="HandleColor"/>
+                </Fill>
+            </Shape>
+        </Node>
+
+        <Shape x="24" y="29" name="BinBody" id="0:23">
+            <Rectangle originX="0.5" originY="0.5" width="20" height="20" cornerRadiusTL="2" cornerRadiusTR="2" cornerRadiusBL="5" cornerRadiusBR="5" linkCornerRadius="false" name="BodyRect"/>
+            <Stroke thickness="2.8" cap="round" join="round" name="BodyStroke">
+                <SolidColor colorValue="FFFF3B30" name="BodyColor"/>
+            </Stroke>
+        </Shape>
+
+        <StateMachine name="DockSM" id="0:10">
+            <StateMachineTrigger name="pressed" id="0:11"/>
+            <StateMachineLayer name="Layer 1" id="0:12">
+                <AnyState x="440" y="-100"/>
+                <ExitState x="600" y="-100"/>
+                <EntryState x="0" y="0">
+                    <StateTransition stateToId="0:13"/>
+                </EntryState>
+                <AnimationState x="160" y="0" animationId="0:30" id="0:13">
+                    <StateTransition stateToId="0:14" duration="0">
+                        <TransitionTriggerCondition inputId="0:11"/>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="360" y="0" animationId="0:31" reset="true" id="0:14">
+                    <StateTransition stateToId="0:13" exitTime="100" enableExitTime="true" exitTimeIsPercetange="true" duration="80"/>
+                </AnimationState>
+            </StateMachineLayer>
+        </StateMachine>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Idle" id="0:30">
+            <KeyedObject objectId="0:20">
+                <KeyedProperty property="rotation">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="y">
+                    <KeyFrameDouble value="15" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="18" name="LidTilt" id="0:31">
+            <KeyedObject objectId="0:20">
+                <KeyedProperty property="rotation">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="-0.45" frame="9" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.4" y1="0" x2="0.2" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="0" frame="18" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="y">
+                    <KeyFrameDouble value="15" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="12.5" frame="9" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.4" y1="0" x2="0.2" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="15" frame="18" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+</Rive>

@@ -1,0 +1,162 @@
+<Rive version="1" kind="fragment">
+    <Artboard defaultStateMachineId="0:10" styleId="0:5" width="220" height="220" name="AccessVault" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <!-- Front to back draw order -->
+        <Node x="148" y="72" opacity="0" name="CheckBadge" id="0:25">
+            <Shape x="0" y="0" name="CheckMark" id="0:26">
+                <PointsPath isClosed="false" isClockwise="true" name="CheckPath">
+                    <StraightVertex x="-7" y="1"/>
+                    <StraightVertex x="-1" y="7"/>
+                    <StraightVertex x="9" y="-6"/>
+                </PointsPath>
+                <Stroke thickness="3.5" cap="round" join="round" name="CheckStroke">
+                    <SolidColor colorValue="FFFFFFFF" name="White"/>
+                </Stroke>
+            </Shape>
+            <Shape x="0" y="0" name="BadgeCircle" id="0:27">
+                <Ellipse originX="0.5" originY="0.5" width="38" height="38" name="BadgeEllipse"/>
+                <Fill name="BadgeFill">
+                    <SolidColor colorValue="FF28A745" name="KeepGreen"/>
+                </Fill>
+            </Shape>
+        </Node>
+
+        <Node x="110" y="112" name="FolderEmblem" id="0:20">
+            <Shape x="0" y="8" name="FolderFront" id="0:21">
+                <Rectangle originX="0.5" originY="0.5" width="84" height="56" cornerRadiusTL="14" name="FrontRect"/>
+                <Fill name="FrontFill">
+                    <SolidColor colorValue="FF007AFF" name="AppleBlue"/>
+                </Fill>
+            </Shape>
+            <Shape x="-20" y="-22" name="FolderTab" id="0:22">
+                <Rectangle originX="0.5" originY="0.5" width="36" height="22" cornerRadiusTL="8" name="TabRect"/>
+                <Fill name="TabFill">
+                    <SolidColor colorValue="FF5AC8FA" name="LightBlue"/>
+                </Fill>
+            </Shape>
+            <Shape x="0" y="-4" name="FolderBack" id="0:23">
+                <Rectangle originX="0.5" originY="0.5" width="78" height="38" cornerRadiusTL="12" name="BackRect"/>
+                <Fill name="BackFill">
+                    <SolidColor colorValue="FF5AC8FA" name="BackBlue"/>
+                </Fill>
+            </Shape>
+        </Node>
+
+        <Shape x="110" y="110" name="InnerPlate" id="0:24">
+            <Ellipse originX="0.5" originY="0.5" width="146" height="146" name="PlateCircle"/>
+            <Fill name="PlateFill">
+                <SolidColor colorValue="24007AFF" name="PlateTint"/>
+            </Fill>
+            <Stroke thickness="1.5" name="PlateBorder">
+                <SolidColor colorValue="38007AFF" name="PlateBorderColor"/>
+            </Stroke>
+        </Shape>
+
+        <Shape x="110" y="110" name="OuterAura" id="0:28">
+            <Ellipse originX="0.5" originY="0.5" width="188" height="188" name="AuraCircle"/>
+            <Fill name="AuraFill">
+                <SolidColor colorValue="14007AFF" name="AuraTint"/>
+            </Fill>
+        </Shape>
+
+        <StateMachine name="VaultSM" id="0:10">
+            <StateMachineBool name="isUnlocked" id="0:11"/>
+            <StateMachineLayer name="FloatLayer" id="0:12">
+                <AnyState x="440" y="-100"/>
+                <ExitState x="600" y="-100"/>
+                <EntryState x="0" y="0">
+                    <StateTransition stateToId="0:13"/>
+                </EntryState>
+                <AnimationState x="180" y="0" animationId="0:30" id="0:13"/>
+            </StateMachineLayer>
+            <StateMachineLayer name="UnlockLayer" id="0:14">
+                <AnyState x="440" y="120"/>
+                <ExitState x="600" y="120"/>
+                <EntryState x="0" y="120">
+                    <StateTransition stateToId="0:15"/>
+                </EntryState>
+                <AnimationState x="160" y="120" animationId="0:31" id="0:15">
+                    <StateTransition stateToId="0:16" duration="180">
+                        <TransitionBoolCondition inputId="0:11" opValue="equal"/>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="360" y="120" animationId="0:32" id="0:16">
+                    <StateTransition stateToId="0:15" duration="180">
+                        <TransitionBoolCondition inputId="0:11" opValue="notEqual"/>
+                    </StateTransition>
+                </AnimationState>
+            </StateMachineLayer>
+        </StateMachine>
+
+        <LinearAnimation loopValue="loop" duration="150" name="Breathe" id="0:30">
+            <KeyedObject objectId="0:20">
+                <KeyedProperty property="y">
+                    <KeyFrameDouble value="112" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="106" frame="75" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="112" frame="150" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+            <KeyedObject objectId="0:28">
+                <KeyedProperty property="scaleX">
+                    <KeyFrameDouble value="0.96" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="1.05" frame="75" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="0.96" frame="150" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleY">
+                    <KeyFrameDouble value="0.96" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="1.05" frame="75" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.45" y1="0" x2="0.55" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="0.96" frame="150" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Locked" id="0:31">
+            <KeyedObject objectId="0:25">
+                <KeyedProperty property="opacity">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleX">
+                    <KeyFrameDouble value="0.9" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleY">
+                    <KeyFrameDouble value="0.9" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="18" name="Unlocked" id="0:32">
+            <KeyedObject objectId="0:25">
+                <KeyedProperty property="opacity">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="1" frame="18" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleX">
+                    <KeyFrameDouble value="0.9" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="1" frame="18" interpolationType="linear"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleY">
+                    <KeyFrameDouble value="0.9" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="1" frame="18" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+</Rive>

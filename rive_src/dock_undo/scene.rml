@@ -1,0 +1,62 @@
+<Rive version="1" kind="fragment">
+    <Artboard defaultStateMachineId="0:10" styleId="0:5" width="48" height="48" name="DockUndo" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <Node x="24" y="24" name="UndoGroup" id="0:20">
+            <Shape x="0" y="0" name="Arc" id="0:21">
+                <Ellipse originX="0.5" originY="0.5" width="22" height="22" name="ArcCircle"/>
+                <Stroke thickness="3" cap="round" join="round" name="ArcStroke">
+                    <SolidColor colorValue="FF6E6E73" name="ArcColor"/>
+                    <TrimPath start="0.18" end="0.92" offset="0" modeValue="sequential"/>
+                </Stroke>
+            </Shape>
+            <Shape x="-8" y="-8" name="ArrowHead" id="0:22">
+                <PointsPath isClosed="false" isClockwise="true" name="HeadPath">
+                    <StraightVertex x="-4" y="2"/>
+                    <StraightVertex x="0" y="-3"/>
+                    <StraightVertex x="5" y="1"/>
+                </PointsPath>
+                <Stroke thickness="3" cap="round" join="round" name="HeadStroke">
+                    <SolidColor colorValue="FF6E6E73" name="HeadColor"/>
+                </Stroke>
+            </Shape>
+        </Node>
+
+        <StateMachine name="DockSM" id="0:10">
+            <StateMachineTrigger name="pressed" id="0:11"/>
+            <StateMachineLayer name="Layer 1" id="0:12">
+                <AnyState x="440" y="-100"/>
+                <ExitState x="600" y="-100"/>
+                <EntryState x="0" y="0">
+                    <StateTransition stateToId="0:13"/>
+                </EntryState>
+                <AnimationState x="160" y="0" animationId="0:30" id="0:13">
+                    <StateTransition stateToId="0:14" duration="0">
+                        <TransitionTriggerCondition inputId="0:11"/>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="360" y="0" animationId="0:31" reset="true" id="0:14">
+                    <StateTransition stateToId="0:13" exitTime="100" enableExitTime="true" exitTimeIsPercetange="true" duration="60"/>
+                </AnimationState>
+            </StateMachineLayer>
+        </StateMachine>
+
+        <LinearAnimation loopValue="oneShot" duration="10" name="Idle" id="0:30">
+            <KeyedObject objectId="0:20">
+                <KeyedProperty property="rotation">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <LinearAnimation loopValue="oneShot" duration="20" name="RewindSpin" id="0:31">
+            <KeyedObject objectId="0:20">
+                <KeyedProperty property="rotation">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="cubic">
+                        <CubicEaseInterpolator x1="0.23" y1="1" x2="0.32" y2="1"/>
+                    </KeyFrameDouble>
+                    <KeyFrameDouble value="-6.2831855" frame="20" interpolationType="linear"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+</Rive>
