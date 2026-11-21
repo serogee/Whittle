@@ -1,0 +1,890 @@
+package dev.whittle.whittle
+
+import android.Manifest
+import android.app.Activity
+import android.content.ContentUris
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.util.Size
+import android.webkit.MimeTypeMap
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+
+class WhittleStorageBridge(
+    private val activity: Activity,
+    messenger: BinaryMessenger
+) : MethodChannel.MethodCallHandler {
+
+    companion object {
+        private const val CHANNEL = "dev.whittle/storage"
+        private const val REQ_PICK_TREE = 4101
+        private const val REQ_MEDIA_PERMS = 4102
+        private const val REQ_TRASH_MEDIA = 4103
+
+        private const val MEDIASTORE_IMAGES_URI = "whittle://mediastore/images"
+        private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
+        private const val MEDIASTORE_AUDIO_URI = "whittle://mediastore/audio"
+    }
+
+    private val channel = MethodChannel(messenger, CHANNEL)
+    private val executor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var pendingTreeResult: MethodChannel.Result? = null
+    private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingTrashResult: MethodChannel.Result? = null
+
+    init {
+        channel.setMethodCallHandler(this)
+    }
+
+    fun dispose() {
+        channel.setMethodCallHandler(null)
+        executor.shutdownNow()
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "getAccessStatus" -> runAsync(result) { buildAccessStatus() }
+            "requestMediaPermissions" -> requestMediaPermissions(result)
+            "pickFolderTree" -> launchFolderPicker(result)
+            "releaseFolderTree" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) {
+                    releasePersistedTree(uriStr)
+                    true
+                }
+            }
+            "listDirectory" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val recursive = call.argument<Boolean>("recursive") ?: false
+                runAsync(result) { listDirectory(uriStr, recursive) }
+            }
+            "listAllAccessibleFiles" -> runAsync(result) { listAllAccessibleFiles() }
+            "getThumbnail" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val isVideo = call.argument<Boolean>("isVideo") ?: false
+                val maxW = call.argument<Int>("maxWidth") ?: 360
+                val maxH = call.argument<Int>("maxHeight") ?: 360
+                runAsync(result) { loadThumbnail(uriStr, isVideo, maxW, maxH) }
+            }
+            "readBytes" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val offset = (call.argument<Number>("offset") ?: 0).toLong()
+                val length = (call.argument<Number>("length") ?: 32768).toInt()
+                runAsync(result) { readByteRange(uriStr, offset, length) }
+            }
+            "readFullImage" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) { readFullBytesCapped(uriStr, 20 * 1024 * 1024) }
+            }
+            "verifyFileIdentity" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val expectedSize = (call.argument<Number>("sizeBytes") ?: -1).toLong()
+                val expectedModified = (call.argument<Number>("modifiedAt") ?: -1).toLong()
+                runAsync(result) { verifyFileIdentity(uriStr, expectedSize, expectedModified) }
+            }
+            "checkDestinationAvailable" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) { isDestinationWritable(uriStr) }
+            }
+            "createFolder" -> {
+                val parentUri = call.argument<String>("parentUri") ?: ""
+                val name = call.argument<String>("name") ?: ""
+                runAsync(result) { createFolder(parentUri, name) }
+            }
+            "renameEntry" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val newName = call.argument<String>("newName") ?: ""
+                runAsync(result) { renameEntry(uriStr, newName) }
+            }
+            "copyEntry" -> {
+                val sourceUri = call.argument<String>("sourceUri") ?: ""
+                val destUri = call.argument<String>("destinationUri") ?: ""
+                val conflict = call.argument<String>("conflict") ?: "ask"
+                runAsync(result) { copyOrMoveEntry(sourceUri, destUri, deleteSource = false, conflict = conflict) }
+            }
+            "moveEntry" -> {
+                val sourceUri = call.argument<String>("sourceUri") ?: ""
+                val destUri = call.argument<String>("destinationUri") ?: ""
+                val conflict = call.argument<String>("conflict") ?: "ask"
+                runAsync(result) { copyOrMoveEntry(sourceUri, destUri, deleteSource = true, conflict = conflict) }
+            }
+            "trashEntry" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                trashEntry(uriStr, result)
+            }
+            "deleteEntryPermanently" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) { deletePermanently(uriStr) }
+            }
+            "openWith" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val mimeType = call.argument<String>("mimeType")
+                result.success(openWith(uriStr, mimeType))
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun runAsync(result: MethodChannel.Result, block: () -> Any?) {
+        executor.execute {
+            try {
+                val value = block()
+                mainHandler.post { result.success(value) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("WHITTLE_IO", e.message ?: "Storage error", null)
+                }
+            }
+        }
+    }
+
+    private fun requiredMediaPermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        return requiredMediaPermissions().any { perm ->
+            ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestMediaPermissions(result: MethodChannel.Result) {
+        if (hasMediaPermission()) {
+            result.success(true)
+            return
+        }
+        pendingPermResult?.success(false)
+        pendingPermResult = result
+        ActivityCompat.requestPermissions(activity, requiredMediaPermissions(), REQ_MEDIA_PERMS)
+    }
+
+    fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ): Boolean {
+        if (requestCode != REQ_MEDIA_PERMS) return false
+        val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+        pendingPermResult?.success(granted)
+        pendingPermResult = null
+        return true
+    }
+
+    private fun launchFolderPicker(result: MethodChannel.Result) {
+        pendingTreeResult?.success(null)
+        pendingTreeResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+        activity.startActivityForResult(intent, REQ_PICK_TREE)
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        when (requestCode) {
+            REQ_PICK_TREE -> {
+                val res = pendingTreeResult
+                pendingTreeResult = null
+                val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+                if (uri == null) {
+                    res?.success(null)
+                    return true
+                }
+                val flags = (data?.flags ?: 0) and
+                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                try {
+                    activity.contentResolver.takePersistableUriPermission(
+                        uri,
+                        if (flags == 0) {
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        } else {
+                            flags
+                        }
+                    )
+                } catch (_: SecurityException) {
+                }
+                val doc = DocumentFile.fromTreeUri(activity, uri)
+                val label = doc?.name ?: readableSafPath(uri)
+                res?.success(
+                    mapOf(
+                        "id" to uri.toString(),
+                        "label" to label,
+                        "uri" to uri.toString(),
+                        "displayPath" to readableSafPath(uri),
+                        "sourceType" to "saf",
+                        "isConnected" to (doc?.exists() == true),
+                        "isWritable" to (doc?.canWrite() == true)
+                    )
+                )
+                return true
+            }
+            REQ_TRASH_MEDIA -> {
+                val res = pendingTrashResult
+                pendingTrashResult = null
+                if (resultCode == Activity.RESULT_OK) {
+                    res?.success(mapOf("outcome" to "succeeded"))
+                } else {
+                    res?.success(
+                        mapOf(
+                            "outcome" to "failed",
+                            "message" to "Trash request was cancelled."
+                        )
+                    )
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun releasePersistedTree(uriStr: String) {
+        val uri = Uri.parse(uriStr)
+        try {
+            activity.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildAccessStatus(): Map<String, Any> {
+        val mediaGranted = hasMediaPermission()
+        val locations = mutableListOf<Map<String, Any?>>()
+        if (mediaGranted) {
+            locations.add(
+                mapOf(
+                    "id" to MEDIASTORE_IMAGES_URI,
+                    "label" to "Photos & Images",
+                    "uri" to MEDIASTORE_IMAGES_URI,
+                    "displayPath" to "Shared Media / Images",
+                    "sourceType" to "mediaStore",
+                    "isConnected" to true,
+                    "isWritable" to false
+                )
+            )
+            locations.add(
+                mapOf(
+                    "id" to MEDIASTORE_VIDEOS_URI,
+                    "label" to "Videos",
+                    "uri" to MEDIASTORE_VIDEOS_URI,
+                    "displayPath" to "Shared Media / Videos",
+                    "sourceType" to "mediaStore",
+                    "isConnected" to true,
+                    "isWritable" to false
+                )
+            )
+            locations.add(
+                mapOf(
+                    "id" to MEDIASTORE_AUDIO_URI,
+                    "label" to "Audio & Music",
+                    "uri" to MEDIASTORE_AUDIO_URI,
+                    "displayPath" to "Shared Media / Audio",
+                    "sourceType" to "mediaStore",
+                    "isConnected" to true,
+                    "isWritable" to false
+                )
+            )
+        }
+        for (perm in activity.contentResolver.persistedUriPermissions) {
+            val uri = perm.uri
+            val doc = DocumentFile.fromTreeUri(activity, uri)
+            val exists = doc?.exists() == true
+            locations.add(
+                mapOf(
+                    "id" to uri.toString(),
+                    "label" to (doc?.name ?: readableSafPath(uri)),
+                    "uri" to uri.toString(),
+                    "displayPath" to readableSafPath(uri),
+                    "sourceType" to "saf",
+                    "isConnected" to exists,
+                    "isWritable" to (perm.isWritePermission && exists)
+                )
+            )
+        }
+        return mapOf(
+            "hasMediaAccess" to mediaGranted,
+            "locations" to locations
+        )
+    }
+
+    private fun readableSafPath(uri: Uri): String {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            docId.replace("primary:", "Internal Storage/").replace(":", "/")
+        } catch (_: Exception) {
+            uri.lastPathSegment ?: uri.toString()
+        }
+    }
+
+    private fun listDirectory(uriStr: String, recursive: Boolean): List<Map<String, Any?>> {
+        return when (uriStr) {
+            MEDIASTORE_IMAGES_URI -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images")
+            MEDIASTORE_VIDEOS_URI -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos")
+            MEDIASTORE_AUDIO_URI -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio")
+            else -> listSafDirectory(Uri.parse(uriStr), recursive)
+        }
+    }
+
+    private fun listAllAccessibleFiles(): List<Map<String, Any?>> {
+        val result = mutableListOf<Map<String, Any?>>()
+        if (hasMediaPermission()) {
+            result.addAll(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images"))
+            result.addAll(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos"))
+            result.addAll(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio"))
+        }
+        for (perm in activity.contentResolver.persistedUriPermissions) {
+            result.addAll(listSafDirectory(perm.uri, recursive = true))
+        }
+        return result
+    }
+
+    private fun queryMediaStore(collection: Uri, fallbackFolder: String): List<Map<String, Any?>> {
+        val list = mutableListOf<Map<String, Any?>>()
+        val projection = mutableListOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        }
+        if (collection != MediaStore.Images.Media.EXTERNAL_CONTENT_URI) {
+            projection.add(MediaStore.MediaColumns.DURATION)
+        }
+        val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        activity.contentResolver.query(collection, projection.toTypedArray(), null, null, sort)?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val modIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else -1
+            val durIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idIdx)
+                val name = cursor.getString(nameIdx) ?: "Unnamed"
+                val size = cursor.getLong(sizeIdx)
+                val modSec = cursor.getLong(modIdx)
+                val mime = cursor.getString(mimeIdx)
+                val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
+                val duration = if (durIdx >= 0) cursor.getLong(durIdx) else null
+                val itemUri = ContentUris.withAppendedId(collection, id)
+                val parentPath = (relPath ?: "Shared Media/$fallbackFolder").trimEnd('/')
+                val parentName = parentPath.substringAfterLast('/').ifEmpty { fallbackFolder }
+                val physicalKey = "${parentPath.lowercase()}/${name.lowercase()}:$size"
+
+                list.add(
+                    mapOf(
+                        "id" to itemUri.toString(),
+                        "uri" to itemUri.toString(),
+                        "physicalKey" to physicalKey,
+                        "name" to name,
+                        "parentPath" to parentPath,
+                        "parentName" to parentName,
+                        "sizeBytes" to size,
+                        "modifiedAt" to (modSec * 1000L),
+                        "durationMs" to duration,
+                        "mimeType" to mime,
+                        "isDirectory" to false,
+                        "isAccessible" to true,
+                        "sourceType" to "mediaStore",
+                        "headerBytes" to maybeReadHeader(name, itemUri)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun listSafDirectory(uri: Uri, recursive: Boolean): List<Map<String, Any?>> {
+        val root = DocumentFile.fromTreeUri(activity, uri)
+            ?: DocumentFile.fromSingleUri(activity, uri)
+            ?: return emptyList()
+        if (!root.exists()) return emptyList()
+        val basePath = readableSafPath(uri).trimEnd('/')
+        val results = mutableListOf<Map<String, Any?>>()
+        walkSaf(root, basePath, recursive, results, depth = 0)
+        return results
+    }
+
+    private fun walkSaf(
+        dir: DocumentFile,
+        currentPath: String,
+        recursive: Boolean,
+        out: MutableList<Map<String, Any?>>,
+        depth: Int
+    ) {
+        if (depth > 12) return
+        val parentName = currentPath.substringAfterLast('/').ifEmpty { dir.name ?: "Folder" }
+        val children = try {
+            dir.listFiles()
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        for (child in children) {
+            val name = child.name ?: continue
+            val isDir = child.isDirectory
+            val fullPath = "$currentPath/$name"
+            if (isDir) {
+                if (!recursive) {
+                    out.add(
+                        mapOf(
+                            "id" to child.uri.toString(),
+                            "uri" to child.uri.toString(),
+                            "physicalKey" to fullPath.lowercase(),
+                            "name" to name,
+                            "parentPath" to currentPath,
+                            "parentName" to parentName,
+                            "sizeBytes" to 0L,
+                            "modifiedAt" to child.lastModified(),
+                            "durationMs" to null,
+                            "mimeType" to null,
+                            "isDirectory" to true,
+                            "isAccessible" to child.canRead(),
+                            "sourceType" to "saf"
+                        )
+                    )
+                } else {
+                    walkSaf(child, fullPath, true, out, depth + 1)
+                }
+            } else {
+                val size = child.length()
+                val normalizedKey = fullPath
+                    .removePrefix("Internal Storage/")
+                    .lowercase() + ":$size"
+                out.add(
+                    mapOf(
+                        "id" to child.uri.toString(),
+                        "uri" to child.uri.toString(),
+                        "physicalKey" to normalizedKey,
+                        "name" to name,
+                        "parentPath" to currentPath,
+                        "parentName" to parentName,
+                        "sizeBytes" to size,
+                        "modifiedAt" to child.lastModified(),
+                        "durationMs" to null,
+                        "mimeType" to child.type,
+                        "isDirectory" to false,
+                        "isAccessible" to child.canRead(),
+                        "sourceType" to "saf",
+                        "headerBytes" to maybeReadHeader(name, child.uri)
+                    )
+                )
+            }
+        }
+    }
+
+    private fun maybeReadHeader(name: String, uri: Uri): ByteArray? {
+        val lower = name.lowercase()
+        if (!lower.endsWith(".ts") && !lower.endsWith(".webp")) return null
+        return readByteRange(uri.toString(), 0L, 400)
+    }
+
+    private fun loadThumbnail(uriStr: String, isVideo: Boolean, maxW: Int, maxH: Int): ByteArray? {
+        val uri = Uri.parse(uriStr)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.startsWith("content://media/")) {
+                val bmp = activity.contentResolver.loadThumbnail(uri, Size(maxW, maxH), null)
+                return compressBitmap(bmp)
+            }
+            if (isVideo) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(activity, uri)
+                    val frame = retriever.getFrameAtTime(0)
+                    if (frame != null) {
+                        val scaled = scaleBitmap(frame, maxW, maxH)
+                        return compressBitmap(scaled)
+                    }
+                } finally {
+                    retriever.release()
+                }
+                return null
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            activity.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > maxW * 2 || bounds.outHeight / sample > maxH * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = activity.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
+            compressBitmap(bmp)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun scaleBitmap(src: Bitmap, maxW: Int, maxH: Int): Bitmap {
+        val ratio = minOf(maxW.toFloat() / src.width, maxH.toFloat() / src.height, 1f)
+        if (ratio >= 1f) return src
+        return Bitmap.createScaledBitmap(
+            src,
+            maxOf(1, (src.width * ratio).toInt()),
+            maxOf(1, (src.height * ratio).toInt()),
+            true
+        )
+    }
+
+    private fun compressBitmap(bmp: Bitmap): ByteArray {
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        return out.toByteArray()
+    }
+
+    private fun readByteRange(uriStr: String, offset: Long, length: Int): ByteArray? {
+        val uri = Uri.parse(uriStr)
+        return try {
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                var skipped = 0L
+                while (skipped < offset) {
+                    val s = input.skip(offset - skipped)
+                    if (s <= 0) break
+                    skipped += s
+                }
+                val buffer = ByteArray(length)
+                var totalRead = 0
+                while (totalRead < length) {
+                    val read = input.read(buffer, totalRead, length - totalRead)
+                    if (read <= 0) break
+                    totalRead += read
+                }
+                if (totalRead == length) buffer else buffer.copyOf(totalRead)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readFullBytesCapped(uriStr: String, capBytes: Int): ByteArray? {
+        val uri = Uri.parse(uriStr)
+        return try {
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(32768)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > capBytes) return null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun verifyFileIdentity(
+        uriStr: String,
+        expectedSize: Long,
+        expectedModified: Long
+    ): Map<String, Any?> {
+        val uri = Uri.parse(uriStr)
+        return try {
+            if (uriStr.startsWith("content://media/")) {
+                val projection = arrayOf(
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                    MediaStore.MediaColumns.DISPLAY_NAME
+                )
+                activity.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                    if (!c.moveToFirst()) {
+                        return mapOf("state" to "unavailable", "reason" to "File no longer exists.")
+                    }
+                    val size = c.getLong(0)
+                    val mod = c.getLong(1) * 1000L
+                    if (expectedSize >= 0 && size != expectedSize) {
+                        return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
+                    }
+                    if (expectedModified > 0 && kotlin.math.abs(mod - expectedModified) > 2000L) {
+                        return mapOf("state" to "unavailable", "reason" to "File was modified externally.")
+                    }
+                    return mapOf("state" to "verified")
+                }
+                mapOf("state" to "unavailable", "reason" to "File could not be queried.")
+            } else {
+                val doc = DocumentFile.fromSingleUri(activity, uri)
+                if (doc == null || !doc.exists()) {
+                    return mapOf("state" to "unavailable", "reason" to "File is missing from its folder.")
+                }
+                if (!doc.canRead()) {
+                    return mapOf("state" to "accessLost", "reason" to "Folder permission was lost.")
+                }
+                if (expectedSize >= 0 && doc.length() != expectedSize) {
+                    return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
+                }
+                mapOf("state" to "verified")
+            }
+        } catch (_: SecurityException) {
+            mapOf("state" to "accessLost", "reason" to "Permission to access this file was revoked.")
+        } catch (e: Exception) {
+            mapOf("state" to "unavailable", "reason" to (e.message ?: "File unavailable."))
+        }
+    }
+
+    private fun isDestinationWritable(uriStr: String): Boolean {
+        return try {
+            val doc = DocumentFile.fromTreeUri(activity, Uri.parse(uriStr))
+            doc != null && doc.exists() && doc.canWrite()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun createFolder(parentUriStr: String, name: String): Map<String, Any?> {
+        val parent = DocumentFile.fromTreeUri(activity, Uri.parse(parentUriStr))
+            ?: return mapOf("outcome" to "destinationUnavailable", "message" to "Folder is not writable.")
+        if (parent.findFile(name) != null) {
+            return mapOf("outcome" to "nameConflict", "message" to "A folder named $name already exists.")
+        }
+        val created = parent.createDirectory(name)
+            ?: return mapOf("outcome" to "failed", "message" to "Could not create folder.")
+        return mapOf(
+            "outcome" to "succeeded",
+            "resultUri" to created.uri.toString(),
+            "resultName" to (created.name ?: name)
+        )
+    }
+
+    private fun renameEntry(uriStr: String, newName: String): Map<String, Any?> {
+        val doc = DocumentFile.fromSingleUri(activity, Uri.parse(uriStr))
+            ?: return mapOf("outcome" to "failed", "message" to "File cannot be renamed here.")
+        val ok = doc.renameTo(newName)
+        return if (ok) {
+            mapOf("outcome" to "succeeded", "resultName" to newName, "resultUri" to doc.uri.toString())
+        } else {
+            mapOf("outcome" to "failed", "message" to "Android rejected the rename request.")
+        }
+    }
+
+    private fun copyOrMoveEntry(
+        sourceUriStr: String,
+        destUriStr: String,
+        deleteSource: Boolean,
+        conflict: String
+    ): Map<String, Any?> {
+        val sourceUri = Uri.parse(sourceUriStr)
+        val destDir = DocumentFile.fromTreeUri(activity, Uri.parse(destUriStr))
+            ?: return mapOf("outcome" to "destinationUnavailable", "message" to "Destination folder is unavailable.")
+        if (!destDir.exists() || !destDir.canWrite()) {
+            return mapOf("outcome" to "destinationUnavailable", "message" to "Destination folder is no longer writable.")
+        }
+
+        val sourceDoc = DocumentFile.fromSingleUri(activity, sourceUri)
+        val originalName = sourceDoc?.name ?: queryDisplayName(sourceUri) ?: "file"
+        val mime = sourceDoc?.type ?: activity.contentResolver.getType(sourceUri) ?: "application/octet-stream"
+
+        var targetName = originalName
+        val existing = destDir.findFile(targetName)
+        if (existing != null) {
+            when (conflict) {
+                "ask" -> return mapOf("outcome" to "nameConflict", "message" to "$originalName already exists in destination.")
+                "skip" -> return mapOf("outcome" to "succeeded", "resultName" to originalName)
+                "replace" -> existing.delete()
+                "keepBoth" -> targetName = uniqueName(destDir, originalName)
+            }
+        }
+
+        val targetFile = destDir.createFile(mime, targetName)
+            ?: return mapOf("outcome" to "failed", "message" to "Could not create destination file.")
+
+        // Copy while computing SHA-256 of source stream, then verify destination SHA-256 before removing source.
+        val sourceDigest = MessageDigest.getInstance("SHA-256")
+        var copiedBytes = 0L
+        try {
+            activity.contentResolver.openInputStream(sourceUri)?.use { input ->
+                activity.contentResolver.openOutputStream(targetFile.uri)?.use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        sourceDigest.update(buf, 0, n)
+                        output.write(buf, 0, n)
+                        copiedBytes += n
+                    }
+                    output.flush()
+                } ?: return mapOf("outcome" to "failed", "message" to "Cannot open destination stream.")
+            } ?: return mapOf("outcome" to "accessLost", "message" to "Cannot open source file.")
+        } catch (e: SecurityException) {
+            targetFile.delete()
+            return mapOf("outcome" to "accessLost", "message" to (e.message ?: "Source access lost."))
+        }
+
+        val destDigest = MessageDigest.getInstance("SHA-256")
+        var verifiedBytes = 0L
+        activity.contentResolver.openInputStream(targetFile.uri)?.use { verifyIn ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = verifyIn.read(buf)
+                if (n <= 0) break
+                destDigest.update(buf, 0, n)
+                verifiedBytes += n
+            }
+        }
+
+        if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
+            targetFile.delete()
+            return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
+        }
+
+        if (deleteSource) {
+            val removed = deleteUriQuietly(sourceUri)
+            if (!removed) {
+                return mapOf(
+                    "outcome" to "needsInspection",
+                    "message" to "Copied and verified at destination, but source could not be removed automatically.",
+                    "resultUri" to targetFile.uri.toString(),
+                    "resultName" to targetName
+                )
+            }
+        }
+
+        return mapOf(
+            "outcome" to "succeeded",
+            "resultUri" to targetFile.uri.toString(),
+            "resultName" to targetName
+        )
+    }
+
+    private fun uniqueName(dir: DocumentFile, original: String): String {
+        val dot = original.lastIndexOf('.')
+        val stem = if (dot > 0) original.substring(0, dot) else original
+        val ext = if (dot > 0) original.substring(dot) else ""
+        var counter = 1
+        while (counter < 1000) {
+            val candidate = "$stem ($counter)$ext"
+            if (dir.findFile(candidate) == null) return candidate
+            counter++
+        }
+        return "${stem}_${System.currentTimeMillis()}$ext"
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) return c.getString(0)
+        }
+        return uri.lastPathSegment
+    }
+
+    private fun trashEntry(uriStr: String, result: MethodChannel.Result) {
+        val uri = Uri.parse(uriStr)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uriStr.startsWith("content://media/")) {
+            try {
+                val pi = MediaStore.createTrashRequest(activity.contentResolver, listOf(uri), true)
+                pendingTrashResult = result
+                activity.startIntentSenderForResult(pi.intentSender, REQ_TRASH_MEDIA, null, 0, 0, 0)
+                return
+            } catch (_: Exception) {
+                result.success(
+                    mapOf(
+                        "outcome" to "trashUnavailable",
+                        "message" to "Trash is unavailable for this item."
+                    )
+                )
+                return
+            }
+        }
+        result.success(
+            mapOf(
+                "outcome" to "trashUnavailable",
+                "message" to "Move to Trash is not supported for this folder."
+            )
+        )
+    }
+
+    private fun deletePermanently(uriStr: String): Map<String, Any?> {
+        val uri = Uri.parse(uriStr)
+        return try {
+            val deleted = deleteUriQuietly(uri)
+            if (deleted) {
+                mapOf("outcome" to "succeeded")
+            } else {
+                mapOf("outcome" to "failed", "message" to "Android denied deleting this file.")
+            }
+        } catch (e: SecurityException) {
+            mapOf("outcome" to "accessLost", "message" to (e.message ?: "Permission denied."))
+        }
+    }
+
+    private fun deleteUriQuietly(uri: Uri): Boolean {
+        val str = uri.toString()
+        return if (str.startsWith("content://media/")) {
+            activity.contentResolver.delete(uri, null, null) > 0
+        } else {
+            val doc = DocumentFile.fromSingleUri(activity, uri)
+            doc?.delete() == true
+        }
+    }
+
+    private fun openWith(uriStr: String, providedMime: String?): Boolean {
+        return try {
+            val uri = if (uriStr.startsWith("content://")) {
+                Uri.parse(uriStr)
+            } else {
+                val file = File(uriStr)
+                FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+            }
+            val ext = MimeTypeMap.getFileExtensionFromUrl(uriStr)
+            val mime = providedMime
+                ?: activity.contentResolver.getType(uri)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext?.lowercase())
+                ?: "*/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(viewIntent, "Open with")
+            activity.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
