@@ -1,0 +1,591 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../domain/models/cleanup_session.dart';
+import '../domain/models/file_entry.dart';
+
+class WhittleSettingsData {
+  const WhittleSettingsData({
+    this.sortField = SortField.dateModified,
+    this.sortAscending = false,
+    this.galleryDensity = GalleryDensity.standard,
+    this.deletionPreference = DeletionPreference.trashWhenAvailable,
+    this.themeMode = 'system',
+    this.demoModeEnabled,
+    this.onboardingCompleted = false,
+  });
+
+  final SortField sortField;
+  final bool sortAscending;
+  final GalleryDensity galleryDensity;
+  final DeletionPreference deletionPreference;
+  final String themeMode;
+  final bool? demoModeEnabled;
+  final bool onboardingCompleted;
+
+  WhittleSettingsData copyWith({
+    SortField? sortField,
+    bool? sortAscending,
+    GalleryDensity? galleryDensity,
+    DeletionPreference? deletionPreference,
+    String? themeMode,
+    bool? demoModeEnabled,
+    bool? onboardingCompleted,
+  }) {
+    return WhittleSettingsData(
+      sortField: sortField ?? this.sortField,
+      sortAscending: sortAscending ?? this.sortAscending,
+      galleryDensity: galleryDensity ?? this.galleryDensity,
+      deletionPreference: deletionPreference ?? this.deletionPreference,
+      themeMode: themeMode ?? this.themeMode,
+      demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
+      onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
+    );
+  }
+}
+
+class WhittleDatabase {
+  WhittleDatabase({this.inMemory = false});
+
+  final bool inMemory;
+  Database? _db;
+
+  static bool _ffiInitialized = false;
+
+  Future<Database> get database async {
+    if (_db != null) return _db!;
+    _db = await _open();
+    return _db!;
+  }
+
+  Future<Database> _open() async {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS || inMemory) {
+      if (!_ffiInitialized) {
+        sqfliteFfiInit();
+        _ffiInitialized = true;
+      }
+      databaseFactory = databaseFactoryFfi;
+    }
+
+    final dbPath = inMemory
+        ? inMemoryDatabasePath
+        : p.join((await getApplicationDocumentsDirectory()).path, 'whittle.db');
+
+    return openDatabase(
+      dbPath,
+      version: 1,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            current_index INTEGER NOT NULL DEFAULT 0,
+            origin_tab_id TEXT,
+            recursive INTEGER NOT NULL DEFAULT 0
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE session_items (
+            item_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            order_index INTEGER NOT NULL,
+            file_json TEXT NOT NULL,
+            decision TEXT NOT NULL DEFAULT 'unmarked',
+            destination_preset_id TEXT,
+            destination_label TEXT,
+            destination_uri TEXT,
+            execution_status TEXT NOT NULL DEFAULT 'pending',
+            last_error TEXT,
+            conflict_resolution TEXT,
+            applied INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+          )
+        ''');
+
+        await db.execute('''
+          CREATE INDEX idx_session_items_session
+          ON session_items(session_id, order_index)
+        ''');
+
+        await db.execute('''
+          CREATE TABLE undo_entries (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            previous_decision TEXT NOT NULL,
+            previous_dest_preset_id TEXT,
+            previous_dest_label TEXT,
+            previous_dest_uri TEXT,
+            previous_position INTEGER NOT NULL,
+            retired INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+          )
+        ''');
+
+        await db.execute('''
+          CREATE INDEX idx_undo_session
+          ON undo_entries(session_id, retired, seq DESC)
+        ''');
+
+        await db.execute('''
+          CREATE TABLE move_presets (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            display_path TEXT NOT NULL,
+            visible_in_review INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          )
+        ''');
+      },
+    );
+  }
+
+  Future<void> close() async {
+    await _db?.close();
+    _db = null;
+  }
+
+  // ---------------- Sessions ----------------
+
+  Future<CleanupSession> createSession({
+    required String id,
+    required String title,
+    required String subtitle,
+    required List<FileEntry> files,
+    String? originTabId,
+    bool recursive = false,
+  }) async {
+    final db = await database;
+    final now = DateTime.now();
+    final items = <SessionItem>[];
+
+    await db.transaction((txn) async {
+      await txn.insert('sessions', {
+        'id': id,
+        'title': title,
+        'subtitle': subtitle,
+        'created_at': now.millisecondsSinceEpoch,
+        'updated_at': now.millisecondsSinceEpoch,
+        'current_index': 0,
+        'origin_tab_id': originTabId,
+        'recursive': recursive ? 1 : 0,
+      });
+
+      final batch = txn.batch();
+      for (int i = 0; i < files.length; i++) {
+        final itemId = '${id}_item_$i';
+        final item = SessionItem(
+          itemId: itemId,
+          sessionId: id,
+          orderIndex: i,
+          file: files[i],
+        );
+        items.add(item);
+        batch.insert('session_items', {
+          'item_id': itemId,
+          'session_id': id,
+          'order_index': i,
+          'file_json': jsonEncode(files[i].toJson()),
+          'decision': DecisionType.unmarked.name,
+          'execution_status': ExecutionStatus.pending.name,
+          'applied': 0,
+        });
+      }
+      await batch.commit(noResult: true);
+    });
+
+    return CleanupSession(
+      id: id,
+      title: title,
+      subtitle: subtitle,
+      createdAt: now,
+      updatedAt: now,
+      currentIndex: 0,
+      items: items,
+      activeUndoCount: 0,
+      originTabId: originTabId,
+      recursive: recursive,
+    );
+  }
+
+  Future<List<CleanupSession>> loadAllSessions() async {
+    final db = await database;
+    final rows = await db.query('sessions', orderBy: 'updated_at DESC');
+    final sessions = <CleanupSession>[];
+    for (final row in rows) {
+      final session = await loadSession(row['id'] as String);
+      if (session != null) sessions.add(session);
+    }
+    return sessions;
+  }
+
+  Future<CleanupSession?> loadSession(String sessionId) async {
+    final db = await database;
+    final rows = await db.query(
+      'sessions',
+      where: 'id = ?',
+      whereArgs: [sessionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final s = rows.first;
+
+    final itemRows = await db.query(
+      'session_items',
+      where: 'session_id = ?',
+      whereArgs: [sessionId],
+      orderBy: 'order_index ASC',
+    );
+    final items = itemRows.map(_rowToSessionItem).toList();
+
+    final undoCountRows = await db.rawQuery(
+      'SELECT COUNT(*) as cnt FROM undo_entries WHERE session_id = ? AND retired = 0',
+      [sessionId],
+    );
+    final undoCount = Sqflite.firstIntValue(undoCountRows) ?? 0;
+
+    return CleanupSession(
+      id: s['id'] as String,
+      title: s['title'] as String,
+      subtitle: s['subtitle'] as String,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(s['created_at'] as int),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(s['updated_at'] as int),
+      currentIndex: (s['current_index'] as int).clamp(
+        0,
+        items.isEmpty ? 0 : items.length - 1,
+      ),
+      items: items,
+      activeUndoCount: undoCount,
+      originTabId: s['origin_tab_id'] as String?,
+      recursive: (s['recursive'] as int? ?? 0) == 1,
+    );
+  }
+
+  SessionItem _rowToSessionItem(Map<String, Object?> row) {
+    final fileMap =
+        jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
+    return SessionItem(
+      itemId: row['item_id'] as String,
+      sessionId: row['session_id'] as String,
+      orderIndex: row['order_index'] as int,
+      file: FileEntry.fromJson(fileMap),
+      decision: DecisionType.fromName(row['decision'] as String),
+      destinationPresetId: row['destination_preset_id'] as String?,
+      destinationLabel: row['destination_label'] as String?,
+      destinationUri: row['destination_uri'] as String?,
+      executionStatus:
+          ExecutionStatus.fromName(row['execution_status'] as String),
+      lastError: row['last_error'] as String?,
+      conflictResolution: row['conflict_resolution'] as String?,
+      applied: (row['applied'] as int) == 1,
+    );
+  }
+
+  /// Atomically records a decision change, its previous state for Undo, and
+  /// the new review position inside a single SQLite transaction.
+  Future<void> recordDecisionAtomic({
+    required String sessionId,
+    required SessionItem previousItem,
+    required DecisionType newDecision,
+    required int previousPosition,
+    required int newPosition,
+    String? destinationPresetId,
+    String? destinationLabel,
+    String? destinationUri,
+    bool recordUndo = true,
+  }) async {
+    final db = await database;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      await txn.update(
+        'session_items',
+        {
+          'decision': newDecision.name,
+          'destination_preset_id':
+              newDecision == DecisionType.move ? destinationPresetId : null,
+          'destination_label':
+              newDecision == DecisionType.move ? destinationLabel : null,
+          'destination_uri':
+              newDecision == DecisionType.move ? destinationUri : null,
+          'execution_status': ExecutionStatus.pending.name,
+          'last_error': null,
+        },
+        where: 'item_id = ?',
+        whereArgs: [previousItem.itemId],
+      );
+
+      if (recordUndo) {
+        await txn.insert('undo_entries', {
+          'session_id': sessionId,
+          'item_id': previousItem.itemId,
+          'previous_decision': previousItem.decision.name,
+          'previous_dest_preset_id': previousItem.destinationPresetId,
+          'previous_dest_label': previousItem.destinationLabel,
+          'previous_dest_uri': previousItem.destinationUri,
+          'previous_position': previousPosition,
+          'retired': 0,
+        });
+      }
+
+      await txn.update(
+        'sessions',
+        {
+          'current_index': newPosition,
+          'updated_at': nowMs,
+        },
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+    });
+  }
+
+  /// Atomically pops the latest unretired undo entry and restores both the
+  /// previous decision/move destination and review position.
+  Future<UndoEntry?> popUndoAtomic(String sessionId) async {
+    final db = await database;
+    UndoEntry? restored;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'undo_entries',
+        where: 'session_id = ? AND retired = 0',
+        whereArgs: [sessionId],
+        orderBy: 'seq DESC',
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+
+      final u = rows.first;
+      final entry = UndoEntry(
+        seq: u['seq'] as int,
+        sessionId: u['session_id'] as String,
+        itemId: u['item_id'] as String,
+        previousDecision:
+            DecisionType.fromName(u['previous_decision'] as String),
+        previousDestPresetId: u['previous_dest_preset_id'] as String?,
+        previousDestLabel: u['previous_dest_label'] as String?,
+        previousDestUri: u['previous_dest_uri'] as String?,
+        previousPosition: u['previous_position'] as int,
+      );
+
+      await txn.update(
+        'session_items',
+        {
+          'decision': entry.previousDecision.name,
+          'destination_preset_id': entry.previousDestPresetId,
+          'destination_label': entry.previousDestLabel,
+          'destination_uri': entry.previousDestUri,
+          'execution_status': ExecutionStatus.pending.name,
+          'last_error': null,
+        },
+        where: 'item_id = ?',
+        whereArgs: [entry.itemId],
+      );
+
+      await txn.delete(
+        'undo_entries',
+        where: 'seq = ?',
+        whereArgs: [entry.seq],
+      );
+
+      await txn.update(
+        'sessions',
+        {
+          'current_index': entry.previousPosition,
+          'updated_at': nowMs,
+        },
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+
+      restored = entry;
+    });
+
+    return restored;
+  }
+
+  Future<void> updateSessionPosition(String sessionId, int index) async {
+    final db = await database;
+    await db.update(
+      'sessions',
+      {
+        'current_index': index,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+  }
+
+  Future<void> updateItemExecution({
+    required String itemId,
+    required ExecutionStatus status,
+    String? lastError,
+    bool? applied,
+    FileEntry? refreshedFile,
+    String? newDestinationUri,
+    String? newDestinationLabel,
+    String? conflictResolution,
+    bool retireUndo = false,
+  }) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final values = <String, Object?>{
+        'execution_status': status.name,
+        'last_error': lastError,
+      };
+      if (applied != null) values['applied'] = applied ? 1 : 0;
+      if (refreshedFile != null) {
+        values['file_json'] = jsonEncode(refreshedFile.toJson());
+      }
+      if (newDestinationUri != null) {
+        values['destination_uri'] = newDestinationUri;
+      }
+      if (newDestinationLabel != null) {
+        values['destination_label'] = newDestinationLabel;
+      }
+      if (conflictResolution != null) {
+        values['conflict_resolution'] = conflictResolution;
+      }
+      await txn.update(
+        'session_items',
+        values,
+        where: 'item_id = ?',
+        whereArgs: [itemId],
+      );
+
+      if (retireUndo) {
+        await txn.update(
+          'undo_entries',
+          {'retired': 1},
+          where: 'item_id = ?',
+          whereArgs: [itemId],
+        );
+      }
+    });
+  }
+
+  Future<void> removeItemFromSession(String sessionId, String itemId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'session_items',
+        where: 'item_id = ?',
+        whereArgs: [itemId],
+      );
+      await txn.delete(
+        'undo_entries',
+        where: 'item_id = ?',
+        whereArgs: [itemId],
+      );
+      await txn.update(
+        'sessions',
+        {'updated_at': DateTime.now().millisecondsSinceEpoch},
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+    });
+  }
+
+  Future<void> deleteSession(String sessionId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('undo_entries',
+          where: 'session_id = ?', whereArgs: [sessionId]);
+      await txn.delete('session_items',
+          where: 'session_id = ?', whereArgs: [sessionId]);
+      await txn.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
+    });
+  }
+
+  // ---------------- Move Presets ----------------
+
+  Future<List<MovePreset>> loadMovePresets() async {
+    final db = await database;
+    final rows = await db.query('move_presets', orderBy: 'sort_order ASC');
+    return rows
+        .map(
+          (r) => MovePreset(
+            id: r['id'] as String,
+            label: r['label'] as String,
+            uri: r['uri'] as String,
+            displayPath: r['display_path'] as String,
+            visibleInReview: (r['visible_in_review'] as int) == 1,
+            sortOrder: r['sort_order'] as int,
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> upsertMovePreset(MovePreset preset) async {
+    final db = await database;
+    await db.insert(
+      'move_presets',
+      {
+        'id': preset.id,
+        'label': preset.label,
+        'uri': preset.uri,
+        'display_path': preset.displayPath,
+        'visible_in_review': preset.visibleInReview ? 1 : 0,
+        'sort_order': preset.sortOrder,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteMovePreset(String presetId) async {
+    final db = await database;
+    await db.delete('move_presets', where: 'id = ?', whereArgs: [presetId]);
+  }
+
+  // ---------------- Settings ----------------
+
+  Future<WhittleSettingsData> loadSettings() async {
+    final db = await database;
+    final rows = await db.query('settings');
+    final map = <String, String>{
+      for (final r in rows) r['key'] as String: r['value'] as String,
+    };
+    return WhittleSettingsData(
+      sortField: SortField.fromName(map['sort_field'] ?? SortField.dateModified.name),
+      sortAscending: map['sort_ascending'] == 'true',
+      galleryDensity:
+          GalleryDensity.fromName(map['gallery_density'] ?? GalleryDensity.standard.name),
+      deletionPreference: DeletionPreference.fromName(
+        map['deletion_preference'] ?? DeletionPreference.trashWhenAvailable.name,
+      ),
+      themeMode: map['theme_mode'] ?? 'system',
+      demoModeEnabled: map.containsKey('demo_mode')
+          ? map['demo_mode'] == 'true'
+          : null,
+      onboardingCompleted: map['onboarding_completed'] == 'true',
+    );
+  }
+
+  Future<void> saveSetting(String key, String value) async {
+    final db = await database;
+    await db.insert(
+      'settings',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+}

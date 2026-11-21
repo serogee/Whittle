@@ -1,0 +1,506 @@
+import 'package:flutter/foundation.dart';
+
+import '../file_classifier.dart';
+import 'file_entry.dart';
+
+enum DecisionType {
+  unmarked,
+  keep,
+  discard,
+  move;
+
+  static DecisionType fromName(String value) {
+    return DecisionType.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => DecisionType.unmarked,
+    );
+  }
+}
+
+enum ExecutionStatus {
+  pending,
+  inProgress,
+  succeeded,
+  failed,
+  unavailable,
+  conflict,
+  needsInspection,
+  trashUnavailable;
+
+  static ExecutionStatus fromName(String value) {
+    return ExecutionStatus.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => ExecutionStatus.pending,
+    );
+  }
+}
+
+enum CleanupGrouping {
+  folder('Folder'),
+  fileType('File type'),
+  dateRange('Date range'),
+  itemCount('Item count');
+
+  const CleanupGrouping(this.label);
+  final String label;
+}
+
+enum DateRangePreset {
+  any('Any time'),
+  last7Days('Last 7 days'),
+  last30Days('Last 30 days'),
+  olderThan30Days('Older than 30 days'),
+  olderThan90Days('Older than 90 days'),
+  olderThan1Year('Older than 1 year'),
+  custom('Custom range');
+
+  const DateRangePreset(this.label);
+  final String label;
+}
+
+enum DeletionPreference {
+  trashWhenAvailable('Move to Trash when available'),
+  permanentlyDelete('Permanently delete');
+
+  const DeletionPreference(this.label);
+  final String label;
+
+  static DeletionPreference fromName(String value) {
+    return DeletionPreference.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => DeletionPreference.trashWhenAvailable,
+    );
+  }
+}
+
+enum SortField {
+  name('Name'),
+  dateModified('Modified'),
+  size('Size'),
+  type('Type');
+
+  const SortField(this.label);
+  final String label;
+
+  static SortField fromName(String value) {
+    return SortField.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => SortField.dateModified,
+    );
+  }
+}
+
+enum GalleryDensity {
+  comfortable('Comfortable', 2),
+  standard('Standard', 3),
+  compact('Compact', 4);
+
+  const GalleryDensity(this.label, this.columns);
+  final String label;
+  final int columns;
+
+  static GalleryDensity fromName(String value) {
+    return GalleryDensity.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => GalleryDensity.standard,
+    );
+  }
+}
+
+enum CategorySelectionState { none, partial, all }
+
+/// Unified Simple (categories) and Advanced (formats) filter model.
+/// Both modes mutate the exact same selection state.
+@immutable
+class FilterSelection {
+  const FilterSelection({
+    required this.selectedFormats,
+    required this.includeOtherCategory,
+    required this.allTypesSelected,
+  });
+
+  /// Formats are keyed as `categoryName:ext` so `.ts` in Videos vs Code can
+  /// be toggled independently.
+  final Set<String> selectedFormats;
+  final bool includeOtherCategory;
+  final bool allTypesSelected;
+
+  factory FilterSelection.all() {
+    final formats = <String>{};
+    for (final entry in FileClassifier.categoryExtensions.entries) {
+      for (final ext in entry.value) {
+        formats.add(formatKey(entry.key, ext));
+      }
+    }
+    return FilterSelection(
+      selectedFormats: formats,
+      includeOtherCategory: true,
+      allTypesSelected: true,
+    );
+  }
+
+  factory FilterSelection.none() => const FilterSelection(
+        selectedFormats: {},
+        includeOtherCategory: false,
+        allTypesSelected: false,
+      );
+
+  static String formatKey(FileCategory category, String ext) =>
+      '${category.name}:${ext.toLowerCase()}';
+
+  CategorySelectionState stateForCategory(FileCategory category) {
+    if (allTypesSelected) return CategorySelectionState.all;
+    if (category == FileCategory.other) {
+      return includeOtherCategory
+          ? CategorySelectionState.all
+          : CategorySelectionState.none;
+    }
+    final exts = FileClassifier.categoryExtensions[category] ?? const [];
+    if (exts.isEmpty) {
+      return includeOtherCategory
+          ? CategorySelectionState.all
+          : CategorySelectionState.none;
+    }
+    int count = 0;
+    for (final ext in exts) {
+      if (selectedFormats.contains(formatKey(category, ext))) {
+        count++;
+      }
+    }
+    if (count == 0) return CategorySelectionState.none;
+    if (count == exts.length) return CategorySelectionState.all;
+    return CategorySelectionState.partial;
+  }
+
+  bool isFormatSelected(FileCategory category, String ext) {
+    if (allTypesSelected) return true;
+    return selectedFormats.contains(formatKey(category, ext));
+  }
+
+  bool get isEmpty => !allTypesSelected && selectedFormats.isEmpty && !includeOtherCategory;
+
+  FilterSelection selectAll() => FilterSelection.all();
+
+  FilterSelection toggleCategory(FileCategory category) {
+    final current = stateForCategory(category);
+    final nextFormats = Set<String>.from(
+      allTypesSelected ? FilterSelection.all().selectedFormats : selectedFormats,
+    );
+    var nextOther = allTypesSelected ? true : includeOtherCategory;
+
+    if (category == FileCategory.other) {
+      nextOther = current != CategorySelectionState.all;
+    } else {
+      final exts = FileClassifier.categoryExtensions[category] ?? const [];
+      if (current == CategorySelectionState.all) {
+        for (final ext in exts) {
+          nextFormats.remove(formatKey(category, ext));
+        }
+      } else {
+        for (final ext in exts) {
+          nextFormats.add(formatKey(category, ext));
+        }
+      }
+    }
+
+    final totalPossible = _totalFormatCount();
+    final nowAll = nextOther && nextFormats.length == totalPossible;
+    return FilterSelection(
+      selectedFormats: nextFormats,
+      includeOtherCategory: nextOther,
+      allTypesSelected: nowAll,
+    );
+  }
+
+  FilterSelection toggleFormat(FileCategory category, String ext) {
+    final nextFormats = Set<String>.from(
+      allTypesSelected ? FilterSelection.all().selectedFormats : selectedFormats,
+    );
+    final nextOther = allTypesSelected ? true : includeOtherCategory;
+    final key = formatKey(category, ext);
+    if (nextFormats.contains(key)) {
+      nextFormats.remove(key);
+    } else {
+      nextFormats.add(key);
+    }
+    final nowAll = nextOther && nextFormats.length == _totalFormatCount();
+    return FilterSelection(
+      selectedFormats: nextFormats,
+      includeOtherCategory: nextOther,
+      allTypesSelected: nowAll,
+    );
+  }
+
+  bool matches(FileEntry entry) {
+    if (entry.isDirectory) return false;
+    if (allTypesSelected) return true;
+    if (entry.category == FileCategory.other) return includeOtherCategory;
+    final exts = FileClassifier.categoryExtensions[entry.category] ?? const [];
+    if (exts.isEmpty || entry.extension.isEmpty) {
+      if (entry.category == FileCategory.temporary && entry.sizeBytes == 0) {
+        return stateForCategory(FileCategory.temporary) !=
+            CategorySelectionState.none;
+      }
+      return includeOtherCategory;
+    }
+    return selectedFormats.contains(formatKey(entry.category, entry.extension));
+  }
+
+  int _totalFormatCount() {
+    int count = 0;
+    for (final list in FileClassifier.categoryExtensions.values) {
+      count += list.length;
+    }
+    return count;
+  }
+
+  String summaryLabel() {
+    if (allTypesSelected) return 'All types';
+    if (isEmpty) return 'No types selected';
+    final selectedCats = <String>[];
+    for (final cat in FileCategory.values) {
+      final st = stateForCategory(cat);
+      if (st == CategorySelectionState.all) {
+        selectedCats.add(cat.label);
+      } else if (st == CategorySelectionState.partial) {
+        selectedCats.add('${cat.label} (partial)');
+      }
+    }
+    if (selectedCats.length <= 2) return selectedCats.join(', ');
+    return '${selectedCats.take(2).join(', ')} +${selectedCats.length - 2}';
+  }
+}
+
+@immutable
+class MovePreset {
+  const MovePreset({
+    required this.id,
+    required this.label,
+    required this.uri,
+    required this.displayPath,
+    this.visibleInReview = true,
+    this.isAvailable = true,
+    this.sortOrder = 0,
+  });
+
+  final String id;
+  final String label;
+  final String uri;
+  final String displayPath;
+  final bool visibleInReview;
+  final bool isAvailable;
+  final int sortOrder;
+
+  MovePreset copyWith({
+    String? id,
+    String? label,
+    String? uri,
+    String? displayPath,
+    bool? visibleInReview,
+    bool? isAvailable,
+    int? sortOrder,
+  }) {
+    return MovePreset(
+      id: id ?? this.id,
+      label: label ?? this.label,
+      uri: uri ?? this.uri,
+      displayPath: displayPath ?? this.displayPath,
+      visibleInReview: visibleInReview ?? this.visibleInReview,
+      isAvailable: isAvailable ?? this.isAvailable,
+      sortOrder: sortOrder ?? this.sortOrder,
+    );
+  }
+}
+
+@immutable
+class SessionItem {
+  const SessionItem({
+    required this.itemId,
+    required this.sessionId,
+    required this.orderIndex,
+    required this.file,
+    this.decision = DecisionType.unmarked,
+    this.destinationPresetId,
+    this.destinationLabel,
+    this.destinationUri,
+    this.executionStatus = ExecutionStatus.pending,
+    this.lastError,
+    this.conflictResolution,
+    this.applied = false,
+  });
+
+  final String itemId;
+  final String sessionId;
+  final int orderIndex;
+  final FileEntry file;
+  final DecisionType decision;
+  final String? destinationPresetId;
+  final String? destinationLabel;
+  final String? destinationUri;
+  final ExecutionStatus executionStatus;
+  final String? lastError;
+  final String? conflictResolution;
+  final bool applied;
+
+  bool get hasPendingDecision =>
+      !applied && decision != DecisionType.unmarked;
+
+  SessionItem copyWith({
+    String? itemId,
+    String? sessionId,
+    int? orderIndex,
+    FileEntry? file,
+    DecisionType? decision,
+    String? destinationPresetId,
+    bool clearDestination = false,
+    String? destinationLabel,
+    String? destinationUri,
+    ExecutionStatus? executionStatus,
+    String? lastError,
+    bool clearError = false,
+    String? conflictResolution,
+    bool? applied,
+  }) {
+    return SessionItem(
+      itemId: itemId ?? this.itemId,
+      sessionId: sessionId ?? this.sessionId,
+      orderIndex: orderIndex ?? this.orderIndex,
+      file: file ?? this.file,
+      decision: decision ?? this.decision,
+      destinationPresetId: clearDestination
+          ? null
+          : (destinationPresetId ?? this.destinationPresetId),
+      destinationLabel: clearDestination
+          ? null
+          : (destinationLabel ?? this.destinationLabel),
+      destinationUri: clearDestination
+          ? null
+          : (destinationUri ?? this.destinationUri),
+      executionStatus: executionStatus ?? this.executionStatus,
+      lastError: clearError ? null : (lastError ?? this.lastError),
+      conflictResolution: conflictResolution ?? this.conflictResolution,
+      applied: applied ?? this.applied,
+    );
+  }
+}
+
+@immutable
+class UndoEntry {
+  const UndoEntry({
+    required this.seq,
+    required this.sessionId,
+    required this.itemId,
+    required this.previousDecision,
+    required this.previousPosition,
+    this.previousDestPresetId,
+    this.previousDestLabel,
+    this.previousDestUri,
+    this.retired = false,
+  });
+
+  final int seq;
+  final String sessionId;
+  final String itemId;
+  final DecisionType previousDecision;
+  final int previousPosition;
+  final String? previousDestPresetId;
+  final String? previousDestLabel;
+  final String? previousDestUri;
+  final bool retired;
+}
+
+@immutable
+class CleanupSession {
+  const CleanupSession({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.currentIndex,
+    required this.items,
+    required this.activeUndoCount,
+    this.originTabId,
+    this.recursive = false,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final int currentIndex;
+  final List<SessionItem> items;
+  final int activeUndoCount;
+  final String? originTabId;
+  final bool recursive;
+
+  List<SessionItem> get pendingMoves => items
+      .where((i) => !i.applied && i.decision == DecisionType.move)
+      .toList();
+
+  List<SessionItem> get pendingDiscards => items
+      .where((i) => !i.applied && i.decision == DecisionType.discard)
+      .toList();
+
+  List<SessionItem> get pendingKeeps => items
+      .where((i) => !i.applied && i.decision == DecisionType.keep)
+      .toList();
+
+  int get pendingCount =>
+      pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
+
+  int get pendingDiscardBytes => pendingDiscards.fold(
+        0,
+        (sum, item) => sum + (item.file.sizeBytes > 0 ? item.file.sizeBytes : 0),
+      );
+
+  bool get hasUnresolvedFailures => items.any(
+        (i) =>
+            !i.applied &&
+            (i.executionStatus == ExecutionStatus.failed ||
+                i.executionStatus == ExecutionStatus.unavailable ||
+                i.executionStatus == ExecutionStatus.conflict ||
+                i.executionStatus == ExecutionStatus.needsInspection ||
+                i.executionStatus == ExecutionStatus.trashUnavailable),
+      );
+
+  CleanupSession copyWith({
+    String? id,
+    String? title,
+    String? subtitle,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    int? currentIndex,
+    List<SessionItem>? items,
+    int? activeUndoCount,
+    String? originTabId,
+    bool? recursive,
+  }) {
+    return CleanupSession(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      subtitle: subtitle ?? this.subtitle,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      currentIndex: currentIndex ?? this.currentIndex,
+      items: items ?? this.items,
+      activeUndoCount: activeUndoCount ?? this.activeUndoCount,
+      originTabId: originTabId ?? this.originTabId,
+      recursive: recursive ?? this.recursive,
+    );
+  }
+}
+
+@immutable
+class DuplicateGroup {
+  const DuplicateGroup({
+    required this.hash,
+    required this.sizeBytes,
+    required this.files,
+  });
+
+  final String hash;
+  final int sizeBytes;
+  final List<FileEntry> files;
+}

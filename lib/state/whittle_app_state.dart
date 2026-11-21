@@ -1,0 +1,449 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../data/android_storage_gateway.dart';
+import '../data/demo_storage_gateway.dart';
+import '../data/storage_gateway.dart';
+import '../data/whittle_database.dart';
+import '../domain/models/cleanup_session.dart';
+import '../domain/models/file_entry.dart';
+import '../domain/session_engine.dart';
+
+class FolderTabState {
+  FolderTabState({
+    required this.id,
+    required this.title,
+    required this.currentUri,
+    required this.displayPath,
+    required this.sortField,
+    required this.sortAscending,
+    this.isGridView = false,
+    List<({String uri, String title, String displayPath})>? history,
+    this.scrollOffset = 0,
+  }) : history = history ?? [];
+
+  final String id;
+  String title;
+  String currentUri;
+  String displayPath;
+  SortField sortField;
+  bool sortAscending;
+  bool isGridView;
+  final List<({String uri, String title, String displayPath})> history;
+  double scrollOffset;
+  List<FileEntry> entries = const [];
+  bool isLoading = false;
+  String searchQuery = '';
+  final Set<String> selectedUris = {};
+}
+
+class WhittleAppState extends ChangeNotifier {
+  WhittleAppState({
+    WhittleDatabase? database,
+    StorageGateway? gatewayOverride,
+  })  : db = database ?? WhittleDatabase(),
+        _injectedGateway = gatewayOverride;
+
+  final WhittleDatabase db;
+  final StorageGateway? _injectedGateway;
+
+  late StorageGateway _gateway;
+  late SessionEngine _sessionEngine;
+
+  StorageGateway get gateway => _gateway;
+  SessionEngine get sessionEngine => _sessionEngine;
+
+  bool isInitialized = false;
+  AccessStatus accessStatus = const AccessStatus(
+    hasMediaAccess: false,
+    locations: [],
+    isDemoMode: false,
+  );
+  WhittleSettingsData settings = const WhittleSettingsData();
+  List<CleanupSession> sessions = const [];
+  List<MovePreset> movePresets = const [];
+  final List<FolderTabState> folderTabs = [];
+  int activeTabIndex = 0;
+
+  ThemeMode get themeMode {
+    switch (settings.themeMode) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
+  List<MovePreset> get visibleMovePresets =>
+      movePresets.where((p) => p.visibleInReview).toList();
+
+  Future<void> initialize() async {
+    settings = await db.loadSettings();
+    final useDemo = _injectedGateway != null
+        ? _injectedGateway.isDemoMode
+        : (settings.demoModeEnabled ?? !Platform.isAndroid);
+
+    _gateway = _injectedGateway ??
+        (useDemo ? DemoStorageGateway() : AndroidStorageGateway());
+    await _gateway.initialize();
+    _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+
+    await refreshAccessAndData();
+    isInitialized = true;
+    notifyListeners();
+  }
+
+  Future<void> refreshAccessAndData() async {
+    accessStatus = await _gateway.getAccessStatus();
+    sessions = await db.loadAllSessions();
+    movePresets = await db.loadMovePresets();
+
+    if (movePresets.isEmpty && _gateway.isDemoMode) {
+      final defaults = await _gateway.defaultPresetCandidates();
+      for (int i = 0; i < defaults.length; i++) {
+        final d = defaults[i];
+        await db.upsertMovePreset(
+          MovePreset(
+            id: 'preset_demo_$i',
+            label: d.label,
+            uri: d.uri,
+            displayPath: d.displayPath,
+            visibleInReview: true,
+            sortOrder: i,
+          ),
+        );
+      }
+      movePresets = await db.loadMovePresets();
+    }
+
+    // Verify availability of every move preset
+    final checkedPresets = <MovePreset>[];
+    for (final preset in movePresets) {
+      final ok = await _gateway.checkDestinationAvailable(preset.uri);
+      checkedPresets.add(preset.copyWith(isAvailable: ok));
+    }
+    movePresets = checkedPresets;
+
+    if (folderTabs.isEmpty && accessStatus.locations.isNotEmpty) {
+      final first = accessStatus.locations.first;
+      openNewFolderTab(
+        uri: first.uri,
+        title: first.label,
+        displayPath: first.displayPath,
+        switchTo: true,
+        loadImmediately: false,
+      );
+      await loadTabEntries(0);
+    } else if (folderTabs.isNotEmpty) {
+      await loadTabEntries(activeTabIndex);
+    }
+
+    notifyListeners();
+  }
+
+  // ---------------- Storage Access & Mode ----------------
+
+  Future<void> setDemoMode(bool enabled) async {
+    await db.saveSetting('demo_mode', enabled.toString());
+    settings = settings.copyWith(demoModeEnabled: enabled);
+    _gateway = enabled ? DemoStorageGateway() : AndroidStorageGateway();
+    await _gateway.initialize();
+    _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+    folderTabs.clear();
+    activeTabIndex = 0;
+    await refreshAccessAndData();
+  }
+
+  Future<bool> requestMediaPermissions() async {
+    final granted = await _gateway.requestMediaPermissions();
+    await refreshAccessAndData();
+    return granted;
+  }
+
+  Future<StorageLocation?> addLocalFolder() async {
+    final picked = await _gateway.pickFolderTree();
+    if (picked != null) {
+      await refreshAccessAndData();
+    }
+    return picked;
+  }
+
+  Future<void> removeLocalFolder(String uri) async {
+    await _gateway.releaseFolderTree(uri);
+    await refreshAccessAndData();
+  }
+
+  // ---------------- Folder Tabs (MiXplorer-inspired) ----------------
+
+  FolderTabState? get activeTab =>
+      folderTabs.isEmpty ? null : folderTabs[activeTabIndex];
+
+  void openNewFolderTab({
+    required String uri,
+    required String title,
+    required String displayPath,
+    bool switchTo = true,
+    bool loadImmediately = true,
+  }) {
+    final tab = FolderTabState(
+      id: 'tab_${DateTime.now().microsecondsSinceEpoch}_${folderTabs.length}',
+      title: title,
+      currentUri: uri,
+      displayPath: displayPath,
+      sortField: settings.sortField,
+      sortAscending: settings.sortAscending,
+    );
+    folderTabs.add(tab);
+    if (switchTo) {
+      activeTabIndex = folderTabs.length - 1;
+    }
+    notifyListeners();
+    if (loadImmediately) {
+      loadTabEntries(folderTabs.length - 1);
+    }
+  }
+
+  void selectTab(int index) {
+    if (index < 0 || index >= folderTabs.length) return;
+    activeTabIndex = index;
+    notifyListeners();
+  }
+
+  void restoreTabById(String? tabId) {
+    if (tabId == null) return;
+    final idx = folderTabs.indexWhere((t) => t.id == tabId);
+    if (idx >= 0) {
+      activeTabIndex = idx;
+      loadTabEntries(idx);
+      notifyListeners();
+    }
+  }
+
+  void closeTab(int index) {
+    if (folderTabs.length <= 1 || index < 0 || index >= folderTabs.length) {
+      return;
+    }
+    folderTabs.removeAt(index);
+    if (activeTabIndex >= folderTabs.length) {
+      activeTabIndex = folderTabs.length - 1;
+    }
+    notifyListeners();
+  }
+
+  Future<void> navigateTabInto(
+    int tabIndex, {
+    required String uri,
+    required String title,
+    required String displayPath,
+  }) async {
+    final tab = folderTabs[tabIndex];
+    tab.history.add((
+      uri: tab.currentUri,
+      title: tab.title,
+      displayPath: tab.displayPath,
+    ));
+    tab.currentUri = uri;
+    tab.title = title;
+    tab.displayPath = displayPath;
+    tab.scrollOffset = 0;
+    tab.selectedUris.clear();
+    notifyListeners();
+    await loadTabEntries(tabIndex);
+  }
+
+  Future<bool> navigateTabBack(int tabIndex) async {
+    final tab = folderTabs[tabIndex];
+    if (tab.history.isEmpty) return false;
+    final prev = tab.history.removeLast();
+    tab.currentUri = prev.uri;
+    tab.title = prev.title;
+    tab.displayPath = prev.displayPath;
+    tab.scrollOffset = 0;
+    tab.selectedUris.clear();
+    notifyListeners();
+    await loadTabEntries(tabIndex);
+    return true;
+  }
+
+  Future<void> loadTabEntries(int tabIndex) async {
+    if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
+    final tab = folderTabs[tabIndex];
+    tab.isLoading = true;
+    notifyListeners();
+    try {
+      final raw = await _gateway.listDirectory(
+        tab.currentUri,
+        recursive: false,
+        excludeProtected: true,
+      );
+      tab.entries = _sortEntries(raw, tab.sortField, tab.sortAscending);
+    } finally {
+      tab.isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void updateTabSort(int tabIndex, SortField field, bool ascending) {
+    final tab = folderTabs[tabIndex];
+    tab.sortField = field;
+    tab.sortAscending = ascending;
+    tab.entries = _sortEntries(tab.entries, field, ascending);
+    notifyListeners();
+  }
+
+  void toggleTabViewMode(int tabIndex) {
+    final tab = folderTabs[tabIndex];
+    tab.isGridView = !tab.isGridView;
+    notifyListeners();
+  }
+
+  void setTabSearch(int tabIndex, String query) {
+    folderTabs[tabIndex].searchQuery = query;
+    notifyListeners();
+  }
+
+  void toggleTabSelection(int tabIndex, String uri) {
+    final set = folderTabs[tabIndex].selectedUris;
+    if (set.contains(uri)) {
+      set.remove(uri);
+    } else {
+      set.add(uri);
+    }
+    notifyListeners();
+  }
+
+  void clearTabSelection(int tabIndex) {
+    folderTabs[tabIndex].selectedUris.clear();
+    notifyListeners();
+  }
+
+  List<FileEntry> _sortEntries(
+    List<FileEntry> input,
+    SortField field,
+    bool ascending,
+  ) {
+    final list = List<FileEntry>.from(input);
+    list.sort((a, b) {
+      if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+      int cmp;
+      switch (field) {
+        case SortField.name:
+          cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        case SortField.dateModified:
+          cmp = a.modifiedAt.compareTo(b.modifiedAt);
+        case SortField.size:
+          cmp = a.sizeBytes.compareTo(b.sizeBytes);
+        case SortField.type:
+          cmp = a.category.label.compareTo(b.category.label);
+      }
+      if (cmp == 0) {
+        cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      }
+      return ascending ? cmp : -cmp;
+    });
+    return list;
+  }
+
+  // ---------------- Sessions ----------------
+
+  Future<CleanupSession> createSession({
+    required String title,
+    required String subtitle,
+    required List<FileEntry> files,
+    String? originTabId,
+    bool recursive = false,
+  }) async {
+    final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
+    final session = await db.createSession(
+      id: id,
+      title: title,
+      subtitle: subtitle,
+      files: files,
+      originTabId: originTabId,
+      recursive: recursive,
+    );
+    await refreshSessions();
+    return session;
+  }
+
+  Future<void> refreshSessions() async {
+    sessions = await db.loadAllSessions();
+    notifyListeners();
+  }
+
+  Future<void> finishSession(String sessionId) async {
+    await db.deleteSession(sessionId);
+    await refreshSessions();
+  }
+
+  // ---------------- Move Presets & Settings ----------------
+
+  Future<void> addMovePreset({
+    required String label,
+    required StorageLocation location,
+  }) async {
+    final preset = MovePreset(
+      id: 'preset_${DateTime.now().microsecondsSinceEpoch}',
+      label: label.trim().isEmpty ? location.label : label.trim(),
+      uri: location.uri,
+      displayPath: location.displayPath,
+      visibleInReview: true,
+      isAvailable: true,
+      sortOrder: movePresets.length,
+    );
+    await db.upsertMovePreset(preset);
+    movePresets = await db.loadMovePresets();
+    notifyListeners();
+  }
+
+  Future<void> updateMovePreset(MovePreset preset) async {
+    await db.upsertMovePreset(preset);
+    movePresets = await db.loadMovePresets();
+    notifyListeners();
+  }
+
+  Future<void> deleteMovePreset(String presetId) async {
+    await db.deleteMovePreset(presetId);
+    movePresets = await db.loadMovePresets();
+    notifyListeners();
+  }
+
+  Future<void> completeOnboarding() async {
+    settings = settings.copyWith(onboardingCompleted: true);
+    await db.saveSetting('onboarding_completed', 'true');
+    notifyListeners();
+  }
+
+  Future<void> resetOnboarding() async {
+    settings = settings.copyWith(onboardingCompleted: false);
+    await db.saveSetting('onboarding_completed', 'false');
+    notifyListeners();
+  }
+
+  Future<void> updateSettings(WhittleSettingsData next) async {
+    settings = next;
+    await db.saveSetting('sort_field', next.sortField.name);
+    await db.saveSetting('sort_ascending', next.sortAscending.toString());
+    await db.saveSetting('gallery_density', next.galleryDensity.name);
+    await db.saveSetting('deletion_preference', next.deletionPreference.name);
+    await db.saveSetting('theme_mode', next.themeMode);
+    notifyListeners();
+  }
+}
+
+class WhittleScope extends InheritedNotifier<WhittleAppState> {
+  const WhittleScope({
+    super.key,
+    required WhittleAppState state,
+    required super.child,
+  }) : super(notifier: state);
+
+  static WhittleAppState of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<WhittleScope>();
+    assert(scope != null, 'WhittleScope not found in widget tree');
+    return scope!.notifier!;
+  }
+}

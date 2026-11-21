@@ -1,0 +1,349 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+import '../domain/file_classifier.dart';
+import '../domain/models/file_entry.dart';
+import 'storage_gateway.dart';
+
+class AndroidStorageGateway implements StorageGateway {
+  static const MethodChannel _channel = MethodChannel('dev.whittle/storage');
+
+  @override
+  bool get isDemoMode => false;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<AccessStatus> getAccessStatus() async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('getAccessStatus');
+    final hasMedia = (map?['hasMediaAccess'] as bool?) ?? false;
+    final rawLocs = (map?['locations'] as List<dynamic>?) ?? const [];
+    final locations = rawLocs
+        .whereType<Map>()
+        .map((m) => _mapToLocation(Map<String, dynamic>.from(m)))
+        .toList();
+    return AccessStatus(
+      hasMediaAccess: hasMedia,
+      locations: locations,
+      isDemoMode: false,
+    );
+  }
+
+  @override
+  Future<bool> requestMediaPermissions() async {
+    final ok = await _channel.invokeMethod<bool>('requestMediaPermissions');
+    return ok ?? false;
+  }
+
+  @override
+  Future<StorageLocation?> pickFolderTree() async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('pickFolderTree');
+    if (map == null) return null;
+    return _mapToLocation(map);
+  }
+
+  @override
+  Future<void> releaseFolderTree(String uri) async {
+    await _channel.invokeMethod<void>('releaseFolderTree', {'uri': uri});
+  }
+
+  @override
+  Future<List<StorageLocation>> listAccessibleLocations() async {
+    final status = await getAccessStatus();
+    return status.locations;
+  }
+
+  @override
+  Future<List<FileEntry>> listDirectory(
+    String directoryUri, {
+    bool recursive = false,
+    bool excludeProtected = true,
+  }) async {
+    final raw = await _channel.invokeListMethod<dynamic>(
+      'listDirectory',
+      {'uri': directoryUri, 'recursive': recursive},
+    );
+    return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
+  }
+
+  @override
+  Future<List<FileEntry>> listAllAccessibleFiles({
+    bool excludeProtected = true,
+  }) async {
+    final raw = await _channel.invokeListMethod<dynamic>('listAllAccessibleFiles');
+    return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
+  }
+
+  List<FileEntry> _parseEntries(
+    List<dynamic> raw, {
+    required bool excludeProtected,
+  }) {
+    final entries = <FileEntry>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final m = Map<String, dynamic>.from(item);
+      final name = (m['name'] as String?) ?? 'Unnamed';
+      final parentPath = (m['parentPath'] as String?) ?? '';
+      final fullPath = '$parentPath/$name';
+      final isProtected = FileClassifier.isProtectedOrHighRiskPath(fullPath);
+      if (excludeProtected && isProtected) continue;
+
+      final isDir = (m['isDirectory'] as bool?) ?? false;
+      final sizeBytes = (m['sizeBytes'] as num?)?.toInt() ?? 0;
+      final header = m['headerBytes'] as Uint8List?;
+      final mime = m['mimeType'] as String?;
+
+      final classification = isDir
+          ? const ClassificationResult(
+              category: FileCategory.other,
+              previewCapability: PreviewCapability.metadataCard,
+              safetyWarning: SafetyWarningLevel.none,
+              extension: '',
+            )
+          : FileClassifier.classify(
+              filename: name,
+              sizeBytes: sizeBytes,
+              parentPath: parentPath,
+              headerBytes: header,
+              mimeType: mime,
+            );
+
+      entries.add(
+        FileEntry(
+          id: (m['id'] as String?) ?? (m['uri'] as String),
+          uri: m['uri'] as String,
+          physicalKey: (m['physicalKey'] as String?) ?? (m['uri'] as String),
+          name: name,
+          extension: classification.extension,
+          parentPath: parentPath,
+          parentName: (m['parentName'] as String?) ?? '',
+          sizeBytes: sizeBytes,
+          modifiedAt: DateTime.fromMillisecondsSinceEpoch(
+            (m['modifiedAt'] as num?)?.toInt() ?? 0,
+          ),
+          category: classification.category,
+          previewCapability: classification.previewCapability,
+          sourceType:
+              FileSourceType.fromName((m['sourceType'] as String?) ?? 'saf'),
+          isDirectory: isDir,
+          isAccessible: (m['isAccessible'] as bool?) ?? true,
+          isProtectedOrHighRisk: isProtected,
+          safetyWarning: classification.safetyWarning,
+          durationMs: (m['durationMs'] as num?)?.toInt(),
+          mimeType: mime,
+        ),
+      );
+    }
+    return entries;
+  }
+
+  StorageLocation _mapToLocation(Map<String, dynamic> m) {
+    return StorageLocation(
+      id: (m['id'] as String?) ?? (m['uri'] as String),
+      label: (m['label'] as String?) ?? 'Folder',
+      uri: m['uri'] as String,
+      displayPath: (m['displayPath'] as String?) ?? (m['uri'] as String),
+      sourceType:
+          FileSourceType.fromName((m['sourceType'] as String?) ?? 'saf'),
+      isConnected: (m['isConnected'] as bool?) ?? true,
+      isWritable: (m['isWritable'] as bool?) ?? false,
+    );
+  }
+
+  @override
+  Future<Uint8List?> getThumbnail(
+    FileEntry file, {
+    int maxWidth = 360,
+    int maxHeight = 360,
+  }) async {
+    return _channel.invokeMethod<Uint8List>('getThumbnail', {
+      'uri': file.uri,
+      'isVideo': file.category == FileCategory.videos,
+      'maxWidth': maxWidth,
+      'maxHeight': maxHeight,
+    });
+  }
+
+  @override
+  Future<Uint8List?> readImageBytes(FileEntry file) async {
+    return _channel.invokeMethod<Uint8List>('readFullImage', {'uri': file.uri});
+  }
+
+  @override
+  Future<TextExcerptPage> readTextExcerpt(
+    FileEntry file, {
+    int offset = 0,
+    int maxBytes = 24576,
+  }) async {
+    final bytes = await readByteRange(file, offset: offset, length: maxBytes);
+    if (bytes == null || bytes.isEmpty) {
+      return TextExcerptPage(
+        text: '',
+        nextOffset: offset,
+        hasMore: false,
+        totalBytes: file.sizeBytes,
+      );
+    }
+    final decoded = utf8.decode(bytes, allowMalformed: true);
+    final nextOffset = offset + bytes.length;
+    return TextExcerptPage(
+      text: decoded,
+      nextOffset: nextOffset,
+      hasMore: nextOffset < file.sizeBytes,
+      totalBytes: file.sizeBytes,
+    );
+  }
+
+  @override
+  Future<Uint8List?> readByteRange(
+    FileEntry file, {
+    required int offset,
+    required int length,
+  }) async {
+    return _channel.invokeMethod<Uint8List>('readBytes', {
+      'uri': file.uri,
+      'offset': offset,
+      'length': length,
+    });
+  }
+
+  @override
+  Future<IdentityCheckResult> verifyFileIdentity(FileEntry file) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'verifyFileIdentity',
+      {
+        'uri': file.uri,
+        'sizeBytes': file.sizeBytes,
+        'modifiedAt': file.modifiedAt.millisecondsSinceEpoch,
+      },
+    );
+    final stateName = (map?['state'] as String?) ?? 'unavailable';
+    final reason = map?['reason'] as String?;
+    switch (stateName) {
+      case 'verified':
+        return const IdentityCheckResult(state: IdentityState.verified);
+      case 'accessLost':
+        return IdentityCheckResult(
+          state: IdentityState.accessLost,
+          reason: reason ?? 'Permission was lost.',
+        );
+      default:
+        return IdentityCheckResult(
+          state: IdentityState.unavailable,
+          reason: reason ?? 'File unavailable.',
+        );
+    }
+  }
+
+  @override
+  Future<bool> checkDestinationAvailable(String destinationUri) async {
+    final ok = await _channel.invokeMethod<bool>(
+      'checkDestinationAvailable',
+      {'uri': destinationUri},
+    );
+    return ok ?? false;
+  }
+
+  @override
+  Future<FileOperationResult> createFolder(
+    String parentUri,
+    String folderName,
+  ) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('createFolder', {
+      'parentUri': parentUri,
+      'name': folderName,
+    });
+    return _parseOp(map);
+  }
+
+  @override
+  Future<FileOperationResult> renameEntry(
+    FileEntry entry,
+    String newName,
+  ) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('renameEntry', {
+      'uri': entry.uri,
+      'newName': newName,
+    });
+    return _parseOp(map);
+  }
+
+  @override
+  Future<FileOperationResult> copyEntry(
+    FileEntry source,
+    String destinationFolderUri, {
+    ConflictStrategy conflict = ConflictStrategy.ask,
+  }) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('copyEntry', {
+      'sourceUri': source.uri,
+      'destinationUri': destinationFolderUri,
+      'conflict': conflict.name,
+    });
+    return _parseOp(map);
+  }
+
+  @override
+  Future<FileOperationResult> moveEntry(
+    FileEntry source,
+    String destinationFolderUri, {
+    ConflictStrategy conflict = ConflictStrategy.ask,
+  }) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('moveEntry', {
+      'sourceUri': source.uri,
+      'destinationUri': destinationFolderUri,
+      'conflict': conflict.name,
+    });
+    return _parseOp(map);
+  }
+
+  @override
+  Future<FileOperationResult> trashEntry(FileEntry entry) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('trashEntry', {
+      'uri': entry.uri,
+    });
+    return _parseOp(map);
+  }
+
+  @override
+  Future<FileOperationResult> deleteEntryPermanently(FileEntry entry) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'deleteEntryPermanently',
+      {'uri': entry.uri},
+    );
+    return _parseOp(map);
+  }
+
+  @override
+  Future<bool> openWith(FileEntry entry) async {
+    final ok = await _channel.invokeMethod<bool>('openWith', {
+      'uri': entry.uri,
+      'mimeType': entry.mimeType,
+    });
+    return ok ?? false;
+  }
+
+  @override
+  Future<List<FileEntry>> listTrashItems() async => const [];
+
+  @override
+  Future<bool> restoreFromTrash(FileEntry entry) async => false;
+
+  @override
+  Future<List<StorageLocation>> defaultPresetCandidates() async => const [];
+
+  FileOperationResult _parseOp(Map<String, dynamic>? map) {
+    final outcomeName = (map?['outcome'] as String?) ?? 'failed';
+    final outcome = FileOpOutcome.values.firstWhere(
+      (e) => e.name == outcomeName,
+      orElse: () => FileOpOutcome.failed,
+    );
+    return FileOperationResult(
+      outcome: outcome,
+      message: map?['message'] as String?,
+      resultUri: map?['resultUri'] as String?,
+      resultName: map?['resultName'] as String?,
+    );
+  }
+}
