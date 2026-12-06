@@ -40,12 +40,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final c = WColors.of(context);
     final Widget body = switch (_step) {
       _Step.welcome => _Welcome(
-          onStart: _next,
-          cta: widget.isReplay ? 'Done' : 'Get started',
-        ),
+        onStart: _next,
+        cta: widget.isReplay ? 'Done' : 'Get started',
+      ),
       _Step.access => AccessPrimer(
-          onGranted: () => setState(() => _step = _Step.scan),
-        ),
+        onGranted: () => setState(() => _step = _Step.scan),
+      ),
       _Step.scan => const _Scan(),
     };
     return PopScope(
@@ -165,7 +165,8 @@ class _ScanState extends State<_Scan> {
     return ListenableBuilder(
       listenable: index,
       builder: (context, _) {
-        final found = '${index.totalCount} '
+        final found =
+            '${index.totalCount} '
             '${index.totalCount == 1 ? 'file' : 'files'} · '
             '${formatBytes(index.totalBytes)}';
         return Padding(

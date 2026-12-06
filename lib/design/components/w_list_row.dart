@@ -17,6 +17,8 @@ import 'w_pressable.dart';
 ///   onTap: openScreenshots,
 /// )
 /// ```
+final RegExp _hasDigit = RegExp(r'\d');
+
 class WListRow extends StatelessWidget {
   const WListRow({
     super.key,
@@ -62,7 +64,11 @@ class WListRow extends StatelessWidget {
         if (value != null)
           Text(
             value!,
-            style: WType.figures(WType.label).copyWith(color: c.inkMuted),
+            // Figures line up in mono; words ("Move to Trash") stay in Geist.
+            style: (_hasDigit.hasMatch(value!)
+                    ? WType.figures(WType.body)
+                    : WType.body)
+                .copyWith(color: c.inkMuted),
           ),
         if (chevron)
           Padding(

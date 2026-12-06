@@ -1,432 +1,344 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
+import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
-import '../../theme/whittle_tokens.dart';
-import '../../widgets/whittle_primitives.dart';
 import '../onboarding/onboarding_screen.dart';
-import '../setup/storage_access_screen.dart';
+import 'manage_access_screen.dart';
+import 'quick_move_screen.dart';
 
+/// Four groups, each row showing its current value. Anything with more than
+/// two choices opens a short sheet; anything with a list opens a screen.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
+    final c = WColors.of(context);
     final state = WhittleScope.of(context);
     final s = state.settings;
+    final access = state.accessStatus;
+    final folders = access.locations
+        .where((l) => l.sourceType == FileSourceType.saf)
+        .length;
+    final presets = state.movePresets.length;
+
+    void push(Widget screen) =>
+        Navigator.of(context)
+            .push(MaterialPageRoute<void>(builder: (_) => screen));
 
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.back),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: const Text('Settings'),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
-        children: [
-          _sectionTitle(p, 'STORAGE & ACCESS'),
-          WhittleGroupedCard(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: Icon(CupertinoIcons.folder_fill, color: p.move),
-                  title: Text('Manage storage access',
-                      style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle: Text(
-                    '${state.accessStatus.locations.length} connected locations',
-                    style: WhittleTextStyles.meta(p),
+      backgroundColor: c.paper,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: WSpace.xl),
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(WSpace.xxs),
+              child: Row(
+                children: [
+                  WIconButton(
+                    icon: Symbols.arrow_back_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
                   ),
-                  trailing: Icon(CupertinoIcons.chevron_right,
-                      size: 16, color: p.inkTertiary),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const StorageAccessScreen(isModal: true),
-                    ),
-                  ),
-                ),
-                if (state.gateway.isDemoMode) ...[
-                  Divider(height: 1, color: p.hairline),
-                  ListTile(
-                    leading: Icon(CupertinoIcons.trash, color: p.discard),
-                    title: Text('Trash recovery (Demo)',
-                        style: WhittleTextStyles.bodyStrong(p)),
-                    subtitle: Text('Restore files moved to Trash',
-                        style: WhittleTextStyles.meta(p)),
-                    trailing: Icon(CupertinoIcons.chevron_right,
-                        size: 16, color: p.inkTertiary),
-                    onTap: () => _showDemoTrashSheet(context, state),
-                  ),
+                  const SizedBox(width: WSpace.xxs),
+                  Text('Settings', style: WType.title.copyWith(color: c.ink)),
                 ],
-                Divider(height: 1, color: p.hairline),
-                ListTile(
-                  leading: Icon(CupertinoIcons.sparkles, color: p.move),
-                  title: Text('Replay onboarding & tutorial',
-                      style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle: Text('Walk through gestures & storage setup again',
-                      style: WhittleTextStyles.meta(p)),
-                  trailing: Icon(CupertinoIcons.chevron_right,
-                      size: 16, color: p.inkTertiary),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const OnboardingScreen(isReplay: true),
-                    ),
-                  ),
-                ),
-                Divider(height: 1, color: p.hairline),
-                SwitchListTile(
-                  title: Text('Demo Sandbox Mode',
-                      style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle: Text(
-                    'Test every review flow with sample local files',
-                    style: WhittleTextStyles.meta(p),
-                  ),
-                  value: state.gateway.isDemoMode,
-                  onChanged: (v) => state.setDemoMode(v),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 20),
-          _sectionTitle(p, 'DELETION PREFERENCE'),
-          WhittleGroupedCard(
-            child: Column(
-              children: [
-                for (int i = 0; i < DeletionPreference.values.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: p.hairline),
-                  _radioRow(
-                    p: p,
-                    title: DeletionPreference.values[i].label,
-                    subtitle: DeletionPreference.values[i] ==
-                            DeletionPreference.trashWhenAvailable
-                        ? 'Default. Prompts separately if Trash is unavailable.'
-                        : 'Deletes files directly upon Final Review confirmation.',
-                    selected:
-                        s.deletionPreference == DeletionPreference.values[i],
-                    onTap: () => state.updateSettings(
-                      s.copyWith(
-                        deletionPreference: DeletionPreference.values[i],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(child: _sectionTitle(p, 'MOVE FOLDER PRESETS')),
-              TextButton.icon(
-                onPressed: () => _addMovePreset(context, state),
-                icon: const Icon(CupertinoIcons.add, size: 16),
-                label: const Text('Add'),
               ),
+            ),
+
+            const WSectionHeader(title: 'Access'),
+            _Group(
+              children: [
+                WListRow(
+                  leading: const WRowIcon(Symbols.photo_library_rounded),
+                  title: 'Photos and videos',
+                  value: state.isDemoMode
+                      ? 'Sample files'
+                      : (access.hasMediaAccess ? 'Allowed' : 'Off'),
+                  chevron: true,
+                  onTap: () => push(const ManageAccessScreen()),
+                ),
+                if (!state.isDemoMode)
+                  WListRow(
+                    leading: const WRowIcon(Symbols.folder_open_rounded),
+                    title: 'Folders',
+                    value: _count(folders, 'folder'),
+                    chevron: true,
+                    onTap: () => push(const ManageAccessScreen()),
+                  ),
+              ],
+            ),
+
+            const WSectionHeader(title: 'Cleaning'),
+            _Group(
+              children: [
+                WListRow(
+                  leading: const WRowIcon(Symbols.delete_rounded),
+                  title: 'When I discard',
+                  value:
+                      s.deletionPreference ==
+                          DeletionPreference.trashWhenAvailable
+                      ? 'Move to Trash'
+                      : 'Delete now',
+                  chevron: true,
+                  onTap: () async {
+                    final next = await showChoiceSheet<DeletionPreference>(
+                      context,
+                      title: 'When I discard',
+                      selected: s.deletionPreference,
+                      options: const [
+                        ChoiceOption(
+                          DeletionPreference.trashWhenAvailable,
+                          'Move to Trash',
+                          'You can restore files for 30 days. Folders you add '
+                              'have no Trash; Whittle asks first.',
+                        ),
+                        ChoiceOption(
+                          DeletionPreference.permanentlyDelete,
+                          'Delete now',
+                          'Frees space right away. It cannot be undone.',
+                        ),
+                      ],
+                    );
+                    if (next != null) {
+                      await state.updateSettings(
+                        s.copyWith(deletionPreference: next),
+                      );
+                    }
+                  },
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.drive_file_move_rounded),
+                  title: 'Quick Move folders',
+                  subtitle: 'One-tap destinations while reviewing',
+                  value: presets == 0 ? 'None' : '$presets',
+                  chevron: true,
+                  onTap: () => push(const QuickMoveScreen()),
+                ),
+                if (state.isDemoMode)
+                  WListRow(
+                    leading: const WRowIcon(Symbols.restore_from_trash_rounded),
+                    title: 'Trash',
+                    subtitle: 'Restore sample files you discarded',
+                    chevron: true,
+                    onTap: () => _showTrash(context, state),
+                  ),
+              ],
+            ),
+
+            const WSectionHeader(title: 'Display'),
+            _Group(
+              children: [
+                WListRow(
+                  leading: const WRowIcon(Symbols.sort_rounded),
+                  title: 'Sort files by',
+                  value: s.sortField.label,
+                  chevron: true,
+                  onTap: () async {
+                    final next = await showChoiceSheet<SortField>(
+                      context,
+                      title: 'Sort files by',
+                      selected: s.sortField,
+                      options: [
+                        for (final f in SortField.values)
+                          ChoiceOption(f, f.label),
+                      ],
+                    );
+                    if (next != null) {
+                      await state.updateSettings(s.copyWith(sortField: next));
+                    }
+                  },
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.grid_view_rounded),
+                  title: 'Grid size',
+                  value: s.galleryDensity.label,
+                  chevron: true,
+                  onTap: () async {
+                    final next = await showChoiceSheet<GalleryDensity>(
+                      context,
+                      title: 'Grid size',
+                      selected: s.galleryDensity,
+                      options: [
+                        for (final d in GalleryDensity.values)
+                          ChoiceOption(d, d.label, '${d.columns} per row'),
+                      ],
+                    );
+                    if (next != null) {
+                      await state.updateSettings(
+                        s.copyWith(galleryDensity: next),
+                      );
+                    }
+                  },
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.contrast_rounded),
+                  title: 'Theme',
+                  value: _themeLabel(s.themeMode),
+                  chevron: true,
+                  onTap: () async {
+                    final next = await showChoiceSheet<String>(
+                      context,
+                      title: 'Theme',
+                      selected: s.themeMode,
+                      options: const [
+                        ChoiceOption('system', 'Same as phone'),
+                        ChoiceOption('light', 'Light'),
+                        ChoiceOption('dark', 'Dark'),
+                      ],
+                    );
+                    if (next != null) {
+                      await state.updateSettings(s.copyWith(themeMode: next));
+                    }
+                  },
+                ),
+              ],
+            ),
+
+            const WSectionHeader(title: 'About & privacy'),
+            _Group(
+              children: [
+                const WListRow(
+                  leading: WRowIcon(Symbols.wifi_off_rounded),
+                  title: 'Works offline',
+                  subtitle: 'No account, no internet, nothing uploaded.',
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.science_rounded),
+                  title: state.isDemoMode
+                      ? 'Leave sample files'
+                      : 'Try with sample files',
+                  subtitle: state.isDemoMode
+                      ? 'Go back to the files on this phone'
+                      : 'Practice on made-up files. Yours stay untouched.',
+                  onTap: () async {
+                    await state.setDemoMode(!state.isDemoMode);
+                    if (context.mounted) Navigator.of(context).maybePop();
+                  },
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.replay_rounded),
+                  title: 'Replay intro',
+                  chevron: true,
+                  onTap: () => push(const OnboardingScreen(isReplay: true)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _count(int n, String noun) =>
+      n == 0 ? 'None' : '$n $noun${n == 1 ? '' : 's'}';
+
+  static String _themeLabel(String mode) => switch (mode) {
+    'light' => 'Light',
+    'dark' => 'Dark',
+    _ => 'Same as phone',
+  };
+
+  Future<void> _showTrash(BuildContext context, WhittleAppState state) async {
+    final items = await state.gateway.listTrashItems();
+    if (!context.mounted) return;
+    await showWBottomSheet<void>(
+      context: context,
+      title: 'Trash',
+      builder: (ctx) {
+        if (items.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: WSpace.lg),
+            child: WEmptyState(message: 'Trash is empty.'),
+          );
+        }
+        return StatefulBuilder(
+          builder: (ctx, setSheet) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final item in List.of(items))
+                WListRow(
+                  title: item.name,
+                  subtitle: formatBytes(item.sizeBytes),
+                  trailing: WButton.text(
+                    label: 'Restore',
+                    onPressed: () async {
+                      final ok = await state.gateway.restoreFromTrash(item);
+                      if (ok) {
+                        await state.refreshAccessAndData();
+                        await state.libraryIndex.refresh();
+                        setSheet(() => items.remove(item));
+                      }
+                    },
+                  ),
+                ),
             ],
           ),
-          WhittleGroupedCard(
-            child: state.movePresets.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      'No move presets yet. Add writable folders to show quick Move chips in Individual Review.',
-                      style: WhittleTextStyles.meta(p),
-                    ),
-                  )
-                : Column(
-                    children: [
-                      for (int i = 0; i < state.movePresets.length; i++) ...[
-                        if (i > 0) Divider(height: 1, color: p.hairline),
-                        _buildPresetRow(context, p, state, state.movePresets[i]),
-                      ],
-                    ],
-                  ),
-          ),
-
-          const SizedBox(height: 20),
-          _sectionTitle(p, 'BROWSING & APPEARANCE'),
-          WhittleGroupedCard(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Default sort', style: WhittleTextStyles.bodyStrong(p)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final field in SortField.values)
-                      ChoiceChip(
-                        label: Text(field.label),
-                        selected: s.sortField == field,
-                        onSelected: (_) =>
-                            state.updateSettings(s.copyWith(sortField: field)),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Gallery density', style: WhittleTextStyles.bodyStrong(p)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final density in GalleryDensity.values)
-                      ChoiceChip(
-                        label: Text('${density.label} (${density.columns} col)'),
-                        selected: s.galleryDensity == density,
-                        onSelected: (_) => state.updateSettings(
-                          s.copyWith(galleryDensity: density),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Theme', style: WhittleTextStyles.bodyStrong(p)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final mode in const ['system', 'light', 'dark'])
-                      ChoiceChip(
-                        label: Text(
-                          mode[0].toUpperCase() + mode.substring(1),
-                        ),
-                        selected: s.themeMode == mode,
-                        onSelected: (_) =>
-                            state.updateSettings(s.copyWith(themeMode: mode)),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
+}
 
-  Widget _sectionTitle(WhittlePalette p, String label) {
+class _Group extends StatelessWidget {
+  const _Group({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(label, style: WhittleTextStyles.caption(p)),
+      padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+      child: WCard(
+        padding: EdgeInsets.zero,
+        child: Column(children: children),
+      ),
     );
   }
+}
 
-  Widget _radioRow({
-    required WhittlePalette p,
-    required String title,
-    required String subtitle,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return ListTile(
-      onTap: onTap,
-      leading: Icon(
-        selected
-            ? CupertinoIcons.checkmark_circle_fill
-            : CupertinoIcons.circle,
-        color: selected ? p.move : p.inkTertiary,
-      ),
-      title: Text(title, style: WhittleTextStyles.bodyStrong(p)),
-      subtitle: Text(subtitle, style: WhittleTextStyles.meta(p)),
-    );
-  }
+class ChoiceOption<T> {
+  const ChoiceOption(this.value, this.label, [this.detail]);
 
-  Widget _buildPresetRow(
-    BuildContext context,
-    WhittlePalette p,
-    WhittleAppState state,
-    MovePreset preset,
-  ) {
-    return ListTile(
-      leading: Icon(
-        preset.isAvailable
-            ? CupertinoIcons.folder_fill
-            : CupertinoIcons.exclamationmark_triangle_fill,
-        color: preset.isAvailable ? p.move : p.warning,
-      ),
-      title: Text(preset.label, style: WhittleTextStyles.bodyStrong(p)),
-      subtitle: Text(
-        preset.isAvailable
-            ? preset.displayPath
-            : 'Access lost · tap to reconnect',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: WhittleTextStyles.meta(p)
-            .copyWith(color: preset.isAvailable ? p.inkSecondary : p.warning),
-      ),
-      trailing: Row(
+  final T value;
+  final String label;
+  final String? detail;
+}
+
+/// A short list of mutually exclusive choices; picking one closes the sheet.
+Future<T?> showChoiceSheet<T>(
+  BuildContext context, {
+  required String title,
+  required T selected,
+  required List<ChoiceOption<T>> options,
+}) {
+  return showWBottomSheet<T>(
+    context: context,
+    title: title,
+    builder: (ctx) {
+      final c = WColors.of(ctx);
+      return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Switch(
-            value: preset.visibleInReview,
-            onChanged: (v) => state.updateMovePreset(
-              preset.copyWith(visibleInReview: v),
+          for (final o in options)
+            Semantics(
+              selected: o.value == selected,
+              inMutuallyExclusiveGroup: true,
+              child: WListRow(
+                title: o.label,
+                subtitle: o.detail,
+                trailing: o.value == selected
+                    ? Icon(Symbols.check_rounded, color: c.ink)
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(o.value),
+              ),
             ),
-          ),
-          IconButton(
-            icon: Icon(CupertinoIcons.ellipsis, size: 18, color: p.inkSecondary),
-            onPressed: () => _presetActions(context, state, preset),
-          ),
         ],
-      ),
-    );
-  }
-
-  Future<void> _addMovePreset(
-    BuildContext context,
-    WhittleAppState state,
-  ) async {
-    final picked = await state.gateway.pickFolderTree();
-    if (picked == null || !context.mounted) return;
-    final ctrl = TextEditingController(text: picked.label);
-    final label = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Name move preset'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'e.g. Receipts, Archive'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    if (label == null) return;
-    await state.addMovePreset(label: label, location: picked);
-  }
-
-  Future<void> _presetActions(
-    BuildContext context,
-    WhittleAppState state,
-    MovePreset preset,
-  ) async {
-    final p = context.whittle;
-    final action = await showWhittleModalSheet<String>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(CupertinoIcons.pencil, color: p.inkPrimary),
-              title: Text('Rename preset', style: WhittleTextStyles.bodyStrong(p)),
-              onTap: () => Navigator.of(ctx).pop('rename'),
-            ),
-            ListTile(
-              leading: Icon(CupertinoIcons.folder_badge_plus, color: p.move),
-              title: Text('Reconnect / change folder',
-                  style: WhittleTextStyles.bodyStrong(p)),
-              onTap: () => Navigator.of(ctx).pop('reconnect'),
-            ),
-            ListTile(
-              leading: Icon(CupertinoIcons.trash, color: p.discard),
-              title: Text('Remove preset',
-                  style: WhittleTextStyles.bodyStrong(p)
-                      .copyWith(color: p.discard)),
-              onTap: () => Navigator.of(ctx).pop('remove'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (action == null || !context.mounted) return;
-    if (action == 'remove') {
-      await state.deleteMovePreset(preset.id);
-    } else if (action == 'reconnect') {
-      final picked = await state.gateway.pickFolderTree();
-      if (picked != null) {
-        await state.updateMovePreset(
-          preset.copyWith(
-            uri: picked.uri,
-            displayPath: picked.displayPath,
-            isAvailable: true,
-          ),
-        );
-      }
-    } else if (action == 'rename') {
-      final ctrl = TextEditingController(text: preset.label);
-      final name = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Rename preset'),
-          content: TextField(controller: ctrl, autofocus: true),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-              child: const Text('Save'),
-            ),
-          ],
-        ),
       );
-      if (name != null && name.isNotEmpty) {
-        await state.updateMovePreset(preset.copyWith(label: name));
-      }
-    }
-  }
-
-  Future<void> _showDemoTrashSheet(
-    BuildContext context,
-    WhittleAppState state,
-  ) async {
-    final p = context.whittle;
-    final trashed = await state.gateway.listTrashItems();
-    if (!context.mounted) return;
-    await showWhittleModalSheet<void>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Trash (${trashed.length})',
-                style: WhittleTextStyles.sectionTitle(p)),
-            const SizedBox(height: 10),
-            if (trashed.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Text('Trash is empty.', style: WhittleTextStyles.meta(p)),
-              )
-            else
-              for (final item in trashed.take(10))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(item.name, style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle: Text(formatBytes(item.sizeBytes),
-                      style: WhittleTextStyles.meta(p)),
-                  trailing: TextButton(
-                    onPressed: () async {
-                      await state.gateway.restoreFromTrash(item);
-                      await state.refreshAccessAndData();
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                    },
-                    child: const Text('Restore'),
-                  ),
-                ),
-          ],
-        ),
-      ),
-    );
-  }
+    },
+  );
 }
