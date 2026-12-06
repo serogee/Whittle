@@ -9,7 +9,6 @@ import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../review/final_review_screen.dart';
 import '../review/gallery_review_screen.dart';
-import '../settings/settings_screen.dart';
 
 class SessionsScreen extends StatelessWidget {
   const SessionsScreen({super.key});
@@ -29,26 +28,26 @@ class SessionsScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
               child: Row(
                 children: [
+                  WhittleCircleIconButton(
+                    icon: CupertinoIcons.back,
+                    size: 36,
+                    tooltip: 'Back',
+                    onTap: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Sessions', style: WhittleTextStyles.largeTitle(p)),
+                        Text(
+                          'All sessions',
+                          style: WhittleTextStyles.largeTitle(p),
+                        ),
                         Text(
                           'Resume where you left off. Pending decisions stay saved offline.',
                           style: WhittleTextStyles.meta(p),
                         ),
                       ],
-                    ),
-                  ),
-                  WhittleCircleIconButton(
-                    icon: CupertinoIcons.gear_alt,
-                    size: 38,
-                    tooltip: 'Settings',
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SettingsScreen(),
-                      ),
                     ),
                   ),
                 ],
@@ -108,8 +107,10 @@ class SessionsScreen extends StatelessWidget {
               caption: 'All caught up. Time for a quick rest.',
             ),
             const SizedBox(height: 14),
-            Text('No ongoing sessions',
-                style: WhittleTextStyles.sectionTitle(p)),
+            Text(
+              'No ongoing sessions',
+              style: WhittleTextStyles.sectionTitle(p),
+            ),
             const SizedBox(height: 6),
             Text(
               'Start from "Clean" inside Files or build a batch in Fast Cleanup.',
@@ -142,8 +143,10 @@ class SessionsScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Pending decisions remaining',
-                  style: WhittleTextStyles.sectionTitle(p)),
+              Text(
+                'Pending decisions remaining',
+                style: WhittleTextStyles.sectionTitle(p),
+              ),
               const SizedBox(height: 6),
               Text(
                 '${session.pendingCount} pending decisions have not been applied yet. Review them first or finish without changing any files.',
@@ -251,12 +254,7 @@ class _SessionCard extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                _statChip(
-                  p,
-                  '${session.moveCount} Move',
-                  p.move,
-                  p.moveSoft,
-                ),
+                _statChip(p, '${session.moveCount} Move', p.move, p.moveSoft),
                 const SizedBox(width: 6),
                 _statChip(
                   p,
@@ -265,17 +263,9 @@ class _SessionCard extends StatelessWidget {
                   p.discardSoft,
                 ),
                 const SizedBox(width: 6),
-                _statChip(
-                  p,
-                  '${session.keepCount} Keep',
-                  p.keep,
-                  p.keepSoft,
-                ),
+                _statChip(p, '${session.keepCount} Keep', p.keep, p.keepSoft),
                 const Spacer(),
-                Text(
-                  '$reviewed/$total',
-                  style: WhittleTextStyles.caption(p),
-                ),
+                Text('$reviewed/$total', style: WhittleTextStyles.caption(p)),
               ],
             ),
             const SizedBox(height: 14),

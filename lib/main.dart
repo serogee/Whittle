@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import 'design/design.dart';
+
 import 'package:flutter/services.dart';
 
 import 'app.dart';
@@ -53,11 +56,13 @@ class _BootstrapState extends State<_Bootstrap> {
     if (state != null) return WhittleApp(appState: state);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      theme: WTheme.light(),
+      darkTheme: WTheme.dark(),
       home: Scaffold(
         body: SafeArea(
           child: Center(
             child: _error == null
-                ? const CircularProgressIndicator()
+                ? const SizedBox.shrink()
                 : _BootError(error: _error!, onRetry: _start),
           ),
         ),

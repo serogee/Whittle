@@ -59,9 +59,9 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Files'), findsOneWidget);
-    expect(find.text('Fast Cleanup'), findsOneWidget);
-    expect(find.text('Sessions'), findsOneWidget);
+    // Onboarding hands over to Home (no bottom tabs).
+    expect(find.text('Suggested cleanups'), findsOneWidget);
+    expect(find.text('Browse files'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
@@ -74,7 +74,7 @@ void main() {
     });
   });
 
-  testWidgets('Whittle boots into Files, navigates Fast Cleanup and Sessions', (
+  testWidgets('Home shows suggestions and the custom cleanup sheet counts files', (
     WidgetTester tester,
   ) async {
     late Directory tempDir;
@@ -89,6 +89,7 @@ void main() {
       appState = WhittleAppState(database: db, gatewayOverride: gateway);
       await appState.initialize();
       await appState.completeOnboarding();
+      await appState.libraryIndex.load();
     });
 
     await tester.pumpWidget(
@@ -99,26 +100,22 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Bottom navigation has all 3 destinations
-    expect(find.text('Files'), findsOneWidget);
-    expect(find.text('Fast Cleanup'), findsOneWidget);
-    expect(find.text('Sessions'), findsOneWidget);
+    // One Home, no tab bar.
+    expect(find.text('Whittle'), findsOneWidget);
+    expect(find.text('Fast Cleanup'), findsNothing);
+    expect(find.text("You're looking at sample files."), findsOneWidget);
+    expect(find.text('Screenshots'), findsOneWidget);
+    expect(find.text('Browse files'), findsOneWidget);
 
-    // Switch to Fast Cleanup
-    await tester.tap(find.text('Fast Cleanup'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Duplicate Images'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Start cleanup session'),
-      300,
-      scrollable: find.byType(Scrollable).first,
+    // The custom sheet's button states exactly what you'll get.
+    await tester.tap(find.text('Custom cleanup'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 150)),
     );
-    expect(find.text('Start cleanup session'), findsOneWidget);
-
-    // Switch to Sessions
-    await tester.tap(find.text('Sessions'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('No ongoing sessions'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    final total = appState.libraryIndex.totalCount;
+    expect(find.textContaining('Review $total files'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
