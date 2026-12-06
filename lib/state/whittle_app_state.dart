@@ -43,11 +43,9 @@ class FolderTabState {
 }
 
 class WhittleAppState extends ChangeNotifier {
-  WhittleAppState({
-    WhittleDatabase? database,
-    StorageGateway? gatewayOverride,
-  })  : db = database ?? WhittleDatabase(),
-        _injectedGateway = gatewayOverride;
+  WhittleAppState({WhittleDatabase? database, StorageGateway? gatewayOverride})
+    : db = database ?? WhittleDatabase(),
+      _injectedGateway = gatewayOverride;
 
   final WhittleDatabase db;
   final StorageGateway? _injectedGateway;
@@ -56,6 +54,7 @@ class WhittleAppState extends ChangeNotifier {
   late SessionEngine _sessionEngine;
 
   StorageGateway get gateway => _gateway;
+  bool get isDemoMode => _gateway.isDemoMode;
   SessionEngine get sessionEngine => _sessionEngine;
 
   bool isInitialized = false;
@@ -71,8 +70,9 @@ class WhittleAppState extends ChangeNotifier {
   int activeTabIndex = 0;
 
   /// Drives MaterialApp's themeMode without rebuilding the app on every change.
-  final ValueNotifier<ThemeMode> themeModeListenable =
-      ValueNotifier(ThemeMode.system);
+  final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier(
+    ThemeMode.system,
+  );
 
   @override
   void notifyListeners() {
@@ -81,8 +81,10 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   /// Cached file index behind Home's suggestions.
-  late final LibraryIndex libraryIndex =
-      LibraryIndex(db: db, gateway: () => _gateway);
+  late final LibraryIndex libraryIndex = LibraryIndex(
+    db: db,
+    gateway: () => _gateway,
+  );
 
   String? _accessSignature;
 
@@ -113,7 +115,8 @@ class WhittleAppState extends ChangeNotifier {
         ? _injectedGateway.isDemoMode
         : (settings.demoModeEnabled ?? !Platform.isAndroid);
 
-    _gateway = _injectedGateway ??
+    _gateway =
+        _injectedGateway ??
         (useDemo ? DemoStorageGateway() : AndroidStorageGateway());
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
@@ -335,7 +338,8 @@ class WhittleAppState extends ChangeNotifier {
     } catch (e) {
       if (generation != tab.loadGeneration) return;
       tab.entries = const [];
-      tab.loadError = "Couldn't open this folder. Check that Whittle still has access.";
+      tab.loadError =
+          "Couldn't open this folder. Check that Whittle still has access.";
     } finally {
       if (generation == tab.loadGeneration) {
         tab.isLoading = false;
@@ -431,10 +435,12 @@ class WhittleAppState extends ChangeNotifier {
   /// from the index so Home stops suggesting them.
   Future<void> afterApply(CleanupSession session) async {
     await refreshSessions();
-    unawaited(libraryIndex.removeUris([
-      for (final i in session.items)
-        if (i.applied && i.decision != DecisionType.keep) i.file.uri,
-    ]));
+    unawaited(
+      libraryIndex.removeUris([
+        for (final i in session.items)
+          if (i.applied && i.decision != DecisionType.keep) i.file.uri,
+      ]),
+    );
   }
 
   Future<void> refreshSessions() async {
@@ -511,6 +517,13 @@ class WhittleScope extends InheritedNotifier<WhittleAppState> {
 
   static WhittleAppState of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<WhittleScope>();
+    assert(scope != null, 'WhittleScope not found in widget tree');
+    return scope!.notifier!;
+  }
+
+  /// For callbacks: reads the state without rebuilding on its changes.
+  static WhittleAppState read(BuildContext context) {
+    final scope = context.getInheritedWidgetOfExactType<WhittleScope>();
     assert(scope != null, 'WhittleScope not found in widget tree');
     return scope!.notifier!;
   }

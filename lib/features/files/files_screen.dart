@@ -11,7 +11,6 @@ import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../review/gallery_review_screen.dart';
-import '../settings/settings_screen.dart';
 import 'file_preview_screen.dart';
 
 class FilesScreen extends StatefulWidget {
@@ -57,138 +56,140 @@ class _FilesScreenState extends State<FilesScreen> {
       );
     }
 
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Top folder header and quick actions
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Row(
-                children: [
-                  if (tab != null && tab.history.isNotEmpty) ...[
+    // Android back walks up the folder history before leaving the screen.
+    final inSubfolder = tab != null && tab.history.isNotEmpty;
+    return PopScope(
+      canPop: !inSubfolder,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && inSubfolder) {
+          state.navigateTabBack(state.activeTabIndex);
+        }
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Top folder header and quick actions
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Row(
+                  children: [
                     WhittleCircleIconButton(
                       icon: CupertinoIcons.back,
                       size: 36,
-                      tooltip: 'Back',
-                      onTap: () => state.navigateTabBack(state.activeTabIndex),
+                      tooltip: tab != null && tab.history.isNotEmpty
+                          ? 'Up one folder'
+                          : 'Back',
+                      onTap: () => tab != null && tab.history.isNotEmpty
+                          ? state.navigateTabBack(state.activeTabIndex)
+                          : Navigator.of(context).maybePop(),
                     ),
                     const SizedBox(width: 10),
-                  ],
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          tab?.title ?? 'Files',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WhittleTextStyles.largeTitle(p),
-                        ),
-                        if (tab != null)
-                          WhittlePathBreadcrumb(path: tab.displayPath),
-                      ],
-                    ),
-                  ),
-                  if (tab != null) ...[
-                    WhittleCircleIconButton(
-                      icon: tab.isGridView
-                          ? CupertinoIcons.list_bullet
-                          : CupertinoIcons.square_grid_2x2,
-                      size: 38,
-                      tooltip: tab.isGridView ? 'List view' : 'Grid view',
-                      onTap: () =>
-                          state.toggleTabViewMode(state.activeTabIndex),
-                    ),
-                    const SizedBox(width: 8),
-                    WhittleCircleIconButton(
-                      icon: CupertinoIcons.ellipsis,
-                      size: 38,
-                      tooltip: 'Folder options',
-                      onTap: () => _showFolderMenu(context, state, tab),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  WhittleCircleIconButton(
-                    icon: CupertinoIcons.gear_alt,
-                    size: 38,
-                    tooltip: 'Settings',
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SettingsScreen(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // MiXplorer-inspired folder tabs strip
-            _buildFolderTabsStrip(context, state),
-
-            // Search bar + Clean this folder CTA
-            if (tab != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Row(
-                  children: [
                     Expanded(
-                      child: SizedBox(
-                        height: 40,
-                        child: TextField(
-                          controller: _searchController,
-                          onChanged: (v) =>
-                              state.setTabSearch(state.activeTabIndex, v),
-                          style: WhittleTextStyles.body(p),
-                          decoration: InputDecoration(
-                            hintText: 'Search in ${tab.title}',
-                            prefixIcon: Icon(
-                              CupertinoIcons.search,
-                              size: 18,
-                              color: p.inkTertiary,
-                            ),
-                            suffixIcon: tab.searchQuery.isNotEmpty
-                                ? GestureDetector(
-                                    onTap: () => state.setTabSearch(
-                                      state.activeTabIndex,
-                                      '',
-                                    ),
-                                    child: Icon(
-                                      CupertinoIcons.clear_circled_solid,
-                                      size: 16,
-                                      color: p.inkTertiary,
-                                    ),
-                                  )
-                                : null,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tab?.title ?? 'Files',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: WhittleTextStyles.largeTitle(p),
                           ),
-                        ),
+                          if (tab != null)
+                            WhittlePathBreadcrumb(path: tab.displayPath),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    WhittlePillButton(
-                      label: 'Clean',
-                      icon: CupertinoIcons.sparkles,
-                      compact: true,
-                      onTap: () => _startCleanThisFolder(context, state, tab),
-                    ),
+                    if (tab != null) ...[
+                      WhittleCircleIconButton(
+                        icon: tab.isGridView
+                            ? CupertinoIcons.list_bullet
+                            : CupertinoIcons.square_grid_2x2,
+                        size: 38,
+                        tooltip: tab.isGridView ? 'List view' : 'Grid view',
+                        onTap: () =>
+                            state.toggleTabViewMode(state.activeTabIndex),
+                      ),
+                      const SizedBox(width: 8),
+                      WhittleCircleIconButton(
+                        icon: CupertinoIcons.ellipsis,
+                        size: 38,
+                        tooltip: 'Folder options',
+                        onTap: () => _showFolderMenu(context, state, tab),
+                      ),
+                    ],
                   ],
                 ),
               ),
 
-            // Multi-select action bar (copy/move between tabs, rename)
-            if (tab != null && tab.selectedUris.isNotEmpty)
-              _buildSelectionBar(context, state, tab),
+              // MiXplorer-inspired folder tabs strip
+              _buildFolderTabsStrip(context, state),
 
-            // Content body
-            Expanded(
-              child: tab == null
-                  ? _buildNoLocations(context, state)
-                  : _buildTabContent(context, state, tab),
-            ),
-          ],
+              // Search bar + Clean this folder CTA
+              if (tab != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: TextField(
+                            controller: _searchController,
+                            onChanged: (v) =>
+                                state.setTabSearch(state.activeTabIndex, v),
+                            style: WhittleTextStyles.body(p),
+                            decoration: InputDecoration(
+                              hintText: 'Search in ${tab.title}',
+                              prefixIcon: Icon(
+                                CupertinoIcons.search,
+                                size: 18,
+                                color: p.inkTertiary,
+                              ),
+                              suffixIcon: tab.searchQuery.isNotEmpty
+                                  ? GestureDetector(
+                                      onTap: () => state.setTabSearch(
+                                        state.activeTabIndex,
+                                        '',
+                                      ),
+                                      child: Icon(
+                                        CupertinoIcons.clear_circled_solid,
+                                        size: 16,
+                                        color: p.inkTertiary,
+                                      ),
+                                    )
+                                  : null,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 8,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      WhittlePillButton(
+                        label: 'Clean',
+                        icon: CupertinoIcons.sparkles,
+                        compact: true,
+                        onTap: () => _startCleanThisFolder(context, state, tab),
+                      ),
+                    ],
+                  ),
+                ),
+
+              // Multi-select action bar (copy/move between tabs, rename)
+              if (tab != null && tab.selectedUris.isNotEmpty)
+                _buildSelectionBar(context, state, tab),
+
+              // Content body
+              Expanded(
+                child: tab == null
+                    ? _buildNoLocations(context, state)
+                    : _buildTabContent(context, state, tab),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -334,7 +335,11 @@ class _FilesScreenState extends State<FilesScreen> {
               onTap: () => state.clearTabSelection(state.activeTabIndex),
               child: Padding(
                 padding: const EdgeInsets.all(6),
-                child: Icon(CupertinoIcons.xmark, size: 16, color: p.inkSecondary),
+                child: Icon(
+                  CupertinoIcons.xmark,
+                  size: 16,
+                  color: p.inkSecondary,
+                ),
               ),
             ),
           ],
@@ -387,9 +392,7 @@ class _FilesScreenState extends State<FilesScreen> {
     final q = tab.searchQuery.trim().toLowerCase();
     final visible = q.isEmpty
         ? tab.entries
-        : tab.entries
-            .where((e) => e.name.toLowerCase().contains(q))
-            .toList();
+        : tab.entries.where((e) => e.name.toLowerCase().contains(q)).toList();
 
     if (visible.isEmpty) {
       return Center(
@@ -621,9 +624,7 @@ class _FilesScreenState extends State<FilesScreen> {
       );
     } else {
       Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => FilePreviewScreen(file: entry),
-        ),
+        MaterialPageRoute<void>(builder: (_) => FilePreviewScreen(file: entry)),
       );
     }
   }
@@ -642,7 +643,10 @@ class _FilesScreenState extends State<FilesScreen> {
               caption: 'Point me at a folder to start!',
             ),
             const SizedBox(height: 14),
-            Text('No folders connected', style: WhittleTextStyles.sectionTitle(p)),
+            Text(
+              'No folders connected',
+              style: WhittleTextStyles.sectionTitle(p),
+            ),
             const SizedBox(height: 12),
             WhittlePillButton(
               label: 'Choose local folder',
@@ -669,7 +673,10 @@ class _FilesScreenState extends State<FilesScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Clean "${tab.title}"', style: WhittleTextStyles.sectionTitle(p)),
+              Text(
+                'Clean "${tab.title}"',
+                style: WhittleTextStyles.sectionTitle(p),
+              ),
               const SizedBox(height: 4),
               Text(
                 'Files stay untouched until you confirm Apply changes in Final Review.',
@@ -745,15 +752,23 @@ class _FilesScreenState extends State<FilesScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Open folder in new tab',
-                  style: WhittleTextStyles.sectionTitle(p)),
+              Text(
+                'Open folder in new tab',
+                style: WhittleTextStyles.sectionTitle(p),
+              ),
               const SizedBox(height: 12),
               for (final loc in state.accessStatus.locations)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(CupertinoIcons.folder_fill, color: p.move),
-                  title: Text(loc.label, style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle: Text(loc.displayPath, style: WhittleTextStyles.meta(p)),
+                  title: Text(
+                    loc.label,
+                    style: WhittleTextStyles.bodyStrong(p),
+                  ),
+                  subtitle: Text(
+                    loc.displayPath,
+                    style: WhittleTextStyles.meta(p),
+                  ),
                   onTap: () {
                     Navigator.of(ctx).pop();
                     state.openNewFolderTab(
@@ -790,7 +805,10 @@ class _FilesScreenState extends State<FilesScreen> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(CupertinoIcons.folder_badge_plus, color: p.move),
-                title: Text('New folder', style: WhittleTextStyles.bodyStrong(p)),
+                title: Text(
+                  'New folder',
+                  style: WhittleTextStyles.bodyStrong(p),
+                ),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   _promptCreateFolder(context, state, tab);
@@ -877,10 +895,7 @@ class _FilesScreenState extends State<FilesScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Rename'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-        ),
+        content: TextField(controller: controller, autofocus: true),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
@@ -898,9 +913,9 @@ class _FilesScreenState extends State<FilesScreen> {
     state.clearTabSelection(state.activeTabIndex);
     await state.loadTabEntries(state.activeTabIndex);
     if (context.mounted && !res.isSuccess) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(res.message ?? 'Rename failed.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(res.message ?? 'Rename failed.')));
     }
   }
 
@@ -936,23 +951,33 @@ class _FilesScreenState extends State<FilesScreen> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(CupertinoIcons.folder_fill, color: p.move),
-                    title: Text(item.tab.title,
-                        style: WhittleTextStyles.bodyStrong(p)),
-                    subtitle: Text(item.tab.displayPath,
-                        style: WhittleTextStyles.meta(p)),
+                    title: Text(
+                      item.tab.title,
+                      style: WhittleTextStyles.bodyStrong(p),
+                    ),
+                    subtitle: Text(
+                      item.tab.displayPath,
+                      style: WhittleTextStyles.meta(p),
+                    ),
                     onTap: () => Navigator.of(ctx).pop(item.tab.currentUri),
                   ),
                 const Divider(),
               ],
               Text('CONNECTED LOCATIONS', style: WhittleTextStyles.caption(p)),
-              for (final loc in state.accessStatus.locations
-                  .where((l) => l.isWritable && l.uri != sourceTab.currentUri))
+              for (final loc in state.accessStatus.locations.where(
+                (l) => l.isWritable && l.uri != sourceTab.currentUri,
+              ))
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(CupertinoIcons.folder, color: p.inkSecondary),
-                  title: Text(loc.label, style: WhittleTextStyles.bodyStrong(p)),
-                  subtitle:
-                      Text(loc.displayPath, style: WhittleTextStyles.meta(p)),
+                  title: Text(
+                    loc.label,
+                    style: WhittleTextStyles.bodyStrong(p),
+                  ),
+                  subtitle: Text(
+                    loc.displayPath,
+                    style: WhittleTextStyles.meta(p),
+                  ),
                   onTap: () => Navigator.of(ctx).pop(loc.uri),
                 ),
             ],
@@ -969,10 +994,16 @@ class _FilesScreenState extends State<FilesScreen> {
     int done = 0;
     for (final entry in selectedEntries) {
       var res = isMove
-          ? await state.gateway
-              .moveEntry(entry, destUri, conflict: ConflictStrategy.ask)
-          : await state.gateway
-              .copyEntry(entry, destUri, conflict: ConflictStrategy.ask);
+          ? await state.gateway.moveEntry(
+              entry,
+              destUri,
+              conflict: ConflictStrategy.ask,
+            )
+          : await state.gateway.copyEntry(
+              entry,
+              destUri,
+              conflict: ConflictStrategy.ask,
+            );
 
       if (res.outcome == FileOpOutcome.nameConflict && context.mounted) {
         final choice = await showDialog<ConflictStrategy>(

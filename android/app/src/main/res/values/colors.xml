@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the app's paper colour so launch never flashes black or white. -->
+    <color name="launch_background">#F6F3EE</color>
+</resources>
