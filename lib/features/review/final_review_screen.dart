@@ -138,7 +138,9 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           setState(() {
             _applyDone = done;
             _applyTotal = total;
-            _applyCurrentFile = currentName;
+            _applyCurrentFile = currentName == SessionEngine.waitingForConsent
+                ? 'Waiting for your OK in the Android dialog'
+                : currentName;
           });
         }
       },

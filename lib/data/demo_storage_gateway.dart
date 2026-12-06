@@ -13,7 +13,7 @@ import 'storage_gateway.dart';
 /// Built-in offline sandbox filesystem with real generated PNGs, an animated
 /// GIF, text/code/CSV/SRT documents, exact byte-identical duplicates across
 /// folders, backups/databases for safety warning checks, and a real local Trash.
-class DemoStorageGateway implements StorageGateway {
+class DemoStorageGateway extends StorageGateway {
   DemoStorageGateway({Directory? customRoot}) : _rootOverride = customRoot;
 
   final Directory? _rootOverride;

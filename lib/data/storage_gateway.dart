@@ -57,6 +57,22 @@ enum FileOpOutcome {
   nameConflict,
   trashUnavailable,
   needsInspection,
+
+  /// A move copied and verified the file, but removing the original needs the
+  /// user's consent (Android 11+ media), which the batch step asks for.
+  copiedPendingSourceRemoval,
+}
+
+enum MediaBatchOp { trash, delete }
+
+/// Result of one system consent request covering many media files.
+class MediaBatchResult {
+  const MediaBatchResult({required this.consentGiven, required this.outcomes});
+
+  final bool consentGiven;
+
+  /// Per-URI outcome after the request, checked against MediaStore.
+  final Map<String, FileOperationResult> outcomes;
 }
 
 enum ConflictStrategy {
@@ -84,6 +100,27 @@ class FileOperationResult {
 
 abstract class StorageGateway {
   bool get isDemoMode;
+
+  /// Whether [file] is removed through one batched system consent request
+  /// (Android 11+ MediaStore items) instead of a per-file call.
+  bool usesMediaBatch(FileEntry file) => false;
+
+  /// Trashes or deletes many media files behind one system consent dialog.
+  Future<MediaBatchResult> mediaBatch(
+    MediaBatchOp op,
+    List<String> uris,
+  ) async {
+    return MediaBatchResult(
+      consentGiven: false,
+      outcomes: {
+        for (final u in uris)
+          u: const FileOperationResult(
+            outcome: FileOpOutcome.failed,
+            message: 'Batch removal is not available here.',
+          ),
+      },
+    );
+  }
 
   Future<void> initialize();
 

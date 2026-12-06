@@ -39,6 +39,7 @@ class WhittleStorageBridge(
         private const val REQ_PICK_TREE = 4101
         private const val REQ_MEDIA_PERMS = 4102
         private const val REQ_TRASH_MEDIA = 4103
+        private const val REQ_MEDIA_BATCH = 4104
 
         private const val MEDIASTORE_IMAGES_URI = "whittle://mediastore/images"
         private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
@@ -53,6 +54,13 @@ class WhittleStorageBridge(
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingTrashResult: MethodChannel.Result? = null
 
+    private class PendingBatch(
+        val op: String,
+        val uris: List<String>,
+        val result: MethodChannel.Result
+    )
+    private var pendingBatch: PendingBatch? = null
+
     init {
         channel.setMethodCallHandler(this)
     }
@@ -65,6 +73,12 @@ class WhittleStorageBridge(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getAccessStatus" -> runAsync(result) { buildAccessStatus() }
+            "sdkInt" -> result.success(Build.VERSION.SDK_INT)
+            "mediaBatch" -> {
+                val op = call.argument<String>("op") ?: "trash"
+                val uris = call.argument<List<String>>("uris") ?: emptyList()
+                mediaBatch(op, uris, result)
+            }
             "requestMediaPermissions" -> requestMediaPermissions(result)
             "pickFolderTree" -> launchFolderPicker(result)
             "releaseFolderTree" -> {
@@ -249,6 +263,20 @@ class WhittleStorageBridge(
                         "isWritable" to (doc?.canWrite() == true)
                     )
                 )
+                return true
+            }
+            REQ_MEDIA_BATCH -> {
+                val batch = pendingBatch
+                pendingBatch = null
+                if (batch != null) {
+                    val consent = resultCode == Activity.RESULT_OK
+                    runAsync(batch.result) {
+                        mapOf(
+                            "consent" to consent,
+                            "outcomes" to batch.uris.associateWith { settleBatchItem(batch.op, it) }
+                        )
+                    }
+                }
                 return true
             }
             REQ_TRASH_MEDIA -> {
@@ -808,6 +836,17 @@ class WhittleStorageBridge(
         }
 
         val finalUri = tempFile.uri.toString()
+        if (deleteSource && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            sourceUriStr.startsWith("content://media/")
+        ) {
+            // Removing another app's media needs the user's consent; Dart asks
+            // once for the whole batch of moved originals.
+            return mapOf(
+                "outcome" to "copiedPendingSourceRemoval",
+                "resultUri" to finalUri,
+                "resultName" to targetName
+            )
+        }
         if (deleteSource) {
             val removed = try {
                 deleteUriQuietly(sourceUri)
@@ -918,6 +957,104 @@ class WhittleStorageBridge(
                 "message" to "Move to Trash is not supported for this folder."
             )
         )
+    }
+
+    /**
+     * Trashes or deletes many MediaStore items behind one system consent dialog
+     * (Android 11+). Below Android 11 there is no system Trash and deletes go
+     * straight through, one by one.
+     */
+    private fun mediaBatch(op: String, uriStrs: List<String>, result: MethodChannel.Result) {
+        if (pendingBatch != null || pendingTrashResult != null) {
+            result.success(
+                mapOf(
+                    "consent" to false,
+                    "outcomes" to uriStrs.associateWith {
+                        mapOf("outcome" to "failed", "message" to "Another request is still open.")
+                    }
+                )
+            )
+            return
+        }
+        if (uriStrs.isEmpty()) {
+            result.success(mapOf("consent" to true, "outcomes" to emptyMap<String, Any>()))
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val uris = uriStrs.map { Uri.parse(it) }
+                val pi = if (op == "trash") {
+                    MediaStore.createTrashRequest(activity.contentResolver, uris, true)
+                } else {
+                    MediaStore.createDeleteRequest(activity.contentResolver, uris)
+                }
+                pendingBatch = PendingBatch(op, uriStrs, result)
+                activity.startIntentSenderForResult(pi.intentSender, REQ_MEDIA_BATCH, null, 0, 0, 0)
+            } catch (e: Exception) {
+                pendingBatch = null
+                result.success(
+                    mapOf(
+                        "consent" to false,
+                        "outcomes" to uriStrs.associateWith {
+                            mapOf("outcome" to "failed", "message" to (e.message ?: "Android rejected the request."))
+                        }
+                    )
+                )
+            }
+            return
+        }
+        runAsync(result) {
+            mapOf(
+                "consent" to true,
+                "outcomes" to uriStrs.associateWith { uriStr ->
+                    if (op == "trash") {
+                        mapOf("outcome" to "trashUnavailable", "message" to "This Android version has no Trash.")
+                    } else {
+                        deletePermanently(uriStr)
+                    }
+                }
+            )
+        }
+    }
+
+    /** Checks what actually happened to one item after the consent dialog closed. */
+    private fun settleBatchItem(op: String, uriStr: String): Map<String, Any?> {
+        val state = mediaItemState(Uri.parse(uriStr))
+        val done = when (op) {
+            "trash" -> state == "trashed" || state == "gone"
+            else -> state == "gone"
+        }
+        return if (done) {
+            mapOf("outcome" to "succeeded")
+        } else {
+            mapOf(
+                "outcome" to "failed",
+                "message" to if (op == "trash") "Not moved to Trash." else "Not deleted."
+            )
+        }
+    }
+
+    /** "present", "trashed" or "gone" for a MediaStore item. */
+    private fun mediaItemState(uri: Uri): String {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val args = android.os.Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                }
+                activity.contentResolver.query(
+                    uri, arrayOf(MediaStore.MediaColumns.IS_TRASHED), args, null
+                )?.use { c ->
+                    if (!c.moveToFirst()) return "gone"
+                    return if (c.getInt(0) == 1) "trashed" else "present"
+                }
+                "gone"
+            } else {
+                activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) "present" else "gone" } ?: "gone"
+            }
+        } catch (_: Exception) {
+            "present"
+        }
     }
 
     private fun deletePermanently(uriStr: String): Map<String, Any?> {
