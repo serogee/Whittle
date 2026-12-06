@@ -20,6 +20,8 @@ void main() {
   });
 
   tearDown(() async {
+    // initialize() starts a background scan of [dir]; let it finish.
+    await state.libraryIndex.settled;
     await state.db.close();
     if (await dir.exists()) await dir.delete(recursive: true);
   });

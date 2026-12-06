@@ -391,6 +391,7 @@ class WhittleDatabase {
     required List<FileEntry> files,
     String? originTabId,
     bool recursive = false,
+    String? kind,
   }) async {
     final db = await database;
     final now = DateTime.now();
@@ -406,6 +407,7 @@ class WhittleDatabase {
         'current_index': 0,
         'origin_tab_id': originTabId,
         'recursive': recursive ? 1 : 0,
+        'kind': kind,
       });
 
       final batch = txn.batch();
@@ -459,8 +461,17 @@ class WhittleDatabase {
 
   /// One row per session with the counts the Home resume card and the
   /// sessions list need, in two queries regardless of session count.
-  Future<List<SessionSummary>> loadSessionSummaries() async {
+  ///
+  /// [kind] keeps sample and real sessions apart ('sample' or 'real').
+  /// Untagged sessions from before v3 count as sample when their files are
+  /// plain paths (the sample gateway) and real when they are content URIs.
+  Future<List<SessionSummary>> loadSessionSummaries({String? kind}) async {
     final db = await database;
+    final where = kind == null
+        ? ''
+        : '''WHERE COALESCE(s.kind, CASE WHEN EXISTS (
+              SELECT 1 FROM session_items x WHERE x.session_id = s.id
+              AND x.file_json LIKE '%"uri":"content://%') THEN 'real' ELSE 'sample' END) = ?''';
     final rows = await db.rawQuery('''
       SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
         COUNT(i.item_id) AS total,
@@ -474,9 +485,10 @@ class WhittleDatabase {
             THEN 1 ELSE 0 END) AS issues
       FROM sessions s
       LEFT JOIN session_items i ON i.session_id = s.id
+      $where
       GROUP BY s.id
       ORDER BY s.updated_at DESC
-    ''');
+    ''', kind == null ? null : [kind]);
 
     final previews = <String, List<FileEntry>>{};
     final previewRows = await db.rawQuery('''

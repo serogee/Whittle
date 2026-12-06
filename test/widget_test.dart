@@ -109,6 +109,8 @@ void main() {
     expect(find.text('Browse files'), findsOneWidget);
 
     // The custom sheet's button states exactly what you'll get.
+    await tester.ensureVisible(find.text('Custom cleanup'));
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.text('Custom cleanup'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.runAsync(

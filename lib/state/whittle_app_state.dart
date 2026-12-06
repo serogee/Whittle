@@ -55,6 +55,9 @@ class WhittleAppState extends ChangeNotifier {
 
   StorageGateway get gateway => _gateway;
   bool get isDemoMode => _gateway.isDemoMode;
+
+  /// Sample and real sessions are listed apart.
+  String get _sessionKind => isDemoMode ? 'sample' : 'real';
   SessionEngine get sessionEngine => _sessionEngine;
 
   bool isInitialized = false;
@@ -120,6 +123,7 @@ class WhittleAppState extends ChangeNotifier {
         (useDemo ? DemoStorageGateway() : AndroidStorageGateway());
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+    await _dropStaleSampleSessions();
 
     await refreshAccessAndData();
     isInitialized = true;
@@ -139,7 +143,7 @@ class WhittleAppState extends ChangeNotifier {
       unawaited(libraryIndex.refresh());
     }
     _accessSignature = signature;
-    sessions = await db.loadSessionSummaries();
+    sessions = await db.loadSessionSummaries(kind: _sessionKind);
     movePresets = await db.loadMovePresets();
 
     if (movePresets.isEmpty && _gateway.isDemoMode) {
@@ -196,6 +200,7 @@ class WhittleAppState extends ChangeNotifier {
     _gateway = enabled ? DemoStorageGateway() : AndroidStorageGateway();
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+    await _dropStaleSampleSessions();
     folderTabs.clear();
     activeTabIndex = 0;
     // Sample and real files never share an index.
@@ -203,6 +208,18 @@ class WhittleAppState extends ChangeNotifier {
     await libraryIndex.reset();
     await refreshAccessAndData();
     unawaited(libraryIndex.refresh());
+  }
+
+  /// New sample files replace the old ones, so sessions that point at the
+  /// old ones (and the cached index of them) go too.
+  Future<void> _dropStaleSampleSessions() async {
+    final g = _gateway;
+    if (g is! DemoStorageGateway || !g.reseeded) return;
+    g.reseeded = false;
+    for (final s in await db.loadSessionSummaries(kind: 'sample')) {
+      await db.deleteSession(s.id);
+    }
+    await libraryIndex.reset();
   }
 
   Future<bool> requestMediaPermissions() async {
@@ -426,6 +443,7 @@ class WhittleAppState extends ChangeNotifier {
       files: files,
       originTabId: originTabId,
       recursive: recursive,
+      kind: _sessionKind,
     );
     await refreshSessions();
     return session;
@@ -444,7 +462,7 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   Future<void> refreshSessions() async {
-    sessions = await db.loadSessionSummaries();
+    sessions = await db.loadSessionSummaries(kind: _sessionKind);
     notifyListeners();
   }
 
