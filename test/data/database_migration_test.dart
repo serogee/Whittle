@@ -15,7 +15,7 @@ void main() {
   setUp(() async => dir = await Directory.systemTemp.createTemp('whittle_mig_'));
   tearDown(() async => dir.delete(recursive: true));
 
-  test('v1 database upgrades to v2 keeping data, backfilling sizes', () async {
+  test('v1 database upgrades to the latest version keeping data, backfilling sizes', () async {
     final path = p.join(dir.path, 'whittle.db');
     final v1 = await databaseFactoryFfi.openDatabase(
       path,
@@ -63,6 +63,9 @@ void main() {
     expect(idx.map((r) => r['name']), contains('idx_undo_item'));
     final fk = await raw.rawQuery('PRAGMA foreign_keys');
     expect(fk.first.values.first, 1);
+    // v3: the library index exists and starts empty.
+    expect(await raw.query('library_files'), isEmpty);
+    expect(await db.libraryIndexedAt(), isNull);
     await db.close();
   });
 
