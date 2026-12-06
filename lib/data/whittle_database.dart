@@ -298,6 +298,31 @@ class WhittleDatabase {
     );
   }
 
+  /// Execution fields to write when an item's decision changes. An item whose
+  /// last apply had an uncertain outcome keeps `needsInspection` (and its
+  /// error) so it is never silently re-queued and applied twice.
+  Future<Map<String, Object?>> _resetExecutionFields(
+    Transaction txn,
+    String itemId,
+  ) async {
+    final rows = await txn.query(
+      'session_items',
+      columns: ['execution_status'],
+      where: 'item_id = ?',
+      whereArgs: [itemId],
+      limit: 1,
+    );
+    final current = rows.isEmpty ? null : rows.first['execution_status'];
+    if (current == ExecutionStatus.needsInspection.name) {
+      return const {};
+    }
+    return {
+      'execution_status': ExecutionStatus.pending.name,
+      'last_error': null,
+      'conflict_resolution': null,
+    };
+  }
+
   /// Atomically records a decision change, its previous state for Undo, and
   /// the new review position inside a single SQLite transaction.
   Future<void> recordDecisionAtomic({
@@ -324,8 +349,7 @@ class WhittleDatabase {
               newDecision == DecisionType.move ? destinationLabel : null,
           'destination_uri':
               newDecision == DecisionType.move ? destinationUri : null,
-          'execution_status': ExecutionStatus.pending.name,
-          'last_error': null,
+          ...await _resetExecutionFields(txn, previousItem.itemId),
         },
         where: 'item_id = ?',
         whereArgs: [previousItem.itemId],
@@ -393,8 +417,7 @@ class WhittleDatabase {
           'destination_preset_id': entry.previousDestPresetId,
           'destination_label': entry.previousDestLabel,
           'destination_uri': entry.previousDestUri,
-          'execution_status': ExecutionStatus.pending.name,
-          'last_error': null,
+          ...await _resetExecutionFields(txn, entry.itemId),
         },
         where: 'item_id = ?',
         whereArgs: [entry.itemId],

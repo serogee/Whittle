@@ -274,157 +274,26 @@ class SessionEngine {
       final item = pending[idx];
       onProgress?.call(idx, pending.length, item.file.name);
 
-      // Keep requires no filesystem mutation; confirm and retire its undo entries.
-      if (item.decision == DecisionType.keep) {
-        await _db.updateItemExecution(
-          itemId: item.itemId,
-          status: ExecutionStatus.succeeded,
-          applied: true,
-          retireUndo: true,
+      ItemApplyOutcome outcome;
+      try {
+        outcome = await _applyOne(
+          item: item,
+          deletionPreference: deletionPreference,
+          confirmedPermanentFallbackIds: confirmedPermanentFallbackIds,
         );
+      } catch (e) {
+        // One item's platform or IO error must never abort the batch or leave
+        // the item stuck inProgress.
+        outcome = await _recoverFromException(item, e);
+      }
+      outcomes.add(outcome);
+      if (outcome.status == ExecutionStatus.succeeded) {
         succeeded++;
-        outcomes.add(
-          ItemApplyOutcome(
-            itemId: item.itemId,
-            fileName: item.file.name,
-            lastKnownFolder: item.file.parentPath,
-            decision: DecisionType.keep,
-            status: ExecutionStatus.succeeded,
-          ),
-        );
-        continue;
-      }
-
-      // 1. Verify file identity before performing any Move or Discard.
-      final idCheck = await _gateway.verifyFileIdentity(item.file);
-      var workingFile = item.file;
-      if (idCheck.state == IdentityState.relocated &&
-          idCheck.refreshedFile != null) {
-        workingFile = idCheck.refreshedFile!;
-      } else if (idCheck.state == IdentityState.accessLost) {
+        if (item.decision == DecisionType.discard && item.file.sizeBytes > 0) {
+          reclaimedBytes += item.file.sizeBytes;
+        }
+      } else {
         failed++;
-        await _db.updateItemExecution(
-          itemId: item.itemId,
-          status: ExecutionStatus.failed,
-          lastError: idCheck.reason ?? 'Folder access was lost.',
-        );
-        outcomes.add(
-          ItemApplyOutcome(
-            itemId: item.itemId,
-            fileName: item.file.name,
-            lastKnownFolder: item.file.parentPath,
-            decision: item.decision,
-            status: ExecutionStatus.failed,
-            reason: idCheck.reason ?? 'Folder access was lost.',
-            nextStepHint: 'Reconnect',
-          ),
-        );
-        continue;
-      } else if (idCheck.state == IdentityState.unavailable) {
-        failed++;
-        await _db.updateItemExecution(
-          itemId: item.itemId,
-          status: ExecutionStatus.unavailable,
-          lastError: idCheck.reason ?? 'File unavailable.',
-        );
-        outcomes.add(
-          ItemApplyOutcome(
-            itemId: item.itemId,
-            fileName: item.file.name,
-            lastKnownFolder: item.file.parentPath,
-            decision: item.decision,
-            status: ExecutionStatus.unavailable,
-            reason: idCheck.reason ?? 'File is missing or changed externally.',
-            nextStepHint: 'Retry or Remove from session',
-          ),
-        );
-        continue;
-      }
-
-      // 2. Mark inProgress in SQLite before mutating storage.
-      await _db.updateItemExecution(
-        itemId: item.itemId,
-        status: ExecutionStatus.inProgress,
-        refreshedFile: workingFile,
-      );
-
-      if (item.decision == DecisionType.move) {
-        final destUri = item.destinationUri;
-        if (destUri == null ||
-            !(await _gateway.checkDestinationAvailable(destUri))) {
-          failed++;
-          await _db.updateItemExecution(
-            itemId: item.itemId,
-            status: ExecutionStatus.failed,
-            lastError: 'Destination folder is unavailable.',
-          );
-          outcomes.add(
-            ItemApplyOutcome(
-              itemId: item.itemId,
-              fileName: item.file.name,
-              lastKnownFolder: item.file.parentPath,
-              decision: DecisionType.move,
-              destinationLabel: item.destinationLabel,
-              status: ExecutionStatus.failed,
-              reason: 'Destination folder is unavailable.',
-              nextStepHint: 'Choose folder',
-            ),
-          );
-          continue;
-        }
-
-        final strategy = switch (item.conflictResolution) {
-          'keepBoth' => ConflictStrategy.keepBoth,
-          'skip' => ConflictStrategy.skip,
-          _ => ConflictStrategy.ask,
-        };
-
-        final op = await _gateway.moveEntry(
-          workingFile,
-          destUri,
-          conflict: strategy,
-        );
-
-        final outcome = await _recordOperationResult(
-          item: item,
-          op: op,
-          reclaimOnSuccess: false,
-        );
-        outcomes.add(outcome);
-        if (outcome.status == ExecutionStatus.succeeded) {
-          succeeded++;
-        } else {
-          failed++;
-        }
-      } else if (item.decision == DecisionType.discard) {
-        final allowPermanentFallback =
-            deletionPreference == DeletionPreference.permanentlyDelete ||
-                confirmedPermanentFallbackIds.contains(item.itemId);
-
-        FileOperationResult op;
-        if (deletionPreference == DeletionPreference.trashWhenAvailable &&
-            !confirmedPermanentFallbackIds.contains(item.itemId)) {
-          op = await _gateway.trashEntry(workingFile);
-          if (op.outcome == FileOpOutcome.trashUnavailable &&
-              allowPermanentFallback) {
-            op = await _gateway.deleteEntryPermanently(workingFile);
-          }
-        } else {
-          op = await _gateway.deleteEntryPermanently(workingFile);
-        }
-
-        final outcome = await _recordOperationResult(
-          item: item,
-          op: op,
-          reclaimOnSuccess: true,
-        );
-        outcomes.add(outcome);
-        if (outcome.status == ExecutionStatus.succeeded) {
-          succeeded++;
-          if (item.file.sizeBytes > 0) reclaimedBytes += item.file.sizeBytes;
-        } else {
-          failed++;
-        }
       }
     }
 
@@ -438,6 +307,157 @@ class SessionEngine {
         failedCount: failed,
         reclaimedBytes: reclaimedBytes,
       ),
+    );
+  }
+
+  Future<ItemApplyOutcome> _applyOne({
+    required SessionItem item,
+    required DeletionPreference deletionPreference,
+    required Set<String> confirmedPermanentFallbackIds,
+  }) async {
+    // Keep requires no filesystem mutation; confirm and retire its undo entries.
+    if (item.decision == DecisionType.keep) {
+      await _db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.succeeded,
+        applied: true,
+        retireUndo: true,
+      );
+      return _outcome(item, ExecutionStatus.succeeded);
+    }
+
+    // 1. Verify file identity before performing any Move or Discard.
+    final idCheck = await _gateway.verifyFileIdentity(item.file);
+    var workingFile = item.file;
+    if (idCheck.state == IdentityState.relocated &&
+        idCheck.refreshedFile != null) {
+      workingFile = idCheck.refreshedFile!;
+    } else if (idCheck.state == IdentityState.accessLost) {
+      final reason = idCheck.reason ?? 'Folder access was lost.';
+      await _db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.failed,
+        lastError: reason,
+      );
+      return _outcome(item, ExecutionStatus.failed,
+          reason: reason, nextStepHint: 'Reconnect');
+    } else if (idCheck.state == IdentityState.unavailable) {
+      await _db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.unavailable,
+        lastError: idCheck.reason ?? 'File unavailable.',
+      );
+      return _outcome(item, ExecutionStatus.unavailable,
+          reason: idCheck.reason ?? 'File is missing or changed externally.',
+          nextStepHint: 'Retry or Remove from session');
+    }
+
+    if (item.decision == DecisionType.move) {
+      final destUri = item.destinationUri;
+      if (destUri == null ||
+          !(await _gateway.checkDestinationAvailable(destUri))) {
+        await _db.updateItemExecution(
+          itemId: item.itemId,
+          status: ExecutionStatus.failed,
+          lastError: 'Destination folder is unavailable.',
+        );
+        return _outcome(item, ExecutionStatus.failed,
+            reason: 'Destination folder is unavailable.',
+            nextStepHint: 'Choose folder');
+      }
+
+      // 2. Mark inProgress in SQLite before mutating storage.
+      await _db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.inProgress,
+        refreshedFile: workingFile,
+      );
+
+      final strategy = switch (item.conflictResolution) {
+        'keepBoth' => ConflictStrategy.keepBoth,
+        'skip' => ConflictStrategy.skip,
+        _ => ConflictStrategy.ask,
+      };
+      final op = await _gateway.moveEntry(
+        workingFile,
+        destUri,
+        conflict: strategy,
+      );
+      return _recordOperationResult(item: item, op: op, reclaimOnSuccess: false);
+    }
+
+    // Discard.
+    await _db.updateItemExecution(
+      itemId: item.itemId,
+      status: ExecutionStatus.inProgress,
+      refreshedFile: workingFile,
+    );
+    final allowPermanentFallback =
+        deletionPreference == DeletionPreference.permanentlyDelete ||
+            confirmedPermanentFallbackIds.contains(item.itemId);
+
+    FileOperationResult op;
+    if (deletionPreference == DeletionPreference.trashWhenAvailable &&
+        !confirmedPermanentFallbackIds.contains(item.itemId)) {
+      op = await _gateway.trashEntry(workingFile);
+      if (op.outcome == FileOpOutcome.trashUnavailable &&
+          allowPermanentFallback) {
+        op = await _gateway.deleteEntryPermanently(workingFile);
+      }
+    } else {
+      op = await _gateway.deleteEntryPermanently(workingFile);
+    }
+    return _recordOperationResult(item: item, op: op, reclaimOnSuccess: true);
+  }
+
+  /// Settles an item whose operation threw. If the source is provably intact
+  /// the item fails cleanly and can be retried; otherwise the outcome is
+  /// uncertain and the item is flagged for inspection (never auto-retried).
+  Future<ItemApplyOutcome> _recoverFromException(
+    SessionItem item,
+    Object error,
+  ) async {
+    var sourceIntact = false;
+    try {
+      final check = await _gateway.verifyFileIdentity(item.file);
+      sourceIntact = check.state == IdentityState.verified;
+    } catch (_) {
+      sourceIntact = false;
+    }
+    final status =
+        sourceIntact ? ExecutionStatus.failed : ExecutionStatus.needsInspection;
+    final reason = sourceIntact
+        ? 'Android refused this change. The file was not touched.'
+        : 'Whittle could not confirm what happened to this file.';
+    try {
+      await _db.updateItemExecution(
+        itemId: item.itemId,
+        status: status,
+        lastError: '$reason ($error)',
+      );
+    } catch (_) {
+      // The DB itself failed; the outcome below still reaches the UI.
+    }
+    return _outcome(item, status,
+        reason: reason,
+        nextStepHint: status == ExecutionStatus.failed ? 'Retry' : 'Check again');
+  }
+
+  ItemApplyOutcome _outcome(
+    SessionItem item,
+    ExecutionStatus status, {
+    String? reason,
+    String? nextStepHint,
+  }) {
+    return ItemApplyOutcome(
+      itemId: item.itemId,
+      fileName: item.file.name,
+      lastKnownFolder: item.file.parentPath,
+      decision: item.decision,
+      destinationLabel: item.destinationLabel,
+      status: status,
+      reason: reason,
+      nextStepHint: nextStepHint,
     );
   }
 
