@@ -49,7 +49,11 @@ class LibraryIndex extends ChangeNotifier {
   bool _disposed = false;
 
   /// Loads cached numbers, then rescans if they are missing or stale.
-  Future<void> load() async {
+  Future<void> load() => _loading = _load();
+
+  Future<void>? _loading;
+
+  Future<void> _load() async {
     await _readCache();
     final at = indexedAt;
     if (at == null || _clock().difference(at) > staleAfter) {
@@ -95,6 +99,7 @@ class LibraryIndex extends ChangeNotifier {
 
   /// Completes once every update started so far has finished.
   Future<void> get settled async {
+    await _loading;
     await _pendingUpdate;
     await _inFlight;
   }

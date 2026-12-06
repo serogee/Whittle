@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'design/design.dart';
+import 'widgets/whittle_rive_art.dart';
 
 import 'package:flutter/services.dart';
 
@@ -31,14 +34,29 @@ class _BootstrapState extends State<_Bootstrap> {
   WhittleAppState? _state;
   Object? _error;
 
+  /// Boot is usually instant. When it isn't (the first sample-file set is
+  /// being drawn), say so after a moment instead of showing a blank page.
+  bool _slow = false;
+  Timer? _slowTimer;
+
   @override
   void initState() {
     super.initState();
     _start();
   }
 
+  @override
+  void dispose() {
+    _slowTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> _start() async {
     setState(() => _error = null);
+    _slowTimer?.cancel();
+    _slowTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _slow = true);
+    });
     final state = WhittleAppState();
     try {
       await state.initialize();
@@ -61,12 +79,34 @@ class _BootstrapState extends State<_Bootstrap> {
       home: Scaffold(
         body: SafeArea(
           child: Center(
-            child: _error == null
-                ? const SizedBox.shrink()
-                : _BootError(error: _error!, onRetry: _start),
+            child: _error != null
+                ? _BootError(error: _error!, onRetry: _start)
+                : _slow
+                ? const _BootSlow()
+                : const SizedBox.shrink(),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BootSlow extends StatelessWidget {
+  const _BootSlow();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const WhittleBirdMascot(mood: WhittleBirdMood.idle, size: 120),
+        const SizedBox(height: WSpace.md),
+        Text(
+          'Getting your files ready…',
+          style: WType.body.copyWith(color: c.inkMuted),
+        ),
+      ],
     );
   }
 }
