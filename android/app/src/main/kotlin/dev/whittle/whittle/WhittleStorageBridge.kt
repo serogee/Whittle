@@ -722,65 +722,105 @@ class WhittleStorageBridge(
         val mime = sourceDoc?.type ?: activity.contentResolver.getType(sourceUri) ?: "application/octet-stream"
 
         var targetName = originalName
+        var replaceExisting: DocumentFile? = null
         val existing = destDir.findFile(targetName)
         if (existing != null) {
+            // Moving or copying a file onto itself must never touch it.
+            if (isSamePhysicalFile(sourceUri, existing.uri)) {
+                return mapOf("outcome" to "failed", "message" to "$originalName is already in this folder.")
+            }
             when (conflict) {
                 "ask" -> return mapOf("outcome" to "nameConflict", "message" to "$originalName already exists in destination.")
                 "skip" -> return mapOf("outcome" to "succeeded", "resultName" to originalName)
-                "replace" -> existing.delete()
+                "replace" -> replaceExisting = existing
                 "keepBoth" -> targetName = uniqueName(destDir, originalName)
             }
         }
 
-        val targetFile = destDir.createFile(mime, targetName)
+        // Copy into a temporary file first so a failed or interrupted copy never
+        // leaves a truncated file under the real name, and "replace" never
+        // deletes the existing file before a verified copy exists.
+        val tempName = ".whittle-partial-${System.currentTimeMillis()}-$targetName"
+        val tempFile = destDir.createFile(mime, tempName)
             ?: return mapOf("outcome" to "failed", "message" to "Could not create destination file.")
-
-        // Copy while computing SHA-256 of source stream, then verify destination SHA-256 before removing source.
-        val sourceDigest = MessageDigest.getInstance("SHA-256")
-        var copiedBytes = 0L
+        var tempPromoted = false
         try {
-            activity.contentResolver.openInputStream(sourceUri)?.use { input ->
-                activity.contentResolver.openOutputStream(targetFile.uri)?.use { output ->
-                    val buf = ByteArray(65536)
+            val sourceDigest = MessageDigest.getInstance("SHA-256")
+            var copiedBytes = 0L
+            val input = activity.contentResolver.openInputStream(sourceUri)
+                ?: return mapOf("outcome" to "accessLost", "message" to "Cannot open source file.")
+            input.use { inp ->
+                val output = activity.contentResolver.openOutputStream(tempFile.uri)
+                    ?: return mapOf("outcome" to "failed", "message" to "Cannot open destination stream.")
+                output.use { out ->
+                    val buf = ByteArray(262144)
                     while (true) {
-                        val n = input.read(buf)
+                        val n = inp.read(buf)
                         if (n <= 0) break
                         sourceDigest.update(buf, 0, n)
-                        output.write(buf, 0, n)
+                        out.write(buf, 0, n)
                         copiedBytes += n
                     }
-                    output.flush()
-                } ?: return mapOf("outcome" to "failed", "message" to "Cannot open destination stream.")
-            } ?: return mapOf("outcome" to "accessLost", "message" to "Cannot open source file.")
-        } catch (e: SecurityException) {
-            targetFile.delete()
-            return mapOf("outcome" to "accessLost", "message" to (e.message ?: "Source access lost."))
-        }
+                    out.flush()
+                }
+            }
 
-        val destDigest = MessageDigest.getInstance("SHA-256")
-        var verifiedBytes = 0L
-        activity.contentResolver.openInputStream(targetFile.uri)?.use { verifyIn ->
-            val buf = ByteArray(65536)
-            while (true) {
-                val n = verifyIn.read(buf)
-                if (n <= 0) break
-                destDigest.update(buf, 0, n)
-                verifiedBytes += n
+            val destDigest = MessageDigest.getInstance("SHA-256")
+            var verifiedBytes = 0L
+            val verifyIn = activity.contentResolver.openInputStream(tempFile.uri)
+                ?: return mapOf("outcome" to "failed", "message" to "Could not read back the copy; source kept intact.")
+            verifyIn.use { vin ->
+                val buf = ByteArray(262144)
+                while (true) {
+                    val n = vin.read(buf)
+                    if (n <= 0) break
+                    destDigest.update(buf, 0, n)
+                    verifiedBytes += n
+                }
+            }
+            if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
+                return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
+            }
+
+            // Promote the verified copy to its real name.
+            if (replaceExisting != null) {
+                val parkedName = ".whittle-old-${System.currentTimeMillis()}-$targetName"
+                if (!replaceExisting.renameTo(parkedName)) {
+                    return mapOf("outcome" to "failed", "message" to "Could not replace the existing $targetName.")
+                }
+                if (!tempFile.renameTo(targetName)) {
+                    replaceExisting.renameTo(targetName) // put the original back
+                    return mapOf("outcome" to "failed", "message" to "Could not replace the existing $targetName.")
+                }
+                replaceExisting.delete()
+            } else if (!tempFile.renameTo(targetName)) {
+                return mapOf("outcome" to "failed", "message" to "Could not name the copied file $targetName.")
+            }
+            tempPromoted = true
+        } catch (e: SecurityException) {
+            return mapOf("outcome" to "accessLost", "message" to (e.message ?: "Source access lost."))
+        } catch (e: Exception) {
+            return mapOf("outcome" to "failed", "message" to (e.message ?: "Copy failed; source kept intact."))
+        } finally {
+            if (!tempPromoted) {
+                try { tempFile.delete() } catch (_: Exception) {}
             }
         }
 
-        if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
-            targetFile.delete()
-            return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
-        }
-
+        val finalUri = tempFile.uri.toString()
         if (deleteSource) {
-            val removed = deleteUriQuietly(sourceUri)
+            val removed = try {
+                deleteUriQuietly(sourceUri)
+            } catch (_: Exception) {
+                // RecoverableSecurityException (Android 10+ media the app does not own)
+                // and any other refusal: the verified copy stays, the source stays.
+                false
+            }
             if (!removed) {
                 return mapOf(
                     "outcome" to "needsInspection",
-                    "message" to "Copied and verified at destination, but source could not be removed automatically.",
-                    "resultUri" to targetFile.uri.toString(),
+                    "message" to "Copied to the destination, but Android did not let Whittle remove the original.",
+                    "resultUri" to finalUri,
                     "resultName" to targetName
                 )
             }
@@ -788,9 +828,46 @@ class WhittleStorageBridge(
 
         return mapOf(
             "outcome" to "succeeded",
-            "resultUri" to targetFile.uri.toString(),
+            "resultUri" to finalUri,
             "resultName" to targetName
         )
+    }
+
+    /** True when two URIs (SAF document or MediaStore item) name the same file on disk. */
+    private fun isSamePhysicalFile(a: Uri, b: Uri): Boolean {
+        if (a == b) return true
+        val ka = physicalPathKey(a) ?: return false
+        val kb = physicalPathKey(b) ?: return false
+        return ka == kb
+    }
+
+    /** "volume:relative/path/name", lower-cased; null when it cannot be resolved. */
+    private fun physicalPathKey(uri: Uri): String? {
+        return try {
+            if (DocumentsContract.isDocumentUri(activity, uri)) {
+                DocumentsContract.getDocumentId(uri).lowercase()
+            } else if (uri.toString().startsWith("content://media/") &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ) {
+                val proj = arrayOf(
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.DISPLAY_NAME
+                )
+                activity.contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                    if (!c.moveToFirst()) return null
+                    val volume = c.getString(0) ?: return null
+                    val rel = c.getString(1) ?: ""
+                    val name = c.getString(2) ?: return null
+                    val vol = if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "primary" else volume
+                    "$vol:$rel$name".lowercase()
+                }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun uniqueName(dir: DocumentFile, original: String): String {
@@ -815,6 +892,10 @@ class WhittleStorageBridge(
 
     private fun trashEntry(uriStr: String, result: MethodChannel.Result) {
         val uri = Uri.parse(uriStr)
+        if (pendingTrashResult != null) {
+            result.success(mapOf("outcome" to "failed", "message" to "Another Trash request is still open."))
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uriStr.startsWith("content://media/")) {
             try {
                 val pi = MediaStore.createTrashRequest(activity.contentResolver, listOf(uri), true)
@@ -849,7 +930,19 @@ class WhittleStorageBridge(
                 mapOf("outcome" to "failed", "message" to "Android denied deleting this file.")
             }
         } catch (e: SecurityException) {
-            mapOf("outcome" to "accessLost", "message" to (e.message ?: "Permission denied."))
+            // Includes RecoverableSecurityException: media owned by another app
+            // needs the user's consent, which the batched delete flow asks for.
+            val isMedia = uriStr.startsWith("content://media/")
+            mapOf(
+                "outcome" to if (isMedia) "failed" else "accessLost",
+                "message" to if (isMedia) {
+                    "Android needs your permission to delete this file."
+                } else {
+                    e.message ?: "Permission denied."
+                }
+            )
+        } catch (e: Exception) {
+            mapOf("outcome" to "failed", "message" to (e.message ?: "Could not delete this file."))
         }
     }
 

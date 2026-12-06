@@ -12,8 +12,85 @@ Future<void> main() async {
       systemNavigationBarColor: Colors.transparent,
     ),
   );
+  runApp(const _Bootstrap());
+}
 
-  final appState = WhittleAppState();
-  await appState.initialize();
-  runApp(WhittleApp(appState: appState));
+/// Starts the app state and never leaves the user on a blank screen: a failed
+/// start shows what went wrong with a Retry button.
+class _Bootstrap extends StatefulWidget {
+  const _Bootstrap();
+
+  @override
+  State<_Bootstrap> createState() => _BootstrapState();
+}
+
+class _BootstrapState extends State<_Bootstrap> {
+  WhittleAppState? _state;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    setState(() => _error = null);
+    final state = WhittleAppState();
+    try {
+      await state.initialize();
+      if (!mounted) return;
+      setState(() => _state = state);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = _state;
+    if (state != null) return WhittleApp(appState: state);
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: _error == null
+                ? const CircularProgressIndicator()
+                : _BootError(error: _error!, onRetry: _start),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BootError extends StatelessWidget {
+  const _BootError({required this.error, required this.onRetry});
+
+  final Object error;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text("Whittle couldn't start", style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Text(
+            'Your files were not touched. $error',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 24),
+          FilledButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      ),
+    );
+  }
 }
