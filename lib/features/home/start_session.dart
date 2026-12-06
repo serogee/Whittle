@@ -4,7 +4,7 @@ import '../../design/design.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
 import '../review/final_review_screen.dart';
-import '../review/gallery_review_screen.dart';
+import '../review/review_screen.dart';
 
 /// Creates a session from [files] and opens it in review. Returns once the
 /// user leaves review, with session cards refreshed.
@@ -31,7 +31,7 @@ Future<void> startCleanupSession(
   if (!context.mounted) return;
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => GalleryReviewScreen(sessionId: session.id),
+      builder: (_) => ReviewScreen(sessionId: session.id),
     ),
   );
   await state.refreshSessions();
@@ -49,7 +49,7 @@ Future<void> resumeCleanupSession(
     MaterialPageRoute<void>(
       builder: (_) => reviewDone
           ? FinalReviewScreen(sessionId: sessionId)
-          : GalleryReviewScreen(sessionId: sessionId),
+          : ReviewScreen(sessionId: sessionId),
     ),
   );
   await state.refreshSessions();

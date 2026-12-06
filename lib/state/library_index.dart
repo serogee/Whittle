@@ -76,10 +76,27 @@ class LibraryIndex extends ChangeNotifier {
 
   /// Applied changes: removed or moved files leave the index right away so
   /// Home never offers them again.
-  Future<void> removeUris(Iterable<String> uris) async {
-    await db.removeLibraryUris(uris);
-    await _computeSuggestions();
-    _notify();
+  ///
+  /// Runs unawaited after an apply, so it never throws.
+  Future<void> removeUris(Iterable<String> uris) {
+    final list = uris.toList();
+    return _pendingUpdate = _pendingUpdate.then((_) async {
+      try {
+        await db.removeLibraryUris(list);
+        await _computeSuggestions();
+        _notify();
+      } catch (e) {
+        debugPrint('LibraryIndex.removeUris: $e');
+      }
+    });
+  }
+
+  Future<void> _pendingUpdate = Future.value();
+
+  /// Completes once every update started so far has finished.
+  Future<void> get settled async {
+    await _pendingUpdate;
+    await _inFlight;
   }
 
   /// Files for a suggestion, in its review order.

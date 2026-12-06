@@ -8,7 +8,7 @@ import '../../theme/whittle_tokens.dart';
 import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../review/final_review_screen.dart';
-import '../review/gallery_review_screen.dart';
+import '../review/review_screen.dart';
 
 class SessionsScreen extends StatelessWidget {
   const SessionsScreen({super.key});
@@ -66,7 +66,7 @@ class SessionsScreen extends StatelessWidget {
                         onResume: () async {
                           await Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => GalleryReviewScreen(
+                              builder: (_) => ReviewScreen(
                                 sessionId: sessions[index].id,
                               ),
                             ),

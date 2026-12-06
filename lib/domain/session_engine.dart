@@ -264,6 +264,62 @@ class SessionEngine {
     return (await _db.loadSession(session.id)) ?? session;
   }
 
+  /// Looks at a file whose last action was uncertain or failed and settles
+  /// it: still in place → ready to retry; a discarded file that is gone →
+  /// done; anything else stays flagged with an up-to-date reason.
+  Future<CleanupSession> recheckItem(
+    CleanupSession session,
+    String itemId,
+  ) async {
+    final item = session.items.where((i) => i.itemId == itemId).firstOrNull;
+    if (item == null || item.applied) return session;
+    final check = await _gateway.verifyFileIdentity(item.file);
+    switch (check.state) {
+      case IdentityState.verified:
+      case IdentityState.relocated:
+        await _db.updateItemExecution(
+          itemId: itemId,
+          status: ExecutionStatus.pending,
+          lastError: null,
+          refreshedFile: check.refreshedFile,
+        );
+      case IdentityState.unavailable:
+        if (item.decision == DecisionType.discard) {
+          await _db.updateItemExecution(
+            itemId: itemId,
+            status: ExecutionStatus.succeeded,
+            applied: true,
+            retireUndo: true,
+          );
+        } else {
+          await _db.updateItemExecution(
+            itemId: itemId,
+            status: ExecutionStatus.needsInspection,
+            lastError: 'The file is no longer where it was. If it reached '
+                '${item.destinationLabel ?? 'its folder'}, mark it done.',
+          );
+        }
+      case IdentityState.accessLost:
+        await _db.updateItemExecution(
+          itemId: itemId,
+          status: ExecutionStatus.failed,
+          lastError: check.reason ?? 'Whittle lost access to this folder.',
+        );
+    }
+    return (await _db.loadSession(session.id)) ?? session;
+  }
+
+  /// The user checked a file themselves and says its action is complete.
+  Future<CleanupSession> markDone(CleanupSession session, String itemId) async {
+    await _db.updateItemExecution(
+      itemId: itemId,
+      status: ExecutionStatus.succeeded,
+      applied: true,
+      retireUndo: true,
+    );
+    return (await _db.loadSession(session.id)) ?? session;
+  }
+
   /// Executes all confirmed pending Moves, Discards, and Keeps.
   /// Continues independent items if one fails, records per-item outcomes in
   /// SQLite, and retires undo entries only for applied items.

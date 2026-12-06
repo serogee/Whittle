@@ -1,19 +1,22 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
+import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/session_engine.dart';
 import '../../state/whittle_app_state.dart';
-import '../../theme/whittle_tokens.dart';
-import '../../widgets/whittle_primitives.dart';
+import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
 
+enum _Phase { review, applying, done }
+
+/// The last look before anything changes on disk: what will be freed, what
+/// moves where, and one button that says exactly what happens. Then it
+/// applies, shows progress, and ends on a clear result with a fix for every
+/// file that needs one.
 class FinalReviewScreen extends StatefulWidget {
-  const FinalReviewScreen({
-    super.key,
-    required this.sessionId,
-  });
+  const FinalReviewScreen({super.key, required this.sessionId});
 
   final String sessionId;
 
@@ -24,26 +27,29 @@ class FinalReviewScreen extends StatefulWidget {
 class _FinalReviewScreenState extends State<FinalReviewScreen> {
   CleanupSession? _session;
   bool _loading = true;
-  bool _applying = false;
+  _Phase _phase = _Phase.review;
   bool _cancelled = false;
-  int _applyDone = 0;
-  int _applyTotal = 0;
-  String _applyCurrentFile = '';
+  int _done = 0;
+  int _total = 0;
+  String _current = '';
   ApplyBatchSummary? _summary;
+  bool _showKeeps = false;
+
+  /// Files the user agreed may be deleted for good when Trash is missing.
+  final Set<String> _permanentOk = {};
+
+  WhittleAppState get _state => WhittleScope.read(context);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_session == null && _loading) {
-      _load();
-    }
+    if (_loading && _session == null) _load();
   }
 
   Future<void> _load() async {
-    final state = WhittleScope.of(context);
-    var loaded = await state.db.loadSession(widget.sessionId);
+    var loaded = await _state.db.loadSession(widget.sessionId);
     if (loaded != null) {
-      loaded = await state.sessionEngine.reconcileOnResume(loaded);
+      loaded = await _state.sessionEngine.reconcileOnResume(loaded);
     }
     if (!mounted) return;
     setState(() {
@@ -52,653 +58,866 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
-  Future<void> _applyChanges(WhittleAppState state) async {
-    final session = _session;
-    if (session == null || _applying) return;
+  Future<void> _change(Future<CleanupSession> Function(CleanupSession s) op) async {
+    final s = _session;
+    if (s == null) return;
+    try {
+      final updated = await op(s);
+      if (mounted) setState(() => _session = updated);
+    } catch (_) {
+      if (mounted) showWSnackbar(context, 'That change could not be saved.');
+    }
+  }
 
+  // ------------------------------------------------------------ apply
+
+  Future<void> _apply() async {
+    final session = _session;
+    if (session == null || _phase == _Phase.applying) return;
+    final state = _state;
     final pref = state.settings.deletionPreference;
     final discards = session.pendingDiscards;
-    final confirmedPermanentIds = <String>{};
 
-    // 1. Deletion safety warning for important files (databases, backups, app packages)
-    final importantDiscards = discards
+    final important = discards
         .where((i) => i.file.safetyWarning.requiresExtraWarning)
         .toList();
-    if (importantDiscards.isNotEmpty) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Important files queued for deletion'),
-          content: Text(
-            '${importantDiscards.length} file(s) include databases, backups, or app files:\n\n'
-            '${importantDiscards.take(4).map((e) => '• ${e.file.name}').join('\n')}\n\n'
-            'Are you sure you want to delete them?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Review again'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Yes, include them'),
-            ),
-          ],
-        ),
+    if (important.isNotEmpty) {
+      final ok = await _confirm(
+        title: 'Some of these may matter',
+        body: '${important.length} '
+            '${important.length == 1 ? 'file is' : 'files are'} a database, '
+            'backup or app file:\n'
+            '${important.take(4).map((e) => '· ${e.file.name}').join('\n')}',
+        confirm: 'Discard them too',
+        destructive: true,
       );
       if (ok != true || !mounted) return;
     }
 
-    // 2. If Trash is preferred but some discards cannot use Trash, ask separately.
     if (pref == DeletionPreference.trashWhenAvailable) {
-      final nonTrashable =
-          discards.where((i) => !i.file.isTrashSupported).toList();
-      if (nonTrashable.isNotEmpty) {
-        final allowPerm = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Trash unavailable for some files'),
-            content: Text(
-              '${nonTrashable.length} file(s) cannot be moved to Trash on Android and will be permanently deleted instead. Proceed with permanent deletion for these files?',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Skip permanent deletes'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Permanently delete them'),
-              ),
-            ],
-          ),
+      final noTrash = discards
+          .where((i) =>
+              !i.file.isTrashSupported && !_permanentOk.contains(i.itemId))
+          .toList();
+      if (noTrash.isNotEmpty) {
+        final ok = await _confirm(
+          title: 'No Trash for ${noTrash.length} '
+              '${noTrash.length == 1 ? 'file' : 'files'}',
+          body: 'Android has no Trash for files in folders you added. '
+              'They would be deleted for good. Leave them out to keep them.',
+          confirm: 'Delete them for good',
+          cancel: 'Leave them out',
+          destructive: true,
         );
         if (!mounted) return;
-        if (allowPerm == true) {
-          confirmedPermanentIds.addAll(nonTrashable.map((e) => e.itemId));
-        }
+        if (ok == true) _permanentOk.addAll(noTrash.map((e) => e.itemId));
       }
     }
 
     setState(() {
-      _applying = true;
+      _phase = _Phase.applying;
       _cancelled = false;
-      _applyDone = 0;
-      _applyTotal = session.pendingCount;
-      _applyCurrentFile = '';
+      _done = 0;
+      _total = session.pendingCount;
+      _current = '';
     });
 
     final result = await state.sessionEngine.applyChanges(
       session: session,
       deletionPreference: pref,
-      confirmedPermanentFallbackIds: confirmedPermanentIds,
+      confirmedPermanentFallbackIds: _permanentOk,
       isCancelled: () => _cancelled,
-      onProgress: (done, total, currentName) {
-        if (mounted) {
-          setState(() {
-            _applyDone = done;
-            _applyTotal = total;
-            _applyCurrentFile = currentName == SessionEngine.waitingForConsent
-                ? 'Waiting for your OK in the Android dialog'
-                : currentName;
-          });
-        }
+      onProgress: (done, total, name) {
+        if (!mounted) return;
+        setState(() {
+          _done = done;
+          _total = total;
+          _current = name == SessionEngine.waitingForConsent
+              ? 'Waiting for your OK in the Android dialog'
+              : name;
+        });
       },
     );
-
     await state.afterApply(result.session);
     if (!mounted) return;
     setState(() {
       _session = result.session;
       _summary = result.summary;
-      _applying = false;
+      _phase = _Phase.done;
     });
   }
 
-  Future<void> _editDecision(WhittleAppState state, SessionItem item) async {
-    final p = context.whittle;
-    final action = await showWhittleModalSheet<String>(
+  Future<bool?> _confirm({
+    required String title,
+    required String body,
+    required String confirm,
+    String cancel = 'Go back',
+    bool destructive = false,
+  }) {
+    return showWBottomSheet<bool>(
       context: context,
-      builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(item.file.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: WhittleTextStyles.sectionTitle(p)),
-              Text(item.file.parentPath, style: WhittleTextStyles.meta(p)),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  WhittlePillButton(
-                    label: 'Keep',
-                    compact: true,
-                    variant: WhittleButtonVariant.secondary,
-                    onTap: () => Navigator.of(ctx).pop('keep'),
-                  ),
-                  WhittlePillButton(
-                    label: 'Discard',
-                    compact: true,
-                    variant: WhittleButtonVariant.destructive,
-                    onTap: () => Navigator.of(ctx).pop('discard'),
-                  ),
-                  WhittlePillButton(
-                    label: 'Unmark',
-                    compact: true,
-                    variant: WhittleButtonVariant.secondary,
-                    onTap: () => Navigator.of(ctx).pop('unmarked'),
-                  ),
-                ],
-              ),
-              if (state.movePresets.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text('MOVE TO PRESET', style: WhittleTextStyles.caption(p)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final preset in state.movePresets)
-                      ActionChip(
-                        label: Text(preset.label),
-                        onPressed: () =>
-                            Navigator.of(ctx).pop('move:${preset.id}'),
-                      ),
-                  ],
+      title: title,
+      scrollable: false,
+      builder: (ctx) => Text(
+        body,
+        style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+      ),
+      footer: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          destructive
+              ? WButton.destructive(
+                  label: confirm,
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                )
+              : WButton.primary(
+                  label: confirm,
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(true),
                 ),
-              ],
-            ],
+          const SizedBox(height: WSpace.xs),
+          WButton.text(
+            label: cancel,
+            expand: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
           ),
-        );
-      },
+        ],
+      ),
     );
-
-    if (action == null || _session == null) return;
-    CleanupSession updated = _session!;
-    if (action == 'keep') {
-      updated = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-        session: updated,
-        itemId: item.itemId,
-        newDecision: DecisionType.keep,
-      );
-    } else if (action == 'discard') {
-      updated = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-        session: updated,
-        itemId: item.itemId,
-        newDecision: DecisionType.discard,
-      );
-    } else if (action == 'unmarked') {
-      updated = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-        session: updated,
-        itemId: item.itemId,
-        newDecision: DecisionType.unmarked,
-      );
-    } else if (action.startsWith('move:')) {
-      final presetId = action.substring(5);
-      final preset = state.movePresets.firstWhere((e) => e.id == presetId);
-      updated = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-        session: updated,
-        itemId: item.itemId,
-        newDecision: DecisionType.move,
-        movePreset: preset,
-      );
-    }
-    if (mounted) setState(() => _session = updated);
   }
 
-  Future<void> _resolveFailure(WhittleAppState state, SessionItem item) async {
-    final session = _session;
-    if (session == null) return;
-    switch (item.executionStatus) {
-      case ExecutionStatus.conflict:
-        final res = await showDialog<String>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Resolve name conflict'),
-            content: Text(
-              '"${item.file.name}" already exists in ${item.destinationLabel ?? 'destination'}. Choose how to proceed in Final Review.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop('skip'),
-                child: const Text('Skip move'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop('keepBoth'),
-                child: const Text('Keep both'),
-              ),
-            ],
-          ),
-        );
-        if (res == null) return;
-        final updated = res == 'skip'
-            ? await state.sessionEngine.updatePendingDecisionFromFinalReview(
-                session: session,
-                itemId: item.itemId,
-                newDecision: DecisionType.unmarked,
-              )
-            : await state.sessionEngine.resolveConflictOrDestination(
-                session: session,
-                itemId: item.itemId,
-                conflictResolution: 'keepBoth',
-              );
-        if (mounted) setState(() => _session = updated);
-
-      case ExecutionStatus.unavailable:
-        final choice = await showDialog<String>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('File unavailable'),
-            content: Text(
-              '${item.file.name}\nLast known folder: ${item.file.parentPath}\n\n${item.lastError ?? 'File is missing or changed.'}',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop('remove'),
-                child: const Text('Remove from session'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop('retry'),
-                child: const Text('Retry check'),
-              ),
-            ],
-          ),
-        );
-        if (choice == 'remove') {
-          final updated =
-              await state.sessionEngine.removeItem(session, item.itemId);
-          if (mounted) setState(() => _session = updated);
-        } else if (choice == 'retry') {
-          final updated = await state.sessionEngine.reconcileOnResume(session);
-          if (mounted) setState(() => _session = updated);
-        }
-
-      default:
-        final picked = await state.addLocalFolder();
-        if (picked != null) {
-          final updated = await state.sessionEngine.resolveConflictOrDestination(
-            session: session,
-            itemId: item.itemId,
-            newDestinationUri: picked.uri,
-            newDestinationLabel: picked.label,
-          );
-          if (mounted) setState(() => _session = updated);
-        }
-    }
+  Future<void> _finishWithoutApplying() async {
+    final s = _session;
+    if (s == null) return;
+    final ok = await _confirm(
+      title: 'Finish without applying?',
+      body: 'Your marks are cleared and no files change.',
+      confirm: 'Finish session',
+    );
+    if (ok != true || !mounted) return;
+    await _state.finishSession(s.id);
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
+
+  Future<void> _finishAndLeave() async {
+    final s = _session;
+    if (s != null && s.items.every((i) => i.applied || !i.hasPendingDecision) &&
+        _issues(s).isEmpty) {
+      await _state.finishSession(s.id);
+    }
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  // ------------------------------------------------------------ edits
+
+  Future<void> _editDecision(SessionItem item) async {
+    final state = _state;
+    final c = WColors.of(context);
+    final choice = await showWBottomSheet<String>(
+      context: context,
+      title: item.file.name,
+      scrollable: false,
+      builder: (ctx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(item.file.parentPath,
+              style: WType.caption.copyWith(color: c.inkMuted)),
+          const SizedBox(height: WSpace.md),
+          Wrap(
+            spacing: WSpace.xs,
+            runSpacing: WSpace.xs,
+            children: [
+              WChip(
+                label: 'Discard',
+                icon: Symbols.delete_rounded,
+                selected: item.decision == DecisionType.discard,
+                onTap: () => Navigator.of(ctx).pop('discard'),
+              ),
+              WChip(
+                label: 'Keep',
+                icon: Symbols.check_rounded,
+                selected: item.decision == DecisionType.keep,
+                onTap: () => Navigator.of(ctx).pop('keep'),
+              ),
+              WChip(
+                label: 'Unmark',
+                onTap: () => Navigator.of(ctx).pop('unmarked'),
+              ),
+              for (final p in state.movePresets.where((p) => p.isAvailable))
+                WChip(
+                  label: p.label,
+                  icon: Symbols.drive_file_move_rounded,
+                  selected: item.decision == DecisionType.move &&
+                      item.destinationPresetId == p.id,
+                  onTap: () => Navigator.of(ctx).pop('move:${p.id}'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+    if (choice == null) return;
+    MovePreset? preset;
+    final decision = switch (choice) {
+      'discard' => DecisionType.discard,
+      'keep' => DecisionType.keep,
+      'unmarked' => DecisionType.unmarked,
+      _ => DecisionType.move,
+    };
+    if (decision == DecisionType.move) {
+      preset = state.movePresets.firstWhere((p) => 'move:${p.id}' == choice);
+    }
+    await _change((s) => state.sessionEngine.updatePendingDecisionFromFinalReview(
+          session: s,
+          itemId: item.itemId,
+          newDecision: decision,
+          movePreset: preset,
+        ));
+  }
+
+  static List<SessionItem> _issues(CleanupSession s) => s.items
+      .where((i) =>
+          !i.applied &&
+          i.decision != DecisionType.unmarked &&
+          i.executionStatus != ExecutionStatus.pending &&
+          i.executionStatus != ExecutionStatus.succeeded &&
+          i.executionStatus != ExecutionStatus.inProgress)
+      .toList();
+
+  // ------------------------------------------------------------ build
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
-    final state = WhittleScope.of(context);
-
-    if (_loading) {
-      return const Scaffold(
-        body: Center(child: CupertinoActivityIndicator(radius: 14)),
-      );
-    }
-
+    final c = WColors.of(context);
+    WhittleScope.of(context); // rebuild on preset/setting changes
     final session = _session;
-    if (session == null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Final Review')),
-        body: const Center(child: Text('Session not found.')),
-      );
+    Widget body;
+    if (_loading) {
+      body = const SizedBox.shrink();
+    } else if (session == null) {
+      body = const WEmptyState(message: 'This session no longer exists.');
+    } else {
+      body = switch (_phase) {
+        _Phase.applying => _ApplyingView(
+            done: _done,
+            total: _total,
+            current: _current,
+            onStop: _cancelled ? null : () => setState(() => _cancelled = true),
+          ),
+        _Phase.done => _DoneView(
+            summary: _summary!,
+            issueCount: _issues(session).length,
+            onShowIssues: () => setState(() => _phase = _Phase.review),
+            onDone: _finishAndLeave,
+          ),
+        _Phase.review => _buildReview(session),
+      };
+    }
+    return PopScope(
+      canPop: _phase != _Phase.applying,
+      child: Scaffold(
+        backgroundColor: c.paper,
+        body: SafeArea(
+          child: AnimatedSwitcher(
+            duration: WMotion.duration(context, WDurations.page),
+            switchInCurve: WCurves.standard,
+            child: KeyedSubtree(key: ValueKey(_phase), child: body),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReview(CleanupSession session) {
+    final c = WColors.of(context);
+    final state = _state;
+    final discards = session.pendingDiscards;
+    final moves = session.pendingMoves;
+    final keeps = session.pendingKeeps;
+    final issues = _issues(session);
+    final issueIds = issues.map((i) => i.itemId).toSet();
+    final bytes = session.pendingDiscardBytes;
+    final toTrash =
+        state.settings.deletionPreference == DeletionPreference.trashWhenAvailable;
+    final pending = session.pendingCount;
+
+    // Moves grouped by destination.
+    final byDest = <String, List<SessionItem>>{};
+    for (final m in moves.where((m) => !issueIds.contains(m.itemId))) {
+      byDest.putIfAbsent(m.destinationLabel ?? 'Folder', () => []).add(m);
     }
 
-    final moves = session.pendingMoves;
-    final discards = session.pendingDiscards;
-    final keeps = session.pendingKeeps;
-    final pref = state.settings.deletionPreference;
-
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.back),
-          onPressed: () => Navigator.of(context).pop(),
+    final rows = <Widget>[
+      _ReviewHeader(
+        onBack: () => Navigator.of(context).maybePop(),
+        onMenu: _finishWithoutApplying,
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+        child: _TotalHero(
+          bytes: bytes,
+          discards: discards.length,
+          moves: moves.length,
+          keeps: keeps.length,
+          toTrash: toTrash,
         ),
-        title: const Text('Final Review'),
       ),
-      body: _applying
-          ? _buildApplyingProgress(p)
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
-              children: [
-                if (_summary != null) ...[
-                  _buildOutcomeSummaryCard(p, _summary!),
-                  const SizedBox(height: 16),
-                ],
-
-                // Summary header card
-                WhittleGroupedCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        session.pendingCount == 0
-                            ? 'No pending changes'
-                            : '${session.pendingCount} pending changes',
-                        style: WhittleTextStyles.sectionTitle(p),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        discards.isEmpty
-                            ? 'Leaving this screen keeps your saved decisions for later.'
-                            : 'Combined known size of discards: ${formatBytes(session.pendingDiscardBytes)} · ${pref.label}',
-                        style: WhittleTextStyles.meta(p),
-                      ),
-                    ],
-                  ),
-                ),
-
-                if (moves.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  _sectionHeader(p, 'MOVE (${moves.length})', p.move),
-                  const SizedBox(height: 8),
-                  WhittleGroupedCard(
-                    child: Column(
-                      children: [
-                        for (int i = 0; i < moves.length; i++) ...[
-                          if (i > 0) Divider(height: 1, color: p.hairline),
-                          _buildItemRow(
-                            p: p,
-                            state: state,
-                            item: moves[i],
-                            subtitle:
-                                '${moves[i].file.parentPath} → ${moves[i].destinationLabel ?? 'Folder'}',
-                            accent: p.move,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-
-                if (discards.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  _sectionHeader(
-                    p,
-                    'DISCARD (${discards.length} · ${formatBytes(session.pendingDiscardBytes)})',
-                    p.discard,
-                  ),
-                  const SizedBox(height: 8),
-                  WhittleGroupedCard(
-                    child: Column(
-                      children: [
-                        for (int i = 0; i < discards.length; i++) ...[
-                          if (i > 0) Divider(height: 1, color: p.hairline),
-                          _buildItemRow(
-                            p: p,
-                            state: state,
-                            item: discards[i],
-                            subtitle:
-                                '${discards[i].file.parentPath} · ${formatBytes(discards[i].file.sizeBytes)} · '
-                                '${(pref == DeletionPreference.trashWhenAvailable && discards[i].file.isTrashSupported) ? 'Move to Trash' : 'Permanent delete'}',
-                            accent: p.discard,
-                            showSafetyTag:
-                                discards[i].file.safetyWarning.requiresExtraWarning,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-
-                if (keeps.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  _sectionHeader(p, 'KEEP (${keeps.length})', p.keep),
-                  const SizedBox(height: 8),
-                  WhittleGroupedCard(
-                    child: Column(
-                      children: [
-                        for (int i = 0; i < keeps.length; i++) ...[
-                          if (i > 0) Divider(height: 1, color: p.hairline),
-                          _buildItemRow(
-                            p: p,
-                            state: state,
-                            item: keeps[i],
-                            subtitle: '${keeps[i].file.parentPath} · Stay in place',
-                            accent: p.keep,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+      if (issues.isNotEmpty) ...[
+        WSectionHeader(title: 'Needs a look', value: '${issues.length}'),
+        _Group(children: [
+          for (final i in issues)
+            _IssueRow(
+              item: i,
+              gateway: state,
+              onAction: (a) => _resolve(i, a),
             ),
-      bottomNavigationBar: _applying
-          ? null
-          : SafeArea(
-              top: false,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-                decoration: BoxDecoration(
-                  color: p.surfaceGlass,
-                  border: Border(top: BorderSide(color: p.hairline)),
-                ),
-                child: session.pendingCount > 0
-                    ? WhittlePillButton(
-                        label: 'Apply changes (${session.pendingCount})',
-                        icon: CupertinoIcons.checkmark_alt,
-                        expanded: true,
-                        onTap: () => _applyChanges(state),
-                      )
-                    : WhittlePillButton(
-                        label: 'Finish session',
-                        variant: WhittleButtonVariant.secondary,
-                        expanded: true,
-                        onTap: () async {
-                          await state.finishSession(session.id);
-                          if (context.mounted) {
-                            Navigator.of(context).popUntil((r) => r.isFirst);
-                          }
-                        },
-                      ),
-              ),
+        ]),
+      ],
+      if (discards.isNotEmpty) ...[
+        WSectionHeader(
+          title: 'Discard',
+          value: '${discards.length} · ${formatBytes(bytes)}',
+        ),
+        _Group(children: [
+          for (final i in discards.where((d) => !issueIds.contains(d.itemId)))
+            _FileRow(
+              item: i,
+              state: state,
+              trailing: formatBytes(i.file.sizeBytes),
+              onTap: () => _editDecision(i),
             ),
+        ]),
+      ],
+      for (final entry in byDest.entries) ...[
+        WSectionHeader(
+          title: 'Move to ${entry.key}',
+          value: '${entry.value.length}',
+        ),
+        _Group(children: [
+          for (final i in entry.value)
+            _FileRow(
+              item: i,
+              state: state,
+              trailing: formatBytes(i.file.sizeBytes),
+              onTap: () => _editDecision(i),
+            ),
+        ]),
+      ],
+      if (keeps.isNotEmpty) ...[
+        WSectionHeader(
+          title: 'Keep',
+          value: '${keeps.length}',
+          actionLabel: _showKeeps ? 'Hide' : 'Show',
+          onAction: () => setState(() => _showKeeps = !_showKeeps),
+        ),
+        if (_showKeeps)
+          _Group(children: [
+            for (final i in keeps)
+              _FileRow(item: i, state: state, onTap: () => _editDecision(i)),
+          ])
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+            child: Text(
+              '${keeps.length} ${keeps.length == 1 ? 'file stays' : 'files stay'} '
+              'where ${keeps.length == 1 ? 'it is' : 'they are'}.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+          ),
+      ],
+      if (pending == 0)
+        const Padding(
+          padding: EdgeInsets.only(top: WSpace.xl),
+          child: WEmptyState(
+            message: 'Nothing is marked yet. Go back and mark some files.',
+          ),
+        ),
+      const SizedBox(height: WSpace.lg),
+    ];
+
+    return Column(
+      children: [
+        Expanded(child: ListView(children: rows)),
+        _ApplyBar(
+          pending: pending,
+          bytes: bytes,
+          onApply: pending == 0 ? null : _apply,
+          onKeepReviewing: () => Navigator.of(context).maybePop(),
+        ),
+      ],
     );
   }
 
-  Widget _sectionHeader(WhittlePalette p, String label, Color color) {
+  Future<void> _resolve(SessionItem item, _Fix fix) async {
+    final engine = _state.sessionEngine;
+    switch (fix) {
+      case _Fix.retry:
+        await _change((s) => engine.resolveConflictOrDestination(
+              session: s,
+              itemId: item.itemId,
+            ));
+      case _Fix.keepBoth:
+        await _change((s) => engine.resolveConflictOrDestination(
+              session: s,
+              itemId: item.itemId,
+              conflictResolution: 'keepBoth',
+            ));
+      case _Fix.skip:
+        await _change((s) => engine.updatePendingDecisionFromFinalReview(
+              session: s,
+              itemId: item.itemId,
+              newDecision: DecisionType.unmarked,
+            ));
+      case _Fix.remove:
+        await _change((s) => engine.removeItem(s, item.itemId));
+      case _Fix.checkAgain:
+        await _change((s) => engine.recheckItem(s, item.itemId));
+      case _Fix.markDone:
+        await _change((s) => engine.markDone(s, item.itemId));
+      case _Fix.deleteForGood:
+        _permanentOk.add(item.itemId);
+        await _change((s) => engine.resolveConflictOrDestination(
+              session: s,
+              itemId: item.itemId,
+            ));
+      case _Fix.keepInstead:
+        await _change((s) => engine.updatePendingDecisionFromFinalReview(
+              session: s,
+              itemId: item.itemId,
+              newDecision: DecisionType.keep,
+            ));
+      case _Fix.chooseFolder:
+      case _Fix.reconnect:
+        final picked = await _state.addLocalFolder();
+        if (picked == null) return;
+        await _change((s) => engine.resolveConflictOrDestination(
+              session: s,
+              itemId: item.itemId,
+              newDestinationUri: fix == _Fix.chooseFolder ? picked.uri : null,
+              newDestinationLabel: fix == _Fix.chooseFolder ? picked.label : null,
+            ));
+    }
+  }
+}
+
+// ------------------------------------------------------------ pieces
+
+class _ReviewHeader extends StatelessWidget {
+  const _ReviewHeader({required this.onBack, required this.onMenu});
+
+  final VoidCallback onBack;
+  final VoidCallback onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        label,
-        style: WhittleTextStyles.caption(p).copyWith(color: color),
+      padding: const EdgeInsets.all(WSpace.xxs),
+      child: Row(
+        children: [
+          WIconButton(
+            icon: Symbols.arrow_back_rounded,
+            tooltip: 'Keep reviewing',
+            onPressed: onBack,
+          ),
+          const SizedBox(width: WSpace.xxs),
+          Expanded(
+            child: Text('Check before applying',
+                style: WType.title.copyWith(color: c.ink)),
+          ),
+          PopupMenuButton<int>(
+            tooltip: 'More',
+            icon: Icon(Symbols.more_vert_rounded, color: c.ink),
+            onSelected: (_) => onMenu(),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 0, child: Text('Finish without applying')),
+            ],
+          ),
+        ],
       ),
     );
   }
+}
 
-  Widget _buildItemRow({
-    required WhittlePalette p,
-    required WhittleAppState state,
-    required SessionItem item,
-    required String subtitle,
-    required Color accent,
-    bool showSafetyTag = false,
-  }) {
-    final hasError = item.executionStatus != ExecutionStatus.pending &&
-        item.executionStatus != ExecutionStatus.succeeded;
+class _TotalHero extends StatelessWidget {
+  const _TotalHero({
+    required this.bytes,
+    required this.discards,
+    required this.moves,
+    required this.keeps,
+    required this.toTrash,
+  });
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+  final int bytes;
+  final int discards;
+  final int moves;
+  final int keeps;
+  final bool toTrash;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final parts = [
+      if (discards > 0) '$discards to discard',
+      if (moves > 0) '$moves to move',
+      if (keeps > 0) '$keeps to keep',
+    ];
+    return WCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              WhittleFileTypeIcon(entry: item.file, size: 38),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.file.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: WhittleTextStyles.bodyStrong(p),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: WhittleTextStyles.meta(p).copyWith(fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                icon: Icon(CupertinoIcons.slider_horizontal_3,
-                    size: 18, color: p.inkSecondary),
-                tooltip: 'Change decision',
-                onPressed: () => _editDecision(state, item),
-              ),
-            ],
-          ),
-          if (showSafetyTag) ...[
-            const SizedBox(height: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: p.warningSoft,
-                borderRadius: BorderRadius.circular(WhittleRadii.sm),
-              ),
-              child: Text(
-                item.file.safetyWarning.warningTitle ?? 'Important file',
-                style: WhittleTextStyles.caption(p).copyWith(color: p.warning),
-              ),
+          if (discards > 0) ...[
+            Text(formatBytes(bytes),
+                style: WType.figures(WType.display).copyWith(color: c.ink)),
+            Text('will be freed',
+                style: WType.body.copyWith(color: c.inkMuted)),
+          ] else
+            Text(
+              parts.isEmpty ? 'No changes yet' : 'Nothing will be deleted',
+              style: WType.title.copyWith(color: c.ink),
             ),
+          if (parts.isNotEmpty) ...[
+            const SizedBox(height: WSpace.sm),
+            Text(parts.join(' · '),
+                style: WType.figures(WType.caption).copyWith(color: c.inkMuted)),
           ],
-          if (hasError) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: p.discardSoft,
-                borderRadius: BorderRadius.circular(WhittleRadii.sm),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      item.lastError ?? 'Action could not complete.',
-                      style: WhittleTextStyles.caption(p)
-                          .copyWith(color: p.discard),
-                    ),
+          if (discards > 0) ...[
+            const SizedBox(height: WSpace.xxs),
+            Row(
+              children: [
+                Icon(
+                  toTrash ? Symbols.restore_from_trash_rounded : Symbols.warning_rounded,
+                  size: WSize.iconSmall,
+                  color: toTrash ? c.inkMuted : c.warning,
+                ),
+                const SizedBox(width: WSpace.xxs),
+                Expanded(
+                  child: Text(
+                    toTrash
+                        ? 'Discards go to Trash, where you can restore them.'
+                        : 'Discards are deleted for good.',
+                    style: WType.caption
+                        .copyWith(color: toTrash ? c.inkMuted : c.warning),
                   ),
-                  const SizedBox(width: 8),
-                  WhittlePillButton(
-                    label: switch (item.executionStatus) {
-                      ExecutionStatus.conflict => 'Resolve',
-                      ExecutionStatus.unavailable => 'Fix',
-                      _ => 'Reconnect',
-                    },
-                    compact: true,
-                    variant: WhittleButtonVariant.secondary,
-                    onTap: () => _resolveFailure(state, item),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ],
         ],
       ),
     );
   }
+}
 
-  Widget _buildApplyingProgress(WhittlePalette p) {
-    final frac = _applyTotal == 0 ? 0.0 : _applyDone / _applyTotal;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const WhittleBirdMascot(
-              mood: WhittleBirdMood.peck,
-              size: 124,
-              caption: 'Whittling away…',
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: 220,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(
-                  value: frac > 0 ? frac : null,
-                  minHeight: 6,
-                  backgroundColor: p.surfaceSecondary,
-                  color: p.move,
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'Applying changes ($_applyDone / $_applyTotal)',
-              style: WhittleTextStyles.sectionTitle(p),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              _applyCurrentFile,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: WhittleTextStyles.meta(p),
-            ),
-            const SizedBox(height: 20),
-            WhittlePillButton(
-              label: 'Cancel remaining',
-              variant: WhittleButtonVariant.secondary,
-              compact: true,
-              onTap: () => setState(() => _cancelled = true),
-            ),
-          ],
-        ),
+class _Group extends StatelessWidget {
+  const _Group({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+      child: WCard(
+        padding: EdgeInsets.zero,
+        child: Column(children: children),
       ),
     );
   }
+}
 
-  Widget _buildOutcomeSummaryCard(
-    WhittlePalette p,
-    ApplyBatchSummary summary,
-  ) {
-    final allOk = summary.failedCount == 0;
-    return WhittleGroupedCard(
-      padding: const EdgeInsets.all(16),
+class _FileRow extends StatelessWidget {
+  const _FileRow({
+    required this.item,
+    required this.state,
+    required this.onTap,
+    this.trailing,
+  });
+
+  final SessionItem item;
+  final WhittleAppState state;
+  final VoidCallback onTap;
+  final String? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final warn = item.file.safetyWarning.requiresExtraWarning
+        ? (item.file.safetyWarning.warningTitle ?? 'Important file')
+        : null;
+    return WListRow(
+      leading: WRowThumbnail(
+        child: FileThumbnail(
+          entry: item.file,
+          gateway: state.gateway,
+          size: WSize.leading,
+          borderRadius: 0,
+        ),
+      ),
+      title: item.file.name,
+      subtitle: warn ?? item.file.parentPath,
+      value: trailing,
+      onTap: onTap,
+    );
+  }
+}
+
+enum _Fix {
+  retry('Retry'),
+  keepBoth('Keep both'),
+  skip('Skip'),
+  remove('Remove'),
+  checkAgain('Check again'),
+  markDone('Mark done'),
+  deleteForGood('Delete for good'),
+  keepInstead('Keep instead'),
+  chooseFolder('Choose folder'),
+  reconnect('Reconnect');
+
+  const _Fix(this.label);
+  final String label;
+}
+
+List<_Fix> _fixesFor(SessionItem item) {
+  final err = (item.lastError ?? '').toLowerCase();
+  return switch (item.executionStatus) {
+    ExecutionStatus.conflict => [_Fix.keepBoth, _Fix.skip],
+    ExecutionStatus.unavailable => [_Fix.checkAgain, _Fix.remove],
+    ExecutionStatus.trashUnavailable => [_Fix.deleteForGood, _Fix.keepInstead],
+    ExecutionStatus.needsInspection => [_Fix.checkAgain, _Fix.markDone],
+    _ when err.contains('destination') => [_Fix.chooseFolder, _Fix.skip],
+    _ when err.contains('access') || err.contains('permission') =>
+      [_Fix.reconnect, _Fix.skip],
+    _ => [_Fix.retry, _Fix.skip],
+  };
+}
+
+class _IssueRow extends StatelessWidget {
+  const _IssueRow({
+    required this.item,
+    required this.gateway,
+    required this.onAction,
+  });
+
+  final SessionItem item;
+  final WhittleAppState gateway;
+  final ValueChanged<_Fix> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final fixes = _fixesFor(item);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(WSpace.md, WSpace.sm, WSpace.md, WSpace.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Symbols.error_rounded, size: WSize.iconSmall, color: c.warning),
+              const SizedBox(width: WSpace.xs),
+              Expanded(
+                child: Text(item.file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.label.copyWith(color: c.ink)),
+              ),
+            ],
+          ),
+          const SizedBox(height: WSpace.xxs),
+          Text(
+            item.lastError ?? 'This change did not go through.',
+            style: WType.caption.copyWith(color: c.inkMuted),
+          ),
+          const SizedBox(height: WSpace.xs),
+          Wrap(
+            spacing: WSpace.xs,
+            children: [
+              WButton.secondary(
+                label: fixes.first.label,
+                onPressed: () => onAction(fixes.first),
+              ),
+              for (final f in fixes.skip(1))
+                WButton.text(label: f.label, onPressed: () => onAction(f)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ApplyBar extends StatelessWidget {
+  const _ApplyBar({
+    required this.pending,
+    required this.bytes,
+    required this.onApply,
+    required this.onKeepReviewing,
+  });
+
+  final int pending;
+  final int bytes;
+  final VoidCallback? onApply;
+  final VoidCallback onKeepReviewing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(top: BorderSide(color: c.hairline)),
+      ),
+      padding: const EdgeInsets.fromLTRB(
+          WSpace.gutter, WSpace.sm, WSpace.gutter, WSpace.xs),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (bytes > 0)
+            WButton.destructive(
+              label: 'Free ${formatBytes(bytes)}',
+              icon: Symbols.delete_sweep_rounded,
+              expand: true,
+              onPressed: onApply,
+            )
+          else
+            WButton.primary(
+              label: pending == 0
+                  ? 'Nothing to apply'
+                  : 'Apply $pending ${pending == 1 ? 'change' : 'changes'}',
+              expand: true,
+              onPressed: onApply,
+            ),
+          WButton.text(
+            label: 'Keep reviewing',
+            expand: true,
+            onPressed: onKeepReviewing,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ApplyingView extends StatelessWidget {
+  const _ApplyingView({
+    required this.done,
+    required this.total,
+    required this.current,
+    required this.onStop,
+  });
+
+  final int done;
+  final int total;
+  final String current;
+  final VoidCallback? onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final value = total == 0 ? null : done / total;
+    return Padding(
+      padding: const EdgeInsets.all(WSpace.lg),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const WhittleBirdMascot(mood: WhittleBirdMood.peck, size: 140),
+          const SizedBox(height: WSpace.lg),
+          Text('Cleaning up…', style: WType.title.copyWith(color: c.ink)),
+          const SizedBox(height: WSpace.md),
+          WProgressBar(
+            value: value,
+            semanticLabel: 'Applying changes',
+            semanticValue: '$done of $total',
+          ),
+          const SizedBox(height: WSpace.xs),
+          Text('$done of $total',
+              style: WType.figures(WType.label).copyWith(color: c.ink)),
+          const SizedBox(height: WSpace.xxs),
+          Text(
+            current,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: WType.caption.copyWith(color: c.inkMuted),
+          ),
+          const SizedBox(height: WSpace.lg),
+          Text('Keep Whittle open until this finishes.',
+              style: WType.caption.copyWith(color: c.inkMuted)),
+          const SizedBox(height: WSpace.xs),
+          WButton.text(
+            label: onStop == null ? 'Stopping…' : 'Stop after this file',
+            onPressed: onStop,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DoneView extends StatelessWidget {
+  const _DoneView({
+    required this.summary,
+    required this.issueCount,
+    required this.onShowIssues,
+    required this.onDone,
+  });
+
+  final ApplyBatchSummary summary;
+  final int issueCount;
+  final VoidCallback onShowIssues;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final ok = summary.outcomes.where((o) => o.status == ExecutionStatus.succeeded);
+    final moved = ok.where((o) => o.decision == DecisionType.move).length;
+    final sorted = summary.succeededCount;
+    final freed = summary.reclaimedBytes;
+    return Padding(
+      padding: const EdgeInsets.all(WSpace.lg),
       child: Column(
         children: [
+          const Spacer(),
           WhittleBirdMascot(
-            mood: allOk ? WhittleBirdMood.happy : WhittleBirdMood.surprised,
-            size: 108,
-            caption: allOk
-                ? (summary.reclaimedBytes > 0
-                    ? '${formatBytes(summary.reclaimedBytes)} lighter!'
-                    : 'All tidy!')
-                : 'A few items need a quick look.',
+            mood: issueCount == 0 ? WhittleBirdMood.happy : WhittleBirdMood.surprised,
+            size: 150,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: WSpace.lg),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              freed > 0 ? 'You freed ${formatBytes(freed)}' : 'All done',
+              textAlign: TextAlign.center,
+              style: WType.display.copyWith(color: c.ink),
+            ),
+          ),
+          const SizedBox(height: WSpace.xs),
           Text(
-            allOk
-                ? 'Applied ${summary.succeededCount} changes'
-                : '${summary.succeededCount} succeeded · ${summary.failedCount} need attention',
-            style: WhittleTextStyles.sectionTitle(p),
+            [
+              '$sorted ${sorted == 1 ? 'file' : 'files'} sorted',
+              if (moved > 0) '$moved moved',
+            ].join(' · '),
+            style: WType.figures(WType.body).copyWith(color: c.inkMuted),
           ),
-          if (summary.reclaimedBytes > 0) ...[
-            const SizedBox(height: 4),
-            Text(
-              '${formatBytes(summary.reclaimedBytes)} freed',
-              style: WhittleTextStyles.meta(p).copyWith(color: p.keep),
+          if (issueCount > 0) ...[
+            const SizedBox(height: WSpace.lg),
+            WCard(
+              padding: EdgeInsets.zero,
+              child: WListRow(
+                leading: WRowIcon(Symbols.error_rounded,
+                    color: c.warning, background: c.warningTint),
+                title: '$issueCount ${issueCount == 1 ? 'needs' : 'need'} a look',
+                subtitle: 'Nothing was lost. See what to do.',
+                chevron: true,
+                onTap: onShowIssues,
+              ),
             ),
           ],
+          const Spacer(),
+          WButton.primary(label: 'Done', expand: true, onPressed: onDone),
         ],
       ),
     );
