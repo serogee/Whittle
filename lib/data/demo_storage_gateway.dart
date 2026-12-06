@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -8,15 +9,21 @@ import 'package:path_provider/path_provider.dart';
 
 import '../domain/file_classifier.dart';
 import '../domain/models/file_entry.dart';
+import 'sample_media.dart';
 import 'storage_gateway.dart';
 
 /// Built-in offline sandbox filesystem with real generated PNGs, an animated
 /// GIF, text/code/CSV/SRT documents, exact byte-identical duplicates across
 /// folders, backups/databases for safety warning checks, and a real local Trash.
-class DemoStorageGateway implements StorageGateway {
-  DemoStorageGateway({Directory? customRoot}) : _rootOverride = customRoot;
+class DemoStorageGateway extends StorageGateway {
+  DemoStorageGateway({Directory? customRoot, bool? compact})
+      : _rootOverride = customRoot,
+        compact = compact ?? customRoot != null;
 
   final Directory? _rootOverride;
+
+  /// Small images and no size padding (tests).
+  final bool compact;
   late Directory _rootDir;
   late Directory _trashDir;
   bool _initialized = false;
@@ -36,9 +43,14 @@ class DemoStorageGateway implements StorageGateway {
       _rootDir = Directory(p.join(base.path, 'whittle_demo_storage'));
     }
     _trashDir = Directory(p.join(_rootDir.path, '.whittle_trash'));
-    if (!await _rootDir.exists()) {
+    final marker = File(p.join(_rootDir.path, '.whittle_seed'));
+    final current = await marker.exists() &&
+        (await marker.readAsString()).trim() == '$_seedVersion';
+    if (!current) {
+      if (await _rootDir.exists()) await _rootDir.delete(recursive: true);
       await _rootDir.create(recursive: true);
       await _seedDemoFiles();
+      reseeded = true;
     }
     if (!await _trashDir.exists()) {
       await _trashDir.create(recursive: true);
@@ -46,259 +58,217 @@ class DemoStorageGateway implements StorageGateway {
     _initialized = true;
   }
 
+  /// Bump when the sample set changes: older sample folders are replaced.
+  static const _seedVersion = 2;
+
+  /// True when this launch created or replaced the sample files, so sample
+  /// sessions that point at the old files should be cleared.
+  bool reseeded = false;
+
   Future<void> _seedDemoFiles() async {
-    final screenshots = Directory(p.join(_rootDir.path, 'Screenshots'));
-    final downloads = Directory(p.join(_rootDir.path, 'Downloads'));
-    final documents = Directory(p.join(_rootDir.path, 'Documents'));
-    final camera = Directory(p.join(_rootDir.path, 'Camera'));
-    final backups = Directory(p.join(_rootDir.path, 'Backups'));
-    final receipts = Directory(p.join(_rootDir.path, 'Receipts'));
-    final studyNotes = Directory(p.join(_rootDir.path, 'Study Notes'));
-    final archive = Directory(p.join(_rootDir.path, 'Archive'));
-
-    for (final d in [
-      screenshots,
-      downloads,
-      documents,
-      camera,
-      backups,
-      receipts,
-      studyNotes,
-      archive,
-    ]) {
-      await d.create(recursive: true);
-    }
-
-    // Generate crisp real PNGs (solid / gradient bitmaps encoded as valid PNG)
-    final schedulePng = _buildSamplePng(320, 240, 0xFF007AFF, 0xFF5AC8FA);
-    final sunsetPng = _buildSamplePng(320, 240, 0xFFFF9500, 0xFFFF3B30);
-    final forestPng = _buildSamplePng(320, 240, 0xFF28A745, 0xFF34C759);
-    final receiptPng = _buildSamplePng(280, 360, 0xFF5856D6, 0xFFAF52DE);
-    final slatePng = _buildSamplePng(320, 240, 0xFF1D1D1F, 0xFF6E6E73);
-    final animGif = _buildSampleAnimatedGif();
+    final full = !compact;
+    final images = await Isolate.run(() => _renderSamples(full: full));
 
     final now = DateTime.now();
+    const mb = 1024 * 1024;
 
-    Future<void> writeBytes(
-      Directory dir,
+    // Empty folders the sample Quick Move destinations point at.
+    for (final name in ['Receipts', 'Study Notes', 'Archive']) {
+      await Directory(p.join(_rootDir.path, name)).create(recursive: true);
+    }
+
+    Future<void> write(
+      String folder,
       String name,
       List<int> bytes,
-      Duration age,
-    ) async {
-      final f = File(p.join(dir.path, name));
+      Duration age, {
+      int? padTo,
+    }) async {
+      final d = Directory(p.join(_rootDir.path, folder));
+      await d.create(recursive: true);
+      final f = File(p.join(d.path, name));
       await f.writeAsBytes(bytes, flush: true);
+      if (padTo != null && full) await SampleMedia.padTo(f, padTo);
       await f.setLastModified(now.subtract(age));
     }
 
-    Future<void> writeText(
-      Directory dir,
-      String name,
-      String content,
-      Duration age,
-    ) async {
-      await writeBytes(dir, name, utf8.encode(content), age);
+    Future<void> text(String folder, String name, String body, Duration age) =>
+        write(folder, name, utf8.encode(body), age);
+
+    Future<void> poster(String videoName, Uint8List png) async {
+      final d = Directory(p.join(_rootDir.path, '.whittle_posters'));
+      await d.create(recursive: true);
+      await File(p.join(d.path, '$videoName.png')).writeAsBytes(png);
     }
 
-    // Screenshots (includes exact duplicate with Downloads + animated GIF)
-    await writeBytes(
-      screenshots,
-      'Class_Schedule_Fall.png',
-      schedulePng,
-      const Duration(hours: 3),
-    );
-    await writeBytes(
-      screenshots,
-      'Receipt_Coffee_Nov.png',
-      receiptPng,
-      const Duration(days: 2),
-    );
-    await writeBytes(
-      screenshots,
-      'UI_Motion_Loop.gif',
-      animGif,
-      const Duration(days: 4),
-    );
-    await writeBytes(
-      screenshots,
-      'Screenshot_DarkMode.png',
-      slatePng,
-      const Duration(days: 9),
-    );
+    // Screenshots: the classic "only useful for a day" pile.
+    await write('Screenshots', 'Class_Schedule_Fall.png', images['schedule']!,
+        const Duration(hours: 3));
+    await write('Screenshots', 'Screenshot_20261205_Chat.png', images['chat']!,
+        const Duration(days: 1));
+    await write('Screenshots', 'Receipt_Coffee_Nov.png', images['receipt']!,
+        const Duration(days: 6));
+    await write('Screenshots', 'Screenshot_DarkMode_Settings.png',
+        images['settings']!, const Duration(days: 9));
+    await write('Screenshots', 'Screenshot_20261021_Directions.png',
+        images['map']!, const Duration(days: 46));
+    await write('Screenshots', 'UI_Motion_Loop.gif', _buildSampleAnimatedGif(),
+        const Duration(days: 4));
 
-    // Camera (includes exact duplicate with different filename!)
-    await writeBytes(
-      camera,
-      'IMG_20261118_Sunset.png',
-      sunsetPng,
-      const Duration(days: 5),
-    );
-    await writeBytes(
-      camera,
-      'IMG_20261112_Trail.png',
-      forestPng,
-      const Duration(days: 14),
-    );
-    await writeBytes(
-      camera,
-      'IMG_20261118_Sunset_Copy.png',
-      sunsetPng,
-      const Duration(days: 5),
-    );
+    // Camera, with an exact copy under a different name.
+    await write('Camera', 'IMG_20261118_Sunset.png', images['sunset']!,
+        const Duration(days: 18));
+    await write('Camera', 'IMG_20261118_Sunset_Copy.png', images['sunset']!,
+        const Duration(days: 18));
+    await write('Camera', 'IMG_20261112_Trail.png', images['trail']!,
+        const Duration(days: 24));
+    await write('Camera', 'IMG_20261030_Lake.png', images['lake']!,
+        const Duration(days: 37));
+    await write('Camera', 'IMG_20260702_Ridge.png', images['ridge']!,
+        const Duration(days: 157));
+    await write('Camera', 'VID_20261101_Concert.mp4', _mp4Header,
+        const Duration(days: 35), padTo: 284 * mb);
+    await poster('VID_20261101_Concert.mp4', images['concert']!);
 
-    // Downloads (exact copy of schedule under different filename + archives/APK/temp)
-    await writeBytes(
-      downloads,
-      'schedule_export_final.png',
-      schedulePng,
-      const Duration(days: 1),
-    );
-    await writeText(
-      downloads,
+    // Downloads: a copy of the schedule, installers, a big old archive.
+    await write('Downloads', 'schedule_export_final.png', images['schedule']!,
+        const Duration(days: 1));
+    await text(
+      'Downloads',
       'expenses_2026.csv',
       'date,category,merchant,amount\n'
-          '2026-11-01,Coffee,Blue Bottle,5.75\n'
+          '2026-11-01,Coffee,Corner Cafe,5.75\n'
           '2026-11-04,Books,Campus Store,42.00\n'
           '2026-11-10,Transit,Metro Pass,28.50\n'
-          '2026-11-18,Groceries,Trader Joes,64.20\n',
+          '2026-11-18,Groceries,Market,64.20\n',
       const Duration(days: 3),
     );
-    await writeText(
-      downloads,
+    await text(
+      'Downloads',
       'lecture_07_subtitles.srt',
       '1\n00:00:01,000 --> 00:00:04,500\nWelcome back to Interaction Design.\n\n'
-          '2\n00:00:05,000 --> 00:00:09,200\nToday we look at spring physics and interruptible gestures.\n',
+          '2\n00:00:05,000 --> 00:00:09,200\nToday: spring physics and gestures.\n',
       const Duration(days: 12),
     );
-    await writeBytes(
-      downloads,
-      'course_slides_pack.zip',
-      utf8.encode('PK\x03\x04whittle-demo-archive-placeholder'),
-      const Duration(days: 45),
-    );
-    await writeBytes(
-      downloads,
-      'old_installer_v2.apk',
-      utf8.encode('PK\x03\x04whittle-demo-apk-placeholder'),
-      const Duration(days: 60),
-    );
-    await writeBytes(
-      downloads,
-      'empty_scratch.tmp',
-      const [],
-      const Duration(days: 100),
-    );
+    await write('Downloads', 'Lecture_07_Recording.mp4', _mp4Header,
+        const Duration(days: 210), padTo: 512 * mb);
+    await poster('Lecture_07_Recording.mp4', images['lecture']!);
+    await write('Downloads', 'course_slides_pack.zip',
+        utf8.encode('PK\x03\x04whittle-sample-archive'),
+        const Duration(days: 200), padTo: 146 * mb);
+    await write('Downloads', 'old_installer_v2.apk',
+        utf8.encode('PK\x03\x04whittle-sample-apk'),
+        const Duration(days: 240), padTo: 87 * mb);
+    await write('Downloads', 'photo_editor_3.1.apk',
+        utf8.encode('PK\x03\x04whittle-sample-apk-2'),
+        const Duration(days: 20), padTo: 64 * mb);
+    await write('Downloads', 'empty_scratch.tmp', const [],
+        const Duration(days: 100));
 
-    // Documents (text, code, TypeScript .ts, PDF card)
-    await writeText(
-      documents,
+    // Documents.
+    await text(
+      'Documents',
       'Reading_Notes.md',
       '# Design Engineering Notes\n\n'
-          '- Favor custom ease-out curves like cubic-bezier(0.23, 1, 0.32, 1).\n'
+          '- Favor strong ease-out curves.\n'
           '- Keep UI transitions under 300ms.\n'
-          '- Add subtle scale(0.97) press feedback on buttons.\n'
-          '- Never animate entries from scale(0).\n',
+          '- Add subtle press feedback on buttons.\n',
       const Duration(days: 1),
     );
-    await writeText(
-      documents,
+    await text(
+      'Documents',
       'spring_curve.ts',
-      'export interface SpringConfig {\n'
-          '  stiffness: number;\n'
-          '  damping: number;\n'
-          '  mass: number;\n'
-          '}\n\n'
-          'export const swipeSpring: SpringConfig = {\n'
-          '  stiffness: 360,\n'
-          '  damping: 28,\n'
-          '  mass: 1,\n'
-          '};\n',
+      'export const swipeSpring = { stiffness: 360, damping: 28, mass: 1 };\n',
       const Duration(days: 6),
     );
-    await writeBytes(
-      documents,
-      'Syllabus_CS304.pdf',
-      utf8.encode('%PDF-1.4\n% Whittle demo PDF metadata card\n'),
-      const Duration(days: 22),
-    );
+    await write('Documents', 'Syllabus_CS304.pdf',
+        utf8.encode('%PDF-1.4\n% Whittle sample PDF\n'),
+        const Duration(days: 22), padTo: 2 * mb);
 
-    // Backups (tests important-file & recovery deletion warnings)
-    await writeBytes(
-      backups,
-      'messages_local.sqlite',
-      utf8.encode('SQLite format 3\x00whittle-demo-db'),
-      const Duration(days: 35),
-    );
-    await writeBytes(
-      backups,
-      'contacts_2026_10.bak',
-      utf8.encode('WHITTLE_BACKUP_HEADER_V1'),
-      const Duration(days: 40),
-    );
+    // Backups: these trigger the "this may matter" warning.
+    await write('Backups', 'messages_local.sqlite',
+        utf8.encode('SQLite format 3\x00whittle-sample-db'),
+        const Duration(days: 35), padTo: 18 * mb);
+    await write('Backups', 'contacts_2026_10.bak',
+        utf8.encode('WHITTLE_BACKUP_HEADER_V1'), const Duration(days: 40));
+
+    await File(p.join(_rootDir.path, '.whittle_seed'))
+        .writeAsString('$_seedVersion');
   }
 
-  /// Minimal valid uncompressed-IDAT (zlib-stored) 24-bit RGB PNG generator.
-  static Uint8List _buildSamplePng(
-    int width,
-    int height,
-    int topArgb,
-    int bottomArgb,
-  ) {
-    final r1 = (topArgb >> 16) & 0xFF;
-    final g1 = (topArgb >> 8) & 0xFF;
-    final b1 = topArgb & 0xFF;
-    final r2 = (bottomArgb >> 16) & 0xFF;
-    final g2 = (bottomArgb >> 8) & 0xFF;
-    final b2 = bottomArgb & 0xFF;
+  static const List<int> _mp4Header = [
+    0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32, //
+    0, 0, 0, 0, 0x6D, 0x70, 0x34, 0x32, 0x69, 0x73, 0x6F, 0x6D,
+  ];
 
-    final raw = BytesBuilder();
-    for (int y = 0; y < height; y++) {
-      raw.addByte(0); // filter type 0
-      final t = y / (height - 1);
-      final r = (r1 + (r2 - r1) * t).round().clamp(0, 255);
-      final g = (g1 + (g2 - g1) * t).round().clamp(0, 255);
-      final b = (b1 + (b2 - b1) * t).round().clamp(0, 255);
-      for (int x = 0; x < width; x++) {
-        // Subtle geometric band so image looks crisp & authentic
-        final band = ((x - width ~/ 2).abs() < width ~/ 6 &&
-                (y - height ~/ 2).abs() < height ~/ 10)
-            ? 24
-            : 0;
-        raw.addByte((r + band).clamp(0, 255));
-        raw.addByte((g + band).clamp(0, 255));
-        raw.addByte((b + band).clamp(0, 255));
-      }
-    }
-
-    final compressed = zlib.encode(raw.toBytes());
-
-    Uint8List chunk(String type, List<int> data) {
-      final typeBytes = ascii.encode(type);
-      final b = BytesBuilder();
-      b.add(_u32be(data.length));
-      b.add(typeBytes);
-      b.add(data);
-      final crcInput = Uint8List(typeBytes.length + data.length)
-        ..setRange(0, typeBytes.length, typeBytes)
-        ..setRange(typeBytes.length, typeBytes.length + data.length, data);
-      b.add(_u32be(_crc32(crcInput)));
-      return b.toBytes();
-    }
-
-    final ihdr = BytesBuilder()
-      ..add(_u32be(width))
-      ..add(_u32be(height))
-      ..addByte(8) // bit depth
-      ..addByte(2) // RGB
-      ..addByte(0)
-      ..addByte(0)
-      ..addByte(0);
-
-    final out = BytesBuilder()
-      ..add(const [137, 80, 78, 71, 13, 10, 26, 10])
-      ..add(chunk('IHDR', ihdr.toBytes()))
-      ..add(chunk('IDAT', compressed))
-      ..add(chunk('IEND', const []));
-    return out.toBytes();
+  /// Runs in a background isolate: draws every sample image.
+  static Map<String, Uint8List> _renderSamples({required bool full}) {
+    // Tests use small images; the app uses phone-sized ones.
+    final shotW = full ? 720 : 90;
+    final shotH = full ? 1600 : 200;
+    final photoW = full ? 1200 : 120;
+    final photoH = full ? 900 : 90;
+    ScreenSpec shot(ScreenKind k, int seed, {bool dark = false, int? accent}) =>
+        ScreenSpec(
+          kind: k,
+          seed: seed,
+          dark: dark,
+          accent: accent ?? 0xFF2F6FDE,
+          width: shotW,
+          height: shotH,
+        );
+    LandscapeSpec land(
+      int seed,
+      int top,
+      int bottom,
+      int sun,
+      List<int> ridges,
+      int ground, {
+      double sunX = 0.7,
+      double sunY = 0.75,
+      bool lake = false,
+      bool trees = false,
+    }) =>
+        LandscapeSpec(
+          seed: seed,
+          skyTop: top,
+          skyBottom: bottom,
+          sun: sun,
+          ridges: ridges,
+          ground: ground,
+          sunX: sunX,
+          sunY: sunY,
+          lake: lake,
+          trees: trees,
+          width: photoW,
+          height: photoH,
+        );
+    return {
+      'schedule': SampleMedia.screenshot(shot(ScreenKind.schedule, 4)),
+      'chat': SampleMedia.screenshot(shot(ScreenKind.chat, 3)),
+      'receipt': SampleMedia.screenshot(shot(ScreenKind.receipt, 5)),
+      'settings':
+          SampleMedia.screenshot(shot(ScreenKind.settings, 6, dark: true)),
+      'map':
+          SampleMedia.screenshot(shot(ScreenKind.map, 7, accent: 0xFFE0703A)),
+      'sunset': SampleMedia.landscape(land(1, 0xFF2B3A67, 0xFFF6A15B,
+          0xFFFFE2A8, const [0xFF6B4E71, 0xFF3E2C4A, 0xFF1E1526], 0xFF1E1526,
+          sunY: 0.6, lake: true)),
+      'trail': SampleMedia.landscape(land(2, 0xFF7DB4E6, 0xFFDCEBF5,
+          0xFFFFFFFF, const [0xFF7A9BB0, 0xFF4F7A5A, 0xFF2F5A3A], 0xFF3F6B3A,
+          sunX: 0.2, sunY: 0.3, trees: true)),
+      'lake': SampleMedia.landscape(land(8, 0xFF9CC3D9, 0xFFF3E6D3,
+          0xFFFFF4DD, const [0xFFA7B7C4, 0xFF7E93A6], 0xFF5D7488,
+          sunX: 0.35, sunY: 0.55, lake: true)),
+      'ridge': SampleMedia.landscape(land(9, 0xFF3D5A80, 0xFFE0C9A6,
+          0xFFFFD58A, const [0xFF98A6B5, 0xFF6C7A89, 0xFF46505C, 0xFF2A3038],
+          0xFF2A3038, sunX: 0.5, sunY: 0.9)),
+      'concert': SampleMedia.landscape(land(10, 0xFF0B0B1A, 0xFF3A1550,
+          0xFFFF5AA5, const [0xFF201030, 0xFF0D0716], 0xFF0D0716,
+          sunX: 0.5, sunY: 0.45)),
+      'lecture': SampleMedia.screenshot(ScreenSpec(
+          kind: ScreenKind.settings, seed: 11, width: photoW, height: photoH)),
+    };
   }
 
   /// Valid minimal 2-frame looping GIF89a (blue ↔ green pulse).
@@ -325,28 +295,6 @@ class DemoStorageGateway implements StorageGateway {
       // Trailer
       0x3B,
     ]);
-  }
-
-  static List<int> _u32be(int v) => [
-        (v >> 24) & 0xFF,
-        (v >> 16) & 0xFF,
-        (v >> 8) & 0xFF,
-        v & 0xFF,
-      ];
-
-  static int _crc32(Uint8List data) {
-    int crc = 0xFFFFFFFF;
-    for (final b in data) {
-      crc ^= b;
-      for (int i = 0; i < 8; i++) {
-        if ((crc & 1) != 0) {
-          crc = (crc >>> 1) ^ 0xEDB88320;
-        } else {
-          crc = crc >>> 1;
-        }
-      }
-    }
-    return crc ^ 0xFFFFFFFF;
   }
 
   String _relativeDisplayPath(String fullPath) {
@@ -503,8 +451,9 @@ class DemoStorageGateway implements StorageGateway {
     final results = <FileEntry>[];
     await for (final entity in dir.list(recursive: recursive)) {
       final baseName = p.basename(entity.path);
-      if (baseName.startsWith('.whittle_trash') ||
-          entity.path.contains('.whittle_trash')) {
+      // Trash, posters and the seed marker are Whittle's own.
+      if (baseName.startsWith('.whittle_') ||
+          entity.path.contains('${p.separator}.whittle_')) {
         continue;
       }
       if (recursive && entity is Directory) continue;
@@ -535,6 +484,12 @@ class DemoStorageGateway implements StorageGateway {
     int maxWidth = 360,
     int maxHeight = 360,
   }) async {
+    if (file.previewCapability == PreviewCapability.video) {
+      final poster = File(
+        p.join(_rootDir.path, '.whittle_posters', '${p.basename(file.uri)}.png'),
+      );
+      return await poster.exists() ? poster.readAsBytes() : null;
+    }
     if (file.previewCapability != PreviewCapability.image &&
         file.previewCapability != PreviewCapability.animatedImage) {
       return null;
@@ -584,6 +539,39 @@ class DemoStorageGateway implements StorageGateway {
     final f = File(file.uri);
     if (!await f.exists()) return null;
     return _readRangeFromFile(f, offset, length);
+  }
+
+  @override
+  Future<String?> sha256Of(FileEntry file) async {
+    final path = file.uri;
+    try {
+      return await Isolate.run(() async {
+        final f = File(path);
+        if (!f.existsSync()) return null;
+        return (await sha256.bind(f.openRead()).first).toString();
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    final pa = a.uri, pb = b.uri;
+    try {
+      return await Isolate.run(() {
+        final x = File(pa).readAsBytesSync();
+        final y = File(pb).readAsBytesSync();
+        if (x.length != y.length) return false;
+        for (var i = 0; i < x.length; i++) {
+          if (x[i] != y[i]) return false;
+        }
+        return true;
+      });
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Uint8List?> _readRangeFromFile(File f, int offset, int length) async {

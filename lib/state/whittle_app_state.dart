@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../data/whittle_database.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 import '../domain/session_engine.dart';
+import 'library_index.dart';
 
 class FolderTabState {
   FolderTabState({
@@ -34,16 +36,16 @@ class FolderTabState {
   double scrollOffset;
   List<FileEntry> entries = const [];
   bool isLoading = false;
+  int loadGeneration = 0;
+  String? loadError;
   String searchQuery = '';
   final Set<String> selectedUris = {};
 }
 
 class WhittleAppState extends ChangeNotifier {
-  WhittleAppState({
-    WhittleDatabase? database,
-    StorageGateway? gatewayOverride,
-  })  : db = database ?? WhittleDatabase(),
-        _injectedGateway = gatewayOverride;
+  WhittleAppState({WhittleDatabase? database, StorageGateway? gatewayOverride})
+    : db = database ?? WhittleDatabase(),
+      _injectedGateway = gatewayOverride;
 
   final WhittleDatabase db;
   final StorageGateway? _injectedGateway;
@@ -52,6 +54,10 @@ class WhittleAppState extends ChangeNotifier {
   late SessionEngine _sessionEngine;
 
   StorageGateway get gateway => _gateway;
+  bool get isDemoMode => _gateway.isDemoMode;
+
+  /// Sample and real sessions are listed apart.
+  String get _sessionKind => isDemoMode ? 'sample' : 'real';
   SessionEngine get sessionEngine => _sessionEngine;
 
   bool isInitialized = false;
@@ -61,10 +67,36 @@ class WhittleAppState extends ChangeNotifier {
     isDemoMode: false,
   );
   WhittleSettingsData settings = const WhittleSettingsData();
-  List<CleanupSession> sessions = const [];
+  List<SessionSummary> sessions = const [];
   List<MovePreset> movePresets = const [];
   final List<FolderTabState> folderTabs = [];
   int activeTabIndex = 0;
+
+  /// Drives MaterialApp's themeMode without rebuilding the app on every change.
+  final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier(
+    ThemeMode.system,
+  );
+
+  @override
+  void notifyListeners() {
+    themeModeListenable.value = themeMode;
+    super.notifyListeners();
+  }
+
+  /// Cached file index behind Home's suggestions.
+  late final LibraryIndex libraryIndex = LibraryIndex(
+    db: db,
+    gateway: () => _gateway,
+  );
+
+  String? _accessSignature;
+
+  @override
+  void dispose() {
+    libraryIndex.dispose();
+    themeModeListenable.dispose();
+    super.dispose();
+  }
 
   ThemeMode get themeMode {
     switch (settings.themeMode) {
@@ -86,19 +118,32 @@ class WhittleAppState extends ChangeNotifier {
         ? _injectedGateway.isDemoMode
         : (settings.demoModeEnabled ?? !Platform.isAndroid);
 
-    _gateway = _injectedGateway ??
+    _gateway =
+        _injectedGateway ??
         (useDemo ? DemoStorageGateway() : AndroidStorageGateway());
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+    await _dropStaleSampleSessions();
 
     await refreshAccessAndData();
     isInitialized = true;
     notifyListeners();
+    unawaited(libraryIndex.load());
   }
 
   Future<void> refreshAccessAndData() async {
     accessStatus = await _gateway.getAccessStatus();
-    sessions = await db.loadAllSessions();
+    final signature = [
+      accessStatus.hasMediaAccess,
+      for (final l in accessStatus.locations) '${l.uri}:${l.isConnected}',
+    ].join('|');
+    // New or lost access changes what can be cleaned: rescan in the
+    // background. The first load is handled by initialize().
+    if (_accessSignature != null && signature != _accessSignature) {
+      unawaited(libraryIndex.refresh());
+    }
+    _accessSignature = signature;
+    sessions = await db.loadSessionSummaries(kind: _sessionKind);
     movePresets = await db.loadMovePresets();
 
     if (movePresets.isEmpty && _gateway.isDemoMode) {
@@ -122,7 +167,10 @@ class WhittleAppState extends ChangeNotifier {
     // Verify availability of every move preset
     final checkedPresets = <MovePreset>[];
     for (final preset in movePresets) {
-      final ok = await _gateway.checkDestinationAvailable(preset.uri);
+      var ok = false;
+      try {
+        ok = await _gateway.checkDestinationAvailable(preset.uri);
+      } catch (_) {}
       checkedPresets.add(preset.copyWith(isAvailable: ok));
     }
     movePresets = checkedPresets;
@@ -152,9 +200,26 @@ class WhittleAppState extends ChangeNotifier {
     _gateway = enabled ? DemoStorageGateway() : AndroidStorageGateway();
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
+    await _dropStaleSampleSessions();
     folderTabs.clear();
     activeTabIndex = 0;
+    // Sample and real files never share an index.
+    _accessSignature = null;
+    await libraryIndex.reset();
     await refreshAccessAndData();
+    unawaited(libraryIndex.refresh());
+  }
+
+  /// New sample files replace the old ones, so sessions that point at the
+  /// old ones (and the cached index of them) go too.
+  Future<void> _dropStaleSampleSessions() async {
+    final g = _gateway;
+    if (g is! DemoStorageGateway || !g.reseeded) return;
+    g.reseeded = false;
+    for (final s in await db.loadSessionSummaries(kind: 'sample')) {
+      await db.deleteSession(s.id);
+    }
+    await libraryIndex.reset();
   }
 
   Future<bool> requestMediaPermissions() async {
@@ -227,7 +292,9 @@ class WhittleAppState extends ChangeNotifier {
       return;
     }
     folderTabs.removeAt(index);
-    if (activeTabIndex >= folderTabs.length) {
+    if (index < activeTabIndex) {
+      activeTabIndex--;
+    } else if (activeTabIndex >= folderTabs.length) {
       activeTabIndex = folderTabs.length - 1;
     }
     notifyListeners();
@@ -271,18 +338,30 @@ class WhittleAppState extends ChangeNotifier {
   Future<void> loadTabEntries(int tabIndex) async {
     if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
     final tab = folderTabs[tabIndex];
+    final generation = ++tab.loadGeneration;
+    final uri = tab.currentUri;
     tab.isLoading = true;
+    tab.loadError = null;
     notifyListeners();
     try {
       final raw = await _gateway.listDirectory(
-        tab.currentUri,
+        uri,
         recursive: false,
         excludeProtected: true,
       );
+      // A newer navigation started while this one was loading: drop it.
+      if (generation != tab.loadGeneration) return;
       tab.entries = _sortEntries(raw, tab.sortField, tab.sortAscending);
+    } catch (e) {
+      if (generation != tab.loadGeneration) return;
+      tab.entries = const [];
+      tab.loadError =
+          "Couldn't open this folder. Check that Whittle still has access.";
     } finally {
-      tab.isLoading = false;
-      notifyListeners();
+      if (generation == tab.loadGeneration) {
+        tab.isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -364,13 +443,26 @@ class WhittleAppState extends ChangeNotifier {
       files: files,
       originTabId: originTabId,
       recursive: recursive,
+      kind: _sessionKind,
     );
     await refreshSessions();
     return session;
   }
 
+  /// After an apply: refresh session cards and drop removed or moved files
+  /// from the index so Home stops suggesting them.
+  Future<void> afterApply(CleanupSession session) async {
+    await refreshSessions();
+    unawaited(
+      libraryIndex.removeUris([
+        for (final i in session.items)
+          if (i.applied && i.decision != DecisionType.keep) i.file.uri,
+      ]),
+    );
+  }
+
   Future<void> refreshSessions() async {
-    sessions = await db.loadAllSessions();
+    sessions = await db.loadSessionSummaries(kind: _sessionKind);
     notifyListeners();
   }
 
@@ -443,6 +535,13 @@ class WhittleScope extends InheritedNotifier<WhittleAppState> {
 
   static WhittleAppState of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<WhittleScope>();
+    assert(scope != null, 'WhittleScope not found in widget tree');
+    return scope!.notifier!;
+  }
+
+  /// For callbacks: reads the state without rebuilding on its changes.
+  static WhittleAppState read(BuildContext context) {
+    final scope = context.getInheritedWidgetOfExactType<WhittleScope>();
     assert(scope != null, 'WhittleScope not found in widget tree');
     return scope!.notifier!;
   }

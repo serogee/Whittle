@@ -6,14 +6,47 @@ import '../domain/file_classifier.dart';
 import '../domain/models/file_entry.dart';
 import 'storage_gateway.dart';
 
-class AndroidStorageGateway implements StorageGateway {
+class AndroidStorageGateway extends StorageGateway {
   static const MethodChannel _channel = MethodChannel('dev.whittle/storage');
 
   @override
   bool get isDemoMode => false;
 
+  int _sdkInt = 0;
+
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    try {
+      _sdkInt = await _channel.invokeMethod<int>('sdkInt') ?? 0;
+    } catch (_) {
+      _sdkInt = 0;
+    }
+  }
+
+  /// Android 11+ can trash/delete many media files behind one consent dialog.
+  @override
+  bool usesMediaBatch(FileEntry file) =>
+      _sdkInt >= 30 && file.uri.startsWith('content://media/');
+
+  @override
+  Future<MediaBatchResult> mediaBatch(MediaBatchOp op, List<String> uris) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>('mediaBatch', {
+      'op': op.name,
+      'uris': uris,
+    });
+    final raw = Map<String, dynamic>.from(
+      (map?['outcomes'] as Map?) ?? const <String, dynamic>{},
+    );
+    return MediaBatchResult(
+      consentGiven: (map?['consent'] as bool?) ?? false,
+      outcomes: {
+        for (final u in uris)
+          u: _parseOp(
+            raw[u] is Map ? Map<String, dynamic>.from(raw[u] as Map) : null,
+          ),
+      },
+    );
+  }
 
   @override
   Future<AccessStatus> getAccessStatus() async {
@@ -194,6 +227,29 @@ class AndroidStorageGateway implements StorageGateway {
       hasMore: nextOffset < file.sizeBytes,
       totalBytes: file.sizeBytes,
     );
+  }
+
+  @override
+  Future<String?> sha256Of(FileEntry file) async {
+    try {
+      return await _channel.invokeMethod<String>('sha256', {'uri': file.uri});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    try {
+      return await _channel.invokeMethod<bool>('sameBytes', {
+            'a': a.uri,
+            'b': b.uri,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   @override

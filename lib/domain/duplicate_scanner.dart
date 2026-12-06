@@ -1,8 +1,3 @@
-import 'dart:async';
-import 'dart:typed_data';
-
-import 'package:crypto/crypto.dart';
-
 import '../data/storage_gateway.dart';
 import 'models/cleanup_session.dart';
 import 'models/file_entry.dart';
@@ -29,228 +24,115 @@ class DuplicateScanToken {
   void cancel() => _cancelled = true;
 }
 
+/// Where hashes from earlier scans are kept (the database in the app).
+abstract interface class FileHashCache {
+  Future<Map<String, String>> loadFileHashes(List<FileEntry> files);
+  Future<void> saveFileHashes(Map<FileEntry, String> hashes);
+}
+
 class DuplicateScanner {
-  DuplicateScanner(this._gateway);
+  DuplicateScanner(this._gateway, {FileHashCache? cache}) : _cache = cache; // ignore: prefer_initializing_formals
 
   final StorageGateway _gateway;
-  static const int _chunkSize = 65536;
+  final FileHashCache? _cache;
 
-  /// Scans accessible image files for exact byte-identical duplicates:
-  /// 1. Deduplicates physical files across access paths using `physicalKey`.
-  /// 2. Groups images by exact byte size.
-  /// 3. Streams same-size candidates through SHA-256 (`crypto`).
-  /// 4. Compares hash-matching candidates byte-for-byte before confirming.
+  /// Finds images that are exact copies of each other:
+  /// 1. Counts each physical file once (`physicalKey`), so one file seen
+  ///    through two access paths is never its own copy.
+  /// 2. Groups by exact size; only same-size files can match.
+  /// 3. Hashes those (SHA-256, natively on Android, cached between scans).
+  /// 4. Confirms every hash match byte for byte.
   Future<List<DuplicateGroup>> scan({
     required List<FileEntry> candidates,
     required DuplicateScanToken cancelToken,
     void Function(DuplicateScanProgress progress)? onProgress,
   }) async {
-    onProgress?.call(
-      const DuplicateScanProgress(
-        stage: 'Collecting accessible images',
-        processed: 0,
-        total: 1,
-        groupsFound: 0,
-      ),
-    );
+    void report(String stage, int done, int total, int groups) => onProgress
+        ?.call(DuplicateScanProgress(
+          stage: stage,
+          processed: done,
+          total: total,
+          groupsFound: groups,
+        ));
 
-    // 1. Keep accessible images and count each physical file once.
-    final uniqueByPhysicalKey = <String, FileEntry>{};
+    report('Collecting photos', 0, 1, 0);
+
+    // 1. One entry per physical file.
+    final unique = <String, FileEntry>{};
     for (final file in candidates) {
-      if (cancelToken.isCancelled) return const [];
       if (file.isDirectory || !file.isAccessible || file.isProtectedOrHighRisk) {
         continue;
       }
       final isImage = file.category == FileCategory.images ||
           file.category == FileCategory.animatedImages;
       if (!isImage || file.sizeBytes <= 0) continue;
-      uniqueByPhysicalKey.putIfAbsent(file.physicalKey, () => file);
+      unique.putIfAbsent(file.physicalKey, () => file);
     }
 
-    // 2. Group by exact byte size.
+    // 2. Same size only.
     final bySize = <int, List<FileEntry>>{};
-    for (final file in uniqueByPhysicalKey.values) {
+    for (final file in unique.values) {
       bySize.putIfAbsent(file.sizeBytes, () => []).add(file);
     }
-
-    final sizeCandidateGroups =
-        bySize.values.where((group) => group.length > 1).toList();
-    final totalToHash =
-        sizeCandidateGroups.fold<int>(0, (sum, g) => sum + g.length);
-
-    if (totalToHash == 0) {
-      onProgress?.call(
-        const DuplicateScanProgress(
-          stage: 'Scan complete',
-          processed: 1,
-          total: 1,
-          groupsFound: 0,
-        ),
-      );
+    final sameSize = bySize.values.where((g) => g.length > 1).toList();
+    final toHash = [for (final g in sameSize) ...g];
+    if (toHash.isEmpty) {
+      report('Done', 1, 1, 0);
       return const [];
     }
 
-    // 3. Stream same-size candidates through SHA-256.
-    int hashedCount = 0;
-    final confirmedGroups = <DuplicateGroup>[];
+    // 3. Hash, reusing earlier results.
+    final cached = await _cache?.loadFileHashes(toHash) ?? const {};
+    final fresh = <FileEntry, String>{};
+    final hashOf = <FileEntry, String>{};
+    var done = 0;
+    for (final file in toHash) {
+      if (cancelToken.isCancelled) break;
+      final hash = cached[file.uri] ?? await _gateway.sha256Of(file);
+      done++;
+      report(file.name, done, toHash.length, 0);
+      if (hash == null) continue;
+      hashOf[file] = hash;
+      if (!cached.containsKey(file.uri)) fresh[file] = hash;
+    }
+    // Keep what was hashed even if the scan stopped early.
+    if (fresh.isNotEmpty) await _cache?.saveFileHashes(fresh);
+    if (cancelToken.isCancelled) return const [];
 
-    for (final sizeGroup in sizeCandidateGroups) {
-      if (cancelToken.isCancelled) return const [];
-      final byHash = <String, List<FileEntry>>{};
-
-      for (final file in sizeGroup) {
+    // 4. Confirm byte for byte.
+    final byHash = <String, List<FileEntry>>{};
+    hashOf.forEach((f, h) => byHash.putIfAbsent(h, () => []).add(f));
+    final groups = <DuplicateGroup>[];
+    for (final entry in byHash.entries) {
+      if (entry.value.length < 2) continue;
+      final buckets = <List<FileEntry>>[];
+      for (final file in entry.value) {
         if (cancelToken.isCancelled) return const [];
-        final hash = await _streamSha256(file, cancelToken);
-        hashedCount++;
-        onProgress?.call(
-          DuplicateScanProgress(
-            stage: 'Hashing ${file.name}',
-            processed: hashedCount,
-            total: totalToHash,
-            groupsFound: confirmedGroups.length,
-          ),
-        );
-        if (hash != null) {
-          byHash.putIfAbsent(hash, () => []).add(file);
-        }
-      }
-
-      // 4. Byte-for-byte verification of every SHA-256 bucket.
-      for (final entry in byHash.entries) {
-        if (cancelToken.isCancelled) return const [];
-        if (entry.value.length < 2) continue;
-
-        final verifiedBuckets = await _verifyByteForByte(
-          entry.value,
-          cancelToken,
-        );
-        for (final bucket in verifiedBuckets) {
-          if (bucket.length >= 2) {
-            confirmedGroups.add(
-              DuplicateGroup(
-                hash: entry.key,
-                sizeBytes: bucket.first.sizeBytes,
-                files: bucket,
-              ),
-            );
+        List<FileEntry>? home;
+        for (final bucket in buckets) {
+          if (await _gateway.sameBytes(bucket.first, file)) {
+            home = bucket;
+            break;
           }
         }
+        home == null ? buckets.add([file]) : home.add(file);
       }
-    }
-
-    // Sort largest reclaimable groups first.
-    confirmedGroups.sort((a, b) {
-      final aTotal = a.sizeBytes * (a.files.length - 1);
-      final bTotal = b.sizeBytes * (b.files.length - 1);
-      return bTotal.compareTo(aTotal);
-    });
-
-    onProgress?.call(
-      DuplicateScanProgress(
-        stage: 'Scan complete',
-        processed: totalToHash,
-        total: totalToHash,
-        groupsFound: confirmedGroups.length,
-      ),
-    );
-    return confirmedGroups;
-  }
-
-  Future<String?> _streamSha256(
-    FileEntry file,
-    DuplicateScanToken cancelToken,
-  ) async {
-    final controller = StreamController<List<int>>();
-    final digestFuture = sha256.bind(controller.stream).first;
-    int offset = 0;
-    try {
-      while (offset < file.sizeBytes) {
-        if (cancelToken.isCancelled) {
-          await controller.close();
-          return null;
-        }
-        final remaining = file.sizeBytes - offset;
-        final toRead = remaining < _chunkSize ? remaining : _chunkSize;
-        final chunk = await _gateway.readByteRange(
-          file,
-          offset: offset,
-          length: toRead,
-        );
-        if (chunk == null || chunk.isEmpty) {
-          break;
-        }
-        controller.add(chunk);
-        offset += chunk.length;
-      }
-      await controller.close();
-      final digest = await digestFuture;
-      return digest.toString();
-    } catch (_) {
-      if (!controller.isClosed) {
-        await controller.close();
-      }
-      return null;
-    }
-  }
-
-  Future<List<List<FileEntry>>> _verifyByteForByte(
-    List<FileEntry> candidates,
-    DuplicateScanToken cancelToken,
-  ) async {
-    final buckets = <List<FileEntry>>[];
-    for (final file in candidates) {
-      if (cancelToken.isCancelled) return const [];
-      bool placed = false;
       for (final bucket in buckets) {
-        if (await _areByteIdentical(bucket.first, file, cancelToken)) {
-          bucket.add(file);
-          placed = true;
-          break;
-        }
-      }
-      if (!placed) {
-        buckets.add([file]);
+        if (bucket.length < 2) continue;
+        // Oldest first: it's usually the original.
+        bucket.sort((a, b) => a.modifiedAt.compareTo(b.modifiedAt));
+        groups.add(DuplicateGroup(
+          hash: entry.key,
+          sizeBytes: bucket.first.sizeBytes,
+          files: bucket,
+        ));
       }
     }
-    return buckets;
-  }
 
-  Future<bool> _areByteIdentical(
-    FileEntry a,
-    FileEntry b,
-    DuplicateScanToken cancelToken,
-  ) async {
-    if (a.sizeBytes != b.sizeBytes) return false;
-    int offset = 0;
-    while (offset < a.sizeBytes) {
-      if (cancelToken.isCancelled) return false;
-      final remaining = a.sizeBytes - offset;
-      final toRead = remaining < _chunkSize ? remaining : _chunkSize;
-      final chunkA = await _gateway.readByteRange(
-        a,
-        offset: offset,
-        length: toRead,
-      );
-      final chunkB = await _gateway.readByteRange(
-        b,
-        offset: offset,
-        length: toRead,
-      );
-      if (chunkA == null || chunkB == null || chunkA.length != chunkB.length) {
-        return false;
-      }
-      if (!_bytesEqual(chunkA, chunkB)) return false;
-      if (chunkA.isEmpty) break;
-      offset += chunkA.length;
-    }
-    return true;
-  }
-
-  bool _bytesEqual(Uint8List a, Uint8List b) {
-    if (a.length != b.length) return false;
-    for (int i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
+    // Most space back first.
+    groups.sort((a, b) => (b.sizeBytes * (b.files.length - 1))
+        .compareTo(a.sizeBytes * (a.files.length - 1)));
+    report('Done', toHash.length, toHash.length, groups.length);
+    return groups;
   }
 }

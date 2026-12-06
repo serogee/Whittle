@@ -1,14 +1,13 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:video_player/video_player.dart';
 
 import '../data/storage_gateway.dart';
 import '../domain/models/file_entry.dart';
-import '../theme/whittle_tokens.dart';
-import 'whittle_primitives.dart';
+import '../design/design.dart';
 
 /// Modular preview surface decoupled from browsing/review/deletion logic.
 /// Corrupted, unreadable, or unsupported files gracefully fall back to a
@@ -184,11 +183,14 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
+    final c = WColors.of(context);
 
     if (_loading) {
       return Center(
-        child: CupertinoActivityIndicator(radius: 14, color: p.inkSecondary),
+        child: SizedBox.square(
+          dimension: 24,
+          child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
+        ),
       );
     }
 
@@ -196,8 +198,10 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       return _MetadataFallbackCard(
         file: widget.file,
         reason: !widget.file.isAccessible
-            ? 'Whittle cannot access this file directly. Grant folder permission or open with another app.'
-            : 'In-app preview unavailable for this format. Use Open with to inspect it.',
+            ? "Whittle can't open this file. Choose its folder in "
+                  'Settings, or open it in another app.'
+            : "Whittle can't show this file. Open it in another app to "
+                  'look inside.',
         onOpenWith: widget.onOpenWith,
       );
     }
@@ -205,11 +209,11 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     switch (widget.file.previewCapability) {
       case PreviewCapability.image:
       case PreviewCapability.animatedImage:
-        return _buildImageView(p);
+        return _buildImageView();
       case PreviewCapability.video:
-        return _buildVideoView(p);
+        return _buildVideoView();
       case PreviewCapability.textExcerpt:
-        return _buildTextView(p);
+        return _buildTextView(c);
       case PreviewCapability.metadataCard:
         return _MetadataFallbackCard(
           file: widget.file,
@@ -218,14 +222,24 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     }
   }
 
-  Widget _buildImageView(WhittlePalette p) {
+  Widget _fullscreenButton() => Positioned(
+        right: WSpace.sm,
+        bottom: WSpace.sm,
+        child: _OverlayButton(
+          icon: Symbols.open_in_full_rounded,
+          tooltip: 'Full screen',
+          onTap: widget.onRequestFullscreen!,
+        ),
+      );
+
+  Widget _buildImageView() {
     final img = Image.memory(
       _imageBytes!,
       fit: BoxFit.contain,
       gaplessPlayback: true,
       errorBuilder: (context, error, stack) => _MetadataFallbackCard(
         file: widget.file,
-        reason: 'This image could not be decoded in-app.',
+        reason: "This image couldn't be read.",
         onOpenWith: widget.onOpenWith,
       ),
     );
@@ -243,32 +257,22 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       children: [
         Center(child: img),
         if (widget.file.category == FileCategory.animatedImages)
-          Positioned(
-            left: 12,
-            top: 12,
-            child: _chipTag('GIF', p),
+          const Positioned(
+            left: WSpace.sm,
+            top: WSpace.sm,
+            child: _Tag('GIF'),
           ),
-        if (widget.onRequestFullscreen != null)
-          Positioned(
-            right: 12,
-            bottom: 12,
-            child: WhittleCircleIconButton(
-              icon: CupertinoIcons.arrow_up_left_arrow_down_right,
-              size: 36,
-              tooltip: 'Full screen preview',
-              onTap: widget.onRequestFullscreen,
-            ),
-          ),
+        if (widget.onRequestFullscreen != null) _fullscreenButton(),
       ],
     );
   }
 
-  Widget _buildVideoView(WhittlePalette p) {
+  Widget _buildVideoView() {
     final ctrl = _videoController;
     if (ctrl == null || !ctrl.value.isInitialized) {
       return _MetadataFallbackCard(
         file: widget.file,
-        reason: 'Video codec is unsupported in-app.',
+        reason: "This video can't play here.",
         onOpenWith: widget.onOpenWith,
       );
     }
@@ -288,28 +292,29 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
               ),
             ),
             Positioned(
-              left: 12,
-              right: 12,
-              bottom: 12,
+              left: WSpace.sm,
+              right: WSpace.sm,
+              bottom: WSpace.sm,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: WSpace.xxs),
                 decoration: BoxDecoration(
                   color: Colors.black.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(WhittleRadii.md),
+                  borderRadius: WRadius.mdAll,
                 ),
                 child: Row(
                   children: [
-                    GestureDetector(
-                      onTap: () => value.isPlaying ? ctrl.pause() : ctrl.play(),
-                      child: Icon(
+                    IconButton(
+                      tooltip: value.isPlaying ? 'Pause' : 'Play',
+                      onPressed: () =>
+                          value.isPlaying ? ctrl.pause() : ctrl.play(),
+                      icon: Icon(
                         value.isPlaying
-                            ? CupertinoIcons.pause_fill
-                            : CupertinoIcons.play_fill,
+                            ? Symbols.pause_rounded
+                            : Symbols.play_arrow_rounded,
+                        fill: 1,
                         color: Colors.white,
-                        size: 20,
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Expanded(
                       child: SliderTheme(
                         data: SliderTheme.of(context).copyWith(
@@ -323,6 +328,8 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                           max: durationMs.toDouble(),
                           activeColor: Colors.white,
                           inactiveColor: Colors.white30,
+                          semanticFormatterCallback: (v) =>
+                              formatDurationMs(v.round()),
                           onChanged: (v) =>
                               ctrl.seekTo(Duration(milliseconds: v.round())),
                         ),
@@ -330,24 +337,23 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                     ),
                     Text(
                       formatDurationMs(posMs),
-                      style: const TextStyle(
+                      style: WType.figures(WType.caption).copyWith(
                         color: Colors.white,
-                        fontSize: 11,
-                        fontFeatures: WhittleTextStyles.tabular,
                       ),
                     ),
                     if (widget.onRequestFullscreen != null &&
-                        !widget.interactive) ...[
-                      const SizedBox(width: 8),
-                      GestureDetector(
-                        onTap: widget.onRequestFullscreen,
-                        child: const Icon(
-                          CupertinoIcons.arrow_up_left_arrow_down_right,
+                        !widget.interactive)
+                      IconButton(
+                        tooltip: 'Full screen',
+                        onPressed: widget.onRequestFullscreen,
+                        icon: const Icon(
+                          Symbols.open_in_full_rounded,
                           color: Colors.white,
-                          size: 16,
+                          size: 18,
                         ),
-                      ),
-                    ],
+                      )
+                    else
+                      const SizedBox(width: WSpace.sm),
                   ],
                 ),
               ),
@@ -358,7 +364,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     );
   }
 
-  Widget _buildTextView(WhittlePalette p) {
+  Widget _buildTextView(WColors c) {
     final isMono = widget.file.category == FileCategory.codeAndText ||
         widget.file.extension == 'csv' ||
         widget.file.category == FileCategory.subtitles;
@@ -368,33 +374,45 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
         Container(
           width: double.infinity,
           height: double.infinity,
-          color: p.surface,
+          color: c.surface,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 18, 18, 56),
+            padding: const EdgeInsets.fromLTRB(
+              WSpace.md,
+              WSpace.md,
+              WSpace.md,
+              56,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (widget.file.safetyWarning.requiresExtraWarning)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: WSpace.sm),
                     child: _SafetyBanner(level: widget.file.safetyWarning),
                   ),
                 SelectableText(
-                  _textContent.isEmpty
-                      ? '(Empty file — 0 bytes)'
-                      : _textContent,
-                  style: isMono
-                      ? WhittleTextStyles.monoPreview(p)
-                      : WhittleTextStyles.body(p),
+                  _textContent.isEmpty ? 'This file is empty.' : _textContent,
+                  style: (isMono
+                          ? WType.figures(WType.caption).copyWith(
+                              fontSize: 13,
+                              height: 1.55,
+                            )
+                          : WType.body)
+                      .copyWith(color: c.ink),
                 ),
                 if (_hasMoreText) ...[
-                  const SizedBox(height: 16),
-                  WhittlePillButton(
-                    label:
-                        'Load next chunk (${formatBytes(_nextTextOffset)} of ${formatBytes(widget.file.sizeBytes)})',
-                    compact: true,
-                    variant: WhittleButtonVariant.secondary,
-                    onTap: _loadMoreText,
+                  const SizedBox(height: WSpace.md),
+                  WButton.secondary(
+                    label: 'Show more',
+                    onPressed: _loadMoreText,
+                  ),
+                  const SizedBox(height: WSpace.xxs),
+                  Text(
+                    '${formatBytes(_nextTextOffset)} of '
+                    '${formatBytes(widget.file.sizeBytes)} shown',
+                    style: WType.figures(WType.caption).copyWith(
+                      color: c.inkMuted,
+                    ),
                   ),
                 ],
               ],
@@ -402,33 +420,59 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
           ),
         ),
         if (widget.onRequestFullscreen != null && !widget.interactive)
-          Positioned(
-            right: 12,
-            bottom: 12,
-            child: WhittleCircleIconButton(
-              icon: CupertinoIcons.arrow_up_left_arrow_down_right,
-              size: 36,
-              tooltip: 'Full screen preview',
-              onTap: widget.onRequestFullscreen,
-            ),
-          ),
+          _fullscreenButton(),
       ],
     );
   }
+}
 
-  Widget _chipTag(String label, WhittlePalette p) {
+/// A small dark button that sits on top of a preview.
+class _OverlayButton extends StatelessWidget {
+  const _OverlayButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.55),
+      shape: const CircleBorder(),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onTap,
+        icon: Icon(icon, color: Colors.white, size: 20),
+      ),
+    );
+  }
+}
+
+class _Tag extends StatelessWidget {
+  const _Tag(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(
+        horizontal: WSpace.xs,
+        vertical: 2,
+      ),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.62),
-        borderRadius: BorderRadius.circular(WhittleRadii.sm),
+        borderRadius: WRadius.smAll,
       ),
       child: Text(
         label,
-        style: const TextStyle(
+        style: WType.caption.copyWith(
           color: Colors.white,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
@@ -448,61 +492,54 @@ class _MetadataFallbackCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
+    final c = WColors.of(context);
+    final facts = [
+      file.category.label,
+      formatBytes(file.sizeBytes),
+      if (file.durationMs != null && file.durationMs! > 0)
+        formatDurationMs(file.durationMs!),
+      formatShortDate(file.modifiedAt),
+    ].join(' · ');
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(WSpace.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            WhittleFileTypeIcon(entry: file, size: 72),
-            const SizedBox(height: 16),
+            WFileTypeIcon(entry: file, size: 72),
+            const SizedBox(height: WSpace.md),
             Text(
               file.name,
               textAlign: TextAlign.center,
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
-              style: WhittleTextStyles.sectionTitle(p),
+              style: WType.title.copyWith(color: c.ink),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: WSpace.xxs),
             Text(
-              '${file.category.label} · ${file.displayExtension} · ${formatBytes(file.sizeBytes)}',
+              facts,
               textAlign: TextAlign.center,
-              style: WhittleTextStyles.meta(p),
-            ),
-            if (file.durationMs != null && file.durationMs! > 0) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Duration ${formatDurationMs(file.durationMs!)}',
-                style: WhittleTextStyles.meta(p),
-              ),
-            ],
-            const SizedBox(height: 6),
-            Text(
-              'Modified ${formatShortDate(file.modifiedAt)}',
-              style: WhittleTextStyles.caption(p),
+              style: WType.body.copyWith(color: c.inkMuted),
             ),
             if (file.safetyWarning != SafetyWarningLevel.none) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: WSpace.md),
               _SafetyBanner(level: file.safetyWarning),
             ],
             if (reason != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: WSpace.sm),
               Text(
                 reason!,
                 textAlign: TextAlign.center,
-                style: WhittleTextStyles.meta(p),
+                style: WType.caption.copyWith(color: c.inkMuted),
               ),
             ],
             if (onOpenWith != null &&
                 file.category != FileCategory.appPackages) ...[
-              const SizedBox(height: 20),
-              WhittlePillButton(
-                label: 'Open with',
-                icon: CupertinoIcons.arrow_up_right_square,
-                variant: WhittleButtonVariant.secondary,
-                compact: true,
-                onTap: onOpenWith,
+              const SizedBox(height: WSpace.lg),
+              WButton.secondary(
+                label: 'Open in another app',
+                icon: Symbols.open_in_new_rounded,
+                onPressed: onOpenWith,
               ),
             ],
           ],
@@ -519,47 +556,13 @@ class _SafetyBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
     final title = level.warningTitle;
     final body = level.warningBody;
     if (title == null || body == null) return const SizedBox.shrink();
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: p.warningSoft,
-        borderRadius: BorderRadius.circular(WhittleRadii.md),
-        border: Border.all(color: p.warning.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            CupertinoIcons.exclamationmark_triangle_fill,
-            size: 16,
-            color: p.warning,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: WhittleTextStyles.bodyStrong(p)
-                      .copyWith(fontSize: 13, color: p.warning),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  body,
-                  style: WhittleTextStyles.meta(p).copyWith(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return WBanner(
+      message: '$title. $body',
+      tone: WBannerTone.warning,
+      icon: Symbols.warning_rounded,
     );
   }
 }

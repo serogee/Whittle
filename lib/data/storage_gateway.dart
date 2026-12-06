@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import '../domain/models/file_entry.dart';
 
@@ -57,6 +60,22 @@ enum FileOpOutcome {
   nameConflict,
   trashUnavailable,
   needsInspection,
+
+  /// A move copied and verified the file, but removing the original needs the
+  /// user's consent (Android 11+ media), which the batch step asks for.
+  copiedPendingSourceRemoval,
+}
+
+enum MediaBatchOp { trash, delete }
+
+/// Result of one system consent request covering many media files.
+class MediaBatchResult {
+  const MediaBatchResult({required this.consentGiven, required this.outcomes});
+
+  final bool consentGiven;
+
+  /// Per-URI outcome after the request, checked against MediaStore.
+  final Map<String, FileOperationResult> outcomes;
 }
 
 enum ConflictStrategy {
@@ -84,6 +103,27 @@ class FileOperationResult {
 
 abstract class StorageGateway {
   bool get isDemoMode;
+
+  /// Whether [file] is removed through one batched system consent request
+  /// (Android 11+ MediaStore items) instead of a per-file call.
+  bool usesMediaBatch(FileEntry file) => false;
+
+  /// Trashes or deletes many media files behind one system consent dialog.
+  Future<MediaBatchResult> mediaBatch(
+    MediaBatchOp op,
+    List<String> uris,
+  ) async {
+    return MediaBatchResult(
+      consentGiven: false,
+      outcomes: {
+        for (final u in uris)
+          u: const FileOperationResult(
+            outcome: FileOpOutcome.failed,
+            message: 'Batch removal is not available here.',
+          ),
+      },
+    );
+  }
 
   Future<void> initialize();
 
@@ -126,6 +166,52 @@ abstract class StorageGateway {
     required int offset,
     required int length,
   });
+
+  /// SHA-256 of the whole file as lowercase hex, or null if it can't be
+  /// read. The default streams [readByteRange]; platforms hash natively.
+  Future<String?> sha256Of(FileEntry file) async {
+    final controller = StreamController<List<int>>();
+    final digest = sha256.bind(controller.stream).first;
+    var offset = 0;
+    try {
+      while (offset < file.sizeBytes) {
+        final chunk = await readByteRange(
+          file,
+          offset: offset,
+          length: _defaultChunk,
+        );
+        if (chunk == null || chunk.isEmpty) break;
+        controller.add(chunk);
+        offset += chunk.length;
+      }
+      await controller.close();
+      if (offset != file.sizeBytes) return null;
+      return (await digest).toString();
+    } catch (_) {
+      if (!controller.isClosed) await controller.close();
+      return null;
+    }
+  }
+
+  /// True only if both files read in full and match byte for byte.
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    var offset = 0;
+    while (offset < a.sizeBytes) {
+      final x = await readByteRange(a, offset: offset, length: _defaultChunk);
+      final y = await readByteRange(b, offset: offset, length: _defaultChunk);
+      if (x == null || y == null || x.length != y.length || x.isEmpty) {
+        return false;
+      }
+      for (var i = 0; i < x.length; i++) {
+        if (x[i] != y[i]) return false;
+      }
+      offset += x.length;
+    }
+    return true;
+  }
+
+  static const int _defaultChunk = 256 * 1024;
 
   Future<IdentityCheckResult> verifyFileIdentity(FileEntry file);
 

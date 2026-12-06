@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../domain/duplicate_scanner.dart' show FileHashCache;
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 
@@ -49,10 +51,13 @@ class WhittleSettingsData {
   }
 }
 
-class WhittleDatabase {
-  WhittleDatabase({this.inMemory = false});
+class WhittleDatabase implements FileHashCache {
+  WhittleDatabase({this.inMemory = false, this.pathOverride});
 
   final bool inMemory;
+
+  /// Test hook: open this file instead of the app documents database.
+  final String? pathOverride;
   Database? _db;
 
   static bool _ffiInitialized = false;
@@ -64,7 +69,9 @@ class WhittleDatabase {
   }
 
   Future<Database> _open() async {
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS || inMemory) {
+    // Desktop (and host-side tests) use the FFI build; on a phone the
+    // platform sqflite handles in-memory and custom paths itself.
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       if (!_ffiInitialized) {
         sqfliteFfiInit();
         _ffiInitialized = true;
@@ -74,12 +81,38 @@ class WhittleDatabase {
 
     final dbPath = inMemory
         ? inMemoryDatabasePath
+        : pathOverride != null
+            ? pathOverride!
         : p.join((await getApplicationDocumentsDirectory()).path, 'whittle.db');
 
     return openDatabase(
       dbPath,
-      version: 1,
+      version: schemaVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
       onCreate: (db, version) async {
+        await _createV1(db);
+        await _upgradeToV2(db);
+        await _upgradeToV3(db);
+        await _upgradeToV4(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _upgradeToV2(db);
+        if (oldVersion < 3) await _upgradeToV3(db);
+        if (oldVersion < 4) await _upgradeToV4(db);
+      },
+    );
+  }
+
+  static const int schemaVersion = 4;
+
+  @visibleForTesting
+  static Future<void> createV1SchemaForTest(Database db) =>
+      WhittleDatabase()._createV1(db);
+
+  Future<void> _createV1(Database db) async {
+    {
         await db.execute('''
           CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
@@ -153,8 +186,255 @@ class WhittleDatabase {
             value TEXT NOT NULL
           )
         ''');
-      },
+    }
+  }
+
+  /// v2: indexes for undo and summary queries, a size column so summaries never
+  /// decode file JSON, room for a session's origin, and pruning of retired
+  /// undo rows (they can never be popped again).
+  Future<void> _upgradeToV2(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute(
+        'ALTER TABLE session_items ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute('ALTER TABLE sessions ADD COLUMN kind TEXT');
+      await txn.execute('ALTER TABLE sessions ADD COLUMN query_json TEXT');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_undo_item ON undo_entries(item_id)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_items_state '
+        'ON session_items(session_id, applied, decision)',
+      );
+      await txn.delete('undo_entries', where: 'retired = 1');
+      await txn.execute(
+        'DELETE FROM undo_entries WHERE session_id NOT IN (SELECT id FROM sessions)',
+      );
+      await txn.execute(
+        'DELETE FROM session_items WHERE session_id NOT IN (SELECT id FROM sessions)',
+      );
+
+      // Backfill sizes from the stored file snapshots.
+      final rows = await txn.query('session_items', columns: ['item_id', 'file_json']);
+      final batch = txn.batch();
+      for (final row in rows) {
+        var size = 0;
+        try {
+          final map = jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
+          size = (map['sizeBytes'] as num?)?.toInt() ?? 0;
+        } catch (_) {}
+        batch.update(
+          'session_items',
+          {'size_bytes': size < 0 ? 0 : size},
+          where: 'item_id = ?',
+          whereArgs: [row['item_id']],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// v3: a cached index of every accessible file, so Home can show
+  /// suggestion counts instantly instead of rescanning storage.
+  Future<void> _upgradeToV3(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS library_files (
+          uri TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          ext TEXT NOT NULL,
+          parent_path TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          modified_at INTEGER NOT NULL,
+          category TEXT NOT NULL,
+          file_json TEXT NOT NULL
+        )
+      ''');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_category ON library_files(category)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_modified ON library_files(modified_at)',
+      );
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS library_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT
+        )
+      ''');
+    });
+  }
+
+  /// v4: a cache of whole-file hashes, so a second duplicate scan only
+  /// reads files that changed.
+  Future<void> _upgradeToV4(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS file_hashes (
+        uri TEXT PRIMARY KEY,
+        size_bytes INTEGER NOT NULL,
+        modified_at INTEGER NOT NULL,
+        sha256 TEXT NOT NULL
+      )
+    ''');
+  }
+
+  // ---------------- File hashes ----------------
+
+  /// Cached hashes for [files], keyed by uri. A cached hash only counts
+  /// when size and modified time still match.
+  @override
+  Future<Map<String, String>> loadFileHashes(List<FileEntry> files) async {
+    if (files.isEmpty) return const {};
+    final db = await database;
+    final wanted = {for (final f in files) f.uri: f};
+    final out = <String, String>{};
+    final uris = wanted.keys.toList();
+    for (var i = 0; i < uris.length; i += 500) {
+      final chunk = uris.sublist(i, (i + 500).clamp(0, uris.length));
+      final rows = await db.query(
+        'file_hashes',
+        where: 'uri IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+      for (final row in rows) {
+        final f = wanted[row['uri']];
+        if (f == null) continue;
+        if (row['size_bytes'] == f.sizeBytes &&
+            row['modified_at'] == f.modifiedAt.millisecondsSinceEpoch) {
+          out[f.uri] = row['sha256']! as String;
+        }
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<void> saveFileHashes(Map<FileEntry, String> hashes) async {
+    if (hashes.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    hashes.forEach((f, hash) {
+      batch.insert('file_hashes', {
+        'uri': f.uri,
+        'size_bytes': f.sizeBytes,
+        'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+        'sha256': hash,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+    await batch.commit(noResult: true);
+  }
+
+  // ---------------- Library index ----------------
+
+  /// Replaces the whole index in one transaction.
+  Future<void> replaceLibrary(List<FileEntry> files, DateTime indexedAt) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('library_files');
+      var batch = txn.batch();
+      var pending = 0;
+      for (final f in files) {
+        if (f.isDirectory) continue;
+        batch.insert(
+          'library_files',
+          {
+            'uri': f.uri,
+            'name': f.name,
+            'ext': f.extension.toLowerCase(),
+            'parent_path': f.parentPath,
+            'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
+            'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+            'category': f.category.name,
+            'file_json': jsonEncode(f.toJson()),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        if (++pending == 500) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      await batch.commit(noResult: true);
+      await txn.insert(
+        'library_meta',
+        {'key': 'indexed_at', 'value': '${indexedAt.millisecondsSinceEpoch}'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  Future<DateTime?> libraryIndexedAt() async {
+    final db = await database;
+    final rows = await db.query('library_meta',
+        where: 'key = ?', whereArgs: ['indexed_at'], limit: 1);
+    if (rows.isEmpty) return null;
+    final ms = int.tryParse((rows.first['value'] as String?) ?? '');
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> clearLibrary() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('library_files');
+      await txn.delete('library_meta', where: 'key = ?', whereArgs: ['indexed_at']);
+    });
+  }
+
+  Future<void> removeLibraryUris(Iterable<String> uris) async {
+    final list = uris.toList();
+    if (list.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final u in list) {
+      batch.delete('library_files', where: 'uri = ?', whereArgs: [u]);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Count and total size of indexed files matching [where].
+  Future<({int count, int bytes})> libraryAggregate(
+    String where,
+    List<Object?> args,
+  ) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS b '
+      'FROM library_files WHERE $where',
+      args,
     );
+    final row = rows.first;
+    return (
+      count: (row['c'] as num?)?.toInt() ?? 0,
+      bytes: (row['b'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<List<FileEntry>> libraryFiles({
+    String where = '1 = 1',
+    List<Object?> args = const [],
+    String orderBy = 'modified_at DESC',
+    int? limit,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'library_files',
+      columns: ['file_json'],
+      where: where,
+      whereArgs: args,
+      orderBy: orderBy,
+      limit: limit,
+    );
+    final out = <FileEntry>[];
+    for (final r in rows) {
+      try {
+        out.add(FileEntry.fromJson(
+            jsonDecode(r['file_json'] as String) as Map<String, dynamic>));
+      } catch (_) {
+        // A corrupt row is skipped; the next index refresh replaces it.
+      }
+    }
+    return out;
   }
 
   Future<void> close() async {
@@ -171,6 +451,7 @@ class WhittleDatabase {
     required List<FileEntry> files,
     String? originTabId,
     bool recursive = false,
+    String? kind,
   }) async {
     final db = await database;
     final now = DateTime.now();
@@ -186,6 +467,7 @@ class WhittleDatabase {
         'current_index': 0,
         'origin_tab_id': originTabId,
         'recursive': recursive ? 1 : 0,
+        'kind': kind,
       });
 
       final batch = txn.batch();
@@ -203,6 +485,7 @@ class WhittleDatabase {
           'session_id': id,
           'order_index': i,
           'file_json': jsonEncode(files[i].toJson()),
+          'size_bytes': files[i].sizeBytes < 0 ? 0 : files[i].sizeBytes,
           'decision': DecisionType.unmarked.name,
           'execution_status': ExecutionStatus.pending.name,
           'applied': 0,
@@ -234,6 +517,75 @@ class WhittleDatabase {
       if (session != null) sessions.add(session);
     }
     return sessions;
+  }
+
+  /// One row per session with the counts the Home resume card and the
+  /// sessions list need, in two queries regardless of session count.
+  ///
+  /// [kind] keeps sample and real sessions apart ('sample' or 'real').
+  /// Untagged sessions from before v3 count as sample when their files are
+  /// plain paths (the sample gateway) and real when they are content URIs.
+  Future<List<SessionSummary>> loadSessionSummaries({String? kind}) async {
+    final db = await database;
+    final where = kind == null
+        ? ''
+        : '''WHERE COALESCE(s.kind, CASE WHEN EXISTS (
+              SELECT 1 FROM session_items x WHERE x.session_id = s.id
+              AND x.file_json LIKE '%"uri":"content://%') THEN 'real' ELSE 'sample' END) = ?''';
+    final rows = await db.rawQuery('''
+      SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
+        COUNT(i.item_id) AS total,
+        SUM(CASE WHEN i.applied = 1 OR i.decision != 'unmarked' THEN 1 ELSE 0 END) AS reviewed,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN 1 ELSE 0 END) AS discards,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN i.size_bytes ELSE 0 END) AS discard_bytes,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'move' THEN 1 ELSE 0 END) AS moves,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'keep' THEN 1 ELSE 0 END) AS keeps,
+        SUM(CASE WHEN i.applied = 0 AND i.execution_status IN
+              ('failed','unavailable','conflict','needsInspection','trashUnavailable')
+            THEN 1 ELSE 0 END) AS issues
+      FROM sessions s
+      LEFT JOIN session_items i ON i.session_id = s.id
+      $where
+      GROUP BY s.id
+      ORDER BY s.updated_at DESC
+    ''', kind == null ? null : [kind]);
+
+    final previews = <String, List<FileEntry>>{};
+    final previewRows = await db.rawQuery('''
+      SELECT session_id, file_json FROM session_items
+      WHERE applied = 0 AND order_index >= 0
+      ORDER BY session_id, order_index
+    ''');
+    for (final r in previewRows) {
+      final list = previews.putIfAbsent(r['session_id'] as String, () => []);
+      if (list.length >= 3) continue;
+      try {
+        list.add(FileEntry.fromJson(
+          jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+        ));
+      } catch (_) {}
+    }
+
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return [
+      for (final r in rows)
+        SessionSummary(
+          id: r['id'] as String,
+          title: r['title'] as String,
+          subtitle: r['subtitle'] as String,
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(n(r['updated_at'])),
+          currentIndex: n(r['current_index']),
+          kind: r['kind'] as String?,
+          totalCount: n(r['total']),
+          reviewedCount: n(r['reviewed']),
+          discardCount: n(r['discards']),
+          discardBytes: n(r['discard_bytes']),
+          moveCount: n(r['moves']),
+          keepCount: n(r['keeps']),
+          issueCount: n(r['issues']),
+          previewFiles: previews[r['id']] ?? const [],
+        ),
+    ];
   }
 
   Future<CleanupSession?> loadSession(String sessionId) async {
@@ -298,6 +650,31 @@ class WhittleDatabase {
     );
   }
 
+  /// Execution fields to write when an item's decision changes. An item whose
+  /// last apply had an uncertain outcome keeps `needsInspection` (and its
+  /// error) so it is never silently re-queued and applied twice.
+  Future<Map<String, Object?>> _resetExecutionFields(
+    Transaction txn,
+    String itemId,
+  ) async {
+    final rows = await txn.query(
+      'session_items',
+      columns: ['execution_status'],
+      where: 'item_id = ?',
+      whereArgs: [itemId],
+      limit: 1,
+    );
+    final current = rows.isEmpty ? null : rows.first['execution_status'];
+    if (current == ExecutionStatus.needsInspection.name) {
+      return const {};
+    }
+    return {
+      'execution_status': ExecutionStatus.pending.name,
+      'last_error': null,
+      'conflict_resolution': null,
+    };
+  }
+
   /// Atomically records a decision change, its previous state for Undo, and
   /// the new review position inside a single SQLite transaction.
   Future<void> recordDecisionAtomic({
@@ -324,8 +701,7 @@ class WhittleDatabase {
               newDecision == DecisionType.move ? destinationLabel : null,
           'destination_uri':
               newDecision == DecisionType.move ? destinationUri : null,
-          'execution_status': ExecutionStatus.pending.name,
-          'last_error': null,
+          ...await _resetExecutionFields(txn, previousItem.itemId),
         },
         where: 'item_id = ?',
         whereArgs: [previousItem.itemId],
@@ -393,8 +769,7 @@ class WhittleDatabase {
           'destination_preset_id': entry.previousDestPresetId,
           'destination_label': entry.previousDestLabel,
           'destination_uri': entry.previousDestUri,
-          'execution_status': ExecutionStatus.pending.name,
-          'last_error': null,
+          ...await _resetExecutionFields(txn, entry.itemId),
         },
         where: 'item_id = ?',
         whereArgs: [entry.itemId],
@@ -455,6 +830,8 @@ class WhittleDatabase {
       if (applied != null) values['applied'] = applied ? 1 : 0;
       if (refreshedFile != null) {
         values['file_json'] = jsonEncode(refreshedFile.toJson());
+        values['size_bytes'] =
+            refreshedFile.sizeBytes < 0 ? 0 : refreshedFile.sizeBytes;
       }
       if (newDestinationUri != null) {
         values['destination_uri'] = newDestinationUri;
@@ -473,9 +850,9 @@ class WhittleDatabase {
       );
 
       if (retireUndo) {
-        await txn.update(
+        // An applied item's undo steps can never be popped again.
+        await txn.delete(
           'undo_entries',
-          {'retired': 1},
           where: 'item_id = ?',
           whereArgs: [itemId],
         );
@@ -578,6 +955,13 @@ class WhittleDatabase {
           : null,
       onboardingCompleted: map['onboarding_completed'] == 'true',
     );
+  }
+
+  Future<String?> loadSetting(String key) async {
+    final db = await database;
+    final rows = await db.query('settings',
+        columns: ['value'], where: 'key = ?', whereArgs: [key], limit: 1);
+    return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
   Future<void> saveSetting(String key, String value) async {
