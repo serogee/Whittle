@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import '../domain/models/file_entry.dart';
 
@@ -163,6 +166,52 @@ abstract class StorageGateway {
     required int offset,
     required int length,
   });
+
+  /// SHA-256 of the whole file as lowercase hex, or null if it can't be
+  /// read. The default streams [readByteRange]; platforms hash natively.
+  Future<String?> sha256Of(FileEntry file) async {
+    final controller = StreamController<List<int>>();
+    final digest = sha256.bind(controller.stream).first;
+    var offset = 0;
+    try {
+      while (offset < file.sizeBytes) {
+        final chunk = await readByteRange(
+          file,
+          offset: offset,
+          length: _defaultChunk,
+        );
+        if (chunk == null || chunk.isEmpty) break;
+        controller.add(chunk);
+        offset += chunk.length;
+      }
+      await controller.close();
+      if (offset != file.sizeBytes) return null;
+      return (await digest).toString();
+    } catch (_) {
+      if (!controller.isClosed) await controller.close();
+      return null;
+    }
+  }
+
+  /// True only if both files read in full and match byte for byte.
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    var offset = 0;
+    while (offset < a.sizeBytes) {
+      final x = await readByteRange(a, offset: offset, length: _defaultChunk);
+      final y = await readByteRange(b, offset: offset, length: _defaultChunk);
+      if (x == null || y == null || x.length != y.length || x.isEmpty) {
+        return false;
+      }
+      for (var i = 0; i < x.length; i++) {
+        if (x[i] != y[i]) return false;
+      }
+      offset += x.length;
+    }
+    return true;
+  }
+
+  static const int _defaultChunk = 256 * 1024;
 
   Future<IdentityCheckResult> verifyFileIdentity(FileEntry file);
 

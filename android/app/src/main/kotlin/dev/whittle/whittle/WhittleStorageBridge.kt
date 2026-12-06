@@ -40,6 +40,7 @@ class WhittleStorageBridge(
         private const val REQ_MEDIA_PERMS = 4102
         private const val REQ_TRASH_MEDIA = 4103
         private const val REQ_MEDIA_BATCH = 4104
+        private const val HASH_BUFFER = 256 * 1024
 
         private const val MEDIASTORE_IMAGES_URI = "whittle://mediastore/images"
         private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
@@ -106,6 +107,15 @@ class WhittleStorageBridge(
                 val offset = (call.argument<Number>("offset") ?: 0).toLong()
                 val length = (call.argument<Number>("length") ?: 32768).toInt()
                 runAsync(result) { readByteRange(uriStr, offset, length) }
+            }
+            "sha256" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) { sha256Of(uriStr) }
+            }
+            "sameBytes" -> {
+                val a = call.argument<String>("a") ?: ""
+                val b = call.argument<String>("b") ?: ""
+                runAsync(result) { sameBytes(a, b) }
             }
             "readFullImage" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -369,6 +379,30 @@ class WhittleStorageBridge(
         )
     }
 
+    /**
+     * One key per physical file, whichever way it was listed: MediaStore
+     * and a folder grant must agree, or a file shows up as its own copy.
+     * Shape: `<volume>/<path>:<size>`, lowercase, volume "primary" for
+     * internal storage and the card's id otherwise.
+     */
+    private fun canonicalKey(volume: String?, path: String, size: Long): String {
+        val vol = when (volume?.lowercase()) {
+            null, "", "external", "external_primary" -> "primary"
+            else -> volume.lowercase()
+        }
+        return "$vol/${path.trim('/')}:$size".lowercase()
+    }
+
+    private fun safCanonicalKey(displayPath: String, size: Long): String {
+        return if (displayPath.startsWith("Internal Storage/")) {
+            canonicalKey("primary", displayPath.removePrefix("Internal Storage/"), size)
+        } else {
+            // "1234-5678/DCIM/x.jpg": the first segment is the volume.
+            val vol = displayPath.substringBefore('/')
+            canonicalKey(vol, displayPath.substringAfter('/'), size)
+        }
+    }
+
     private fun readableSafPath(uri: Uri): String {
         return try {
             val docId = DocumentsContract.getTreeDocumentId(uri)
@@ -411,6 +445,7 @@ class WhittleStorageBridge(
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+            projection.add(MediaStore.MediaColumns.VOLUME_NAME)
         }
         if (collection != MediaStore.Images.Media.EXTERNAL_CONTENT_URI) {
             projection.add(MediaStore.MediaColumns.DURATION)
@@ -426,6 +461,9 @@ class WhittleStorageBridge(
                 cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             } else -1
             val durIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+            val volIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+            } else -1
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
@@ -438,7 +476,8 @@ class WhittleStorageBridge(
                 val itemUri = ContentUris.withAppendedId(collection, id)
                 val parentPath = (relPath ?: "Shared Media/$fallbackFolder").trimEnd('/')
                 val parentName = parentPath.substringAfterLast('/').ifEmpty { fallbackFolder }
-                val physicalKey = "${parentPath.lowercase()}/${name.lowercase()}:$size"
+                val volume = if (volIdx >= 0) cursor.getString(volIdx) else null
+                val physicalKey = canonicalKey(volume, "$parentPath/$name", size)
 
                 list.add(
                     mapOf(
@@ -516,9 +555,7 @@ class WhittleStorageBridge(
                 }
             } else {
                 val size = child.length()
-                val normalizedKey = fullPath
-                    .removePrefix("Internal Storage/")
-                    .lowercase() + ":$size"
+                val normalizedKey = safCanonicalKey(fullPath, size)
                 out.add(
                     mapOf(
                         "id" to child.uri.toString(),
@@ -602,6 +639,62 @@ class WhittleStorageBridge(
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
         return out.toByteArray()
+    }
+
+    /** SHA-256 of a whole file in 256 KB reads; null when it can't be read. */
+    private fun sha256Of(uriStr: String): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            activity.contentResolver.openInputStream(Uri.parse(uriStr))?.use { input ->
+                val buffer = ByteArray(HASH_BUFFER)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            } ?: return null
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** True only when both files read fully and every byte matches. */
+    private fun sameBytes(a: String, b: String): Boolean {
+        return try {
+            val resolver = activity.contentResolver
+            val inA = resolver.openInputStream(Uri.parse(a)) ?: return false
+            inA.use {
+                val inB = resolver.openInputStream(Uri.parse(b)) ?: return false
+                inB.use { streamsEqual(inA, inB) }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun streamsEqual(inA: java.io.InputStream, inB: java.io.InputStream): Boolean {
+        val bufA = ByteArray(HASH_BUFFER)
+        val bufB = ByteArray(HASH_BUFFER)
+        while (true) {
+            val readA = readFully(inA, bufA)
+            val readB = readFully(inB, bufB)
+            if (readA != readB) return false
+            if (readA == 0) return true
+            for (i in 0 until readA) {
+                if (bufA[i] != bufB[i]) return false
+            }
+        }
+    }
+
+    private fun readFully(input: java.io.InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val read = input.read(buffer, total, buffer.size - total)
+            if (read < 0) break
+            total += read
+        }
+        return total
     }
 
     private fun readByteRange(uriStr: String, offset: Long, length: Int): ByteArray? {
