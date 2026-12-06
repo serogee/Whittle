@@ -1,0 +1,189 @@
+import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import '../tokens.dart';
+import 'w_pressable.dart';
+
+/// A list row: leading icon or thumbnail, title, optional subtitle, and a
+/// trailing value (mono, tabular) and/or chevron.
+///
+/// ```dart
+/// WListRow(
+///   leading: const WRowIcon(Symbols.screenshot_rounded),
+///   title: 'Screenshots',
+///   subtitle: '214 files',
+///   value: '1.3 GB',
+///   chevron: true,
+///   onTap: openScreenshots,
+/// )
+/// ```
+class WListRow extends StatelessWidget {
+  const WListRow({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.leading,
+    this.value,
+    this.chevron = false,
+    this.trailing,
+    this.onTap,
+    this.onLongPress,
+    this.enabled = true,
+  });
+
+  final String title;
+  final String? subtitle;
+
+  /// Usually a [WRowIcon] or [WRowThumbnail].
+  final Widget? leading;
+
+  /// Right-aligned figure ("1.3 GB", "142"). Set in Geist Mono.
+  final String? value;
+
+  /// Shows a trailing chevron: this row navigates.
+  final bool chevron;
+
+  /// Replaces [value] and [chevron] with a custom widget (a switch, a badge).
+  final Widget? trailing;
+
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final titleColor = enabled ? c.ink : c.inkSubtle;
+
+    final trailingParts = <Widget>[
+      if (trailing != null)
+        trailing!
+      else ...[
+        if (value != null)
+          Text(
+            value!,
+            style: WType.figures(WType.label).copyWith(color: c.inkMuted),
+          ),
+        if (chevron)
+          Padding(
+            padding: const EdgeInsets.only(left: WSpace.xxs),
+            child: Icon(
+              Symbols.chevron_right_rounded,
+              size: WSize.icon,
+              color: c.inkSubtle,
+            ),
+          ),
+      ],
+    ];
+
+    final row = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: subtitle == null ? 56 : 72),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.gutter,
+          vertical: WSpace.xs,
+        ),
+        child: Row(
+          children: [
+            if (leading != null) ...[
+              leading!,
+              const SizedBox(width: WSpace.sm),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.body.copyWith(color: titleColor),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.caption.copyWith(color: c.inkMuted),
+                    ),
+                ],
+              ),
+            ),
+            if (trailingParts.isNotEmpty) ...[
+              const SizedBox(width: WSpace.sm),
+              ...trailingParts,
+            ],
+          ],
+        ),
+      ),
+    );
+
+    if (onTap == null && onLongPress == null) {
+      return MergeSemantics(child: row);
+    }
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        child: WPressable(
+          onTap: enabled ? onTap : null,
+          onLongPress: enabled ? onLongPress : null,
+          borderRadius: BorderRadius.zero,
+          scale: false,
+          child: row,
+        ),
+      ),
+    );
+  }
+}
+
+/// 40dp sunken tile holding an icon. Ink by default; pass [color] only for
+/// a decision.
+class WRowIcon extends StatelessWidget {
+  const WRowIcon(this.icon, {super.key, this.color, this.background});
+
+  final IconData icon;
+  final Color? color;
+  final Color? background;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      width: WSize.leading,
+      height: WSize.leading,
+      decoration: BoxDecoration(
+        color: background ?? c.sunken,
+        borderRadius: WRadius.smAll,
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: WSize.icon - 2, color: color ?? c.ink),
+    );
+  }
+}
+
+/// 40dp rounded thumbnail frame. Put an [Image] (or `FileThumbnail`) inside;
+/// it is clipped and sits on a sunken fill while it loads.
+class WRowThumbnail extends StatelessWidget {
+  const WRowThumbnail({
+    super.key,
+    required this.child,
+    this.size = WSize.leading,
+  });
+
+  final Widget child;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return ClipRRect(
+      borderRadius: WRadius.smAll,
+      child: SizedBox.square(
+        dimension: size,
+        child: ColoredBox(color: c.sunken, child: child),
+      ),
+    );
+  }
+}

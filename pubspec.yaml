@@ -17,6 +17,7 @@ dependencies:
   crypto: ^3.0.6
   video_player: ^2.9.2
   rive: ^0.13.20
+  material_symbols_icons: ^4.2815.1
 
 dev_dependencies:
   flutter_test:
@@ -27,3 +28,18 @@ flutter:
   uses-material-design: true
   assets:
     - assets/rive/
+  fonts:
+    - family: Geist
+      fonts:
+        - asset: assets/fonts/Geist-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Geist-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Geist-SemiBold.ttf
+          weight: 600
+    - family: GeistMono
+      fonts:
+        - asset: assets/fonts/GeistMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/GeistMono-Medium.ttf
+          weight: 500
