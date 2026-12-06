@@ -24,6 +24,45 @@ class ScriptedGateway extends DemoStorageGateway {
 
   final List<String> calls = [];
 
+  /// When true, every file behaves like Android 11+ shared media: discards
+  /// go through [mediaBatch] and moves stop at [FileOpOutcome.copiedPendingSourceRemoval].
+  bool mediaBatchMode = false;
+
+  /// What the user answers in the system consent dialog.
+  bool consentGiven = true;
+
+  /// File names that stay in place even when consent is given.
+  final Set<String> batchRefuses = {};
+
+  /// One entry per [mediaBatch] call: "op:count".
+  final List<String> batchCalls = [];
+
+  @override
+  bool usesMediaBatch(FileEntry file) => mediaBatchMode;
+
+  @override
+  Future<MediaBatchResult> mediaBatch(MediaBatchOp op, List<String> uris) async {
+    batchCalls.add('${op.name}:${uris.length}');
+    final files = await listAllAccessibleFiles(excludeProtected: false);
+    final byUri = {for (final f in files) f.uri: f};
+    final outcomes = <String, FileOperationResult>{};
+    for (final uri in uris) {
+      final file = byUri[uri];
+      if (!consentGiven || file == null || batchRefuses.contains(file.name)) {
+        outcomes[uri] = const FileOperationResult(
+          outcome: FileOpOutcome.failed,
+          message: 'Not removed.',
+        );
+        continue;
+      }
+      calls.add('batch-${op.name}:${file.name}');
+      outcomes[uri] = op == MediaBatchOp.trash
+          ? await super.trashEntry(file)
+          : await super.deleteEntryPermanently(file);
+    }
+    return MediaBatchResult(consentGiven: consentGiven, outcomes: outcomes);
+  }
+
   Future<FileOperationResult> _scripted(
     String op,
     FileEntry entry,
@@ -60,8 +99,21 @@ class ScriptedGateway extends DemoStorageGateway {
     String destinationFolderUri, {
     ConflictStrategy conflict = ConflictStrategy.ask,
   }) =>
-      _scripted('move', source,
-          () => super.moveEntry(source, destinationFolderUri, conflict: conflict));
+      _scripted('move', source, () async {
+        if (!mediaBatchMode) {
+          return super.moveEntry(source, destinationFolderUri,
+              conflict: conflict);
+        }
+        // Copy only; the original waits for the consent batch.
+        final copy =
+            await copyEntry(source, destinationFolderUri, conflict: conflict);
+        if (copy.outcome != FileOpOutcome.succeeded) return copy;
+        return FileOperationResult(
+          outcome: FileOpOutcome.copiedPendingSourceRemoval,
+          resultUri: copy.resultUri,
+          resultName: copy.resultName,
+        );
+      });
 
   @override
   Future<FileOperationResult> trashEntry(FileEntry entry) =>
