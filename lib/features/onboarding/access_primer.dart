@@ -39,7 +39,8 @@ class _AccessPrimerState extends State<AccessPrimer> {
     setState(() {
       _busy = _Busy.none;
       if (!ok && which == _Busy.media) {
-        _message = "Android didn't allow access. You can choose a folder or "
+        _message =
+            "Android didn't allow access. You can choose a folder or "
             'try sample files instead.';
       }
     });
@@ -113,7 +114,8 @@ class _AccessPrimerState extends State<AccessPrimer> {
                 label: 'Allow photos & videos',
                 expand: true,
                 loading: _busy == _Busy.media,
-                onPressed: () => _run(_Busy.media, state.requestMediaPermissions),
+                onPressed: () =>
+                    _run(_Busy.media, state.requestMediaPermissions),
               ),
               const SizedBox(height: WSpace.xs),
               WButton.secondary(
