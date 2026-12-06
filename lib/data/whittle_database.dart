@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../domain/duplicate_scanner.dart' show FileHashCache;
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 
@@ -50,7 +51,7 @@ class WhittleSettingsData {
   }
 }
 
-class WhittleDatabase {
+class WhittleDatabase implements FileHashCache {
   WhittleDatabase({this.inMemory = false, this.pathOverride});
 
   final bool inMemory;
@@ -96,15 +97,17 @@ class WhittleDatabase {
         await _createV1(db);
         await _upgradeToV2(db);
         await _upgradeToV3(db);
+        await _upgradeToV4(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
         if (oldVersion < 3) await _upgradeToV3(db);
+        if (oldVersion < 4) await _upgradeToV4(db);
       },
     );
   }
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
@@ -262,6 +265,65 @@ class WhittleDatabase {
         )
       ''');
     });
+  }
+
+  /// v4: a cache of whole-file hashes, so a second duplicate scan only
+  /// reads files that changed.
+  Future<void> _upgradeToV4(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS file_hashes (
+        uri TEXT PRIMARY KEY,
+        size_bytes INTEGER NOT NULL,
+        modified_at INTEGER NOT NULL,
+        sha256 TEXT NOT NULL
+      )
+    ''');
+  }
+
+  // ---------------- File hashes ----------------
+
+  /// Cached hashes for [files], keyed by uri. A cached hash only counts
+  /// when size and modified time still match.
+  @override
+  Future<Map<String, String>> loadFileHashes(List<FileEntry> files) async {
+    if (files.isEmpty) return const {};
+    final db = await database;
+    final wanted = {for (final f in files) f.uri: f};
+    final out = <String, String>{};
+    final uris = wanted.keys.toList();
+    for (var i = 0; i < uris.length; i += 500) {
+      final chunk = uris.sublist(i, (i + 500).clamp(0, uris.length));
+      final rows = await db.query(
+        'file_hashes',
+        where: 'uri IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+      for (final row in rows) {
+        final f = wanted[row['uri']];
+        if (f == null) continue;
+        if (row['size_bytes'] == f.sizeBytes &&
+            row['modified_at'] == f.modifiedAt.millisecondsSinceEpoch) {
+          out[f.uri] = row['sha256']! as String;
+        }
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<void> saveFileHashes(Map<FileEntry, String> hashes) async {
+    if (hashes.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    hashes.forEach((f, hash) {
+      batch.insert('file_hashes', {
+        'uri': f.uri,
+        'size_bytes': f.sizeBytes,
+        'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+        'sha256': hash,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+    await batch.commit(noResult: true);
   }
 
   // ---------------- Library index ----------------

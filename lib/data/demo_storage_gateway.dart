@@ -541,6 +541,39 @@ class DemoStorageGateway extends StorageGateway {
     return _readRangeFromFile(f, offset, length);
   }
 
+  @override
+  Future<String?> sha256Of(FileEntry file) async {
+    final path = file.uri;
+    try {
+      return await Isolate.run(() async {
+        final f = File(path);
+        if (!f.existsSync()) return null;
+        return (await sha256.bind(f.openRead()).first).toString();
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    final pa = a.uri, pb = b.uri;
+    try {
+      return await Isolate.run(() {
+        final x = File(pa).readAsBytesSync();
+        final y = File(pb).readAsBytesSync();
+        if (x.length != y.length) return false;
+        for (var i = 0; i < x.length; i++) {
+          if (x[i] != y[i]) return false;
+        }
+        return true;
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Uint8List?> _readRangeFromFile(File f, int offset, int length) async {
     final raf = await f.open();
     try {

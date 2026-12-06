@@ -230,6 +230,29 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<String?> sha256Of(FileEntry file) async {
+    try {
+      return await _channel.invokeMethod<String>('sha256', {'uri': file.uri});
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> sameBytes(FileEntry a, FileEntry b) async {
+    if (a.sizeBytes != b.sizeBytes) return false;
+    try {
+      return await _channel.invokeMethod<bool>('sameBytes', {
+            'a': a.uri,
+            'b': b.uri,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
   Future<Uint8List?> readByteRange(
     FileEntry file, {
     required int offset,
