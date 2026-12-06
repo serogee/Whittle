@@ -11,7 +11,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 import 'package:whittle/design/design.dart';
 
 void main() {
-  testWidgets('First launch shows 4-step Onboarding with interactive 1-card tutorial', (
+  testWidgets('First launch: welcome, scan, then Home', (
     WidgetTester tester,
   ) async {
     late Directory tempDir;
@@ -25,6 +25,7 @@ void main() {
       db = WhittleDatabase(inMemory: true);
       appState = WhittleAppState(database: db, gatewayOverride: gateway);
       await appState.initialize();
+      await appState.libraryIndex.settled;
     });
 
     await tester.pumpWidget(
@@ -35,30 +36,18 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Step 1: Welcome
-    expect(find.text('Whittle down the clutter.'), findsOneWidget);
+    // Step 1: Welcome, with the offline promise.
+    expect(find.text('No account · No internet · Nothing uploaded'), findsOneWidget);
     await tester.tap(find.text('Get started'));
-    await tester.pump(const Duration(milliseconds: 200));
 
-    // Step 2: Interactive 1-card tutorial
-    expect(find.text('Decide in one gesture'), findsOneWidget);
-    await tester.tap(find.text('Keep'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('You got it!'), findsOneWidget);
-
-    await tester.tap(find.text('Continue'));
-    await tester.pump(const Duration(milliseconds: 200));
-
-    // Step 3: Permissions (Demo mode already active on Windows)
-    expect(find.text('Storage access'), findsOneWidget);
-    await tester.tap(find.text('Continue'));
-    await tester.pump(const Duration(milliseconds: 200));
-
-    // Step 4: Quick Move presets -> finish into main shell
-    expect(find.text('Quick Move destinations'), findsOneWidget);
-    await tester.tap(find.text('Start whittling'));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
-    await tester.pump(const Duration(milliseconds: 200));
+    // Sample files already count as access, so the access step is skipped:
+    // a short scan ends on what was found, then Home.
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Looking through your files…'), findsOneWidget);
+    for (var i = 0; i < 200 && find.text('Suggested cleanups').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
 
     // Onboarding hands over to Home (no bottom tabs).
     expect(find.text('Suggested cleanups'), findsOneWidget);

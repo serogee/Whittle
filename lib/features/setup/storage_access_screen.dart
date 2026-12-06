@@ -1,8 +1,10 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../design/design.dart' show WColors;
 import '../../state/whittle_app_state.dart';
 import '../../theme/whittle_tokens.dart';
+import '../onboarding/access_primer.dart';
 import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
 
@@ -16,6 +18,14 @@ class StorageAccessScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Access was lost after setup: ask the same way first run does. The root
+    // gate moves on by itself once access is back.
+    if (!isModal) {
+      return Scaffold(
+        backgroundColor: WColors.of(context).paper,
+        body: SafeArea(child: AccessPrimer(onGranted: () {})),
+      );
+    }
     final p = context.whittle;
     final state = WhittleScope.of(context);
     final status = state.accessStatus;
