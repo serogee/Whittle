@@ -5,7 +5,6 @@ import 'features/home/home_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/setup/storage_access_screen.dart';
 import 'state/whittle_app_state.dart';
-import 'theme/whittle_tokens.dart';
 
 class WhittleApp extends StatelessWidget {
   const WhittleApp({super.key, required this.appState});
@@ -24,8 +23,8 @@ class WhittleApp extends StatelessWidget {
           return MaterialApp(
             title: 'Whittle',
             debugShowCheckedModeBanner: false,
-            theme: _withLegacyPalette(WTheme.light(), WhittlePalette.light),
-            darkTheme: _withLegacyPalette(WTheme.dark(), WhittlePalette.dark),
+            theme: WTheme.light(),
+            darkTheme: WTheme.dark(),
             themeMode: mode,
             home: const _RootGate(),
           );
@@ -57,10 +56,4 @@ class _BootSplash extends StatelessWidget {
     // Boot takes a moment; a blank page avoids a flash of spinner.
     return const Scaffold(body: SizedBox.shrink());
   }
-}
-
-/// Screens not yet moved to the design kit still read `context.whittle`;
-/// keep their palette in the theme so they follow light and dark mode.
-ThemeData _withLegacyPalette(ThemeData theme, WhittlePalette legacy) {
-  return theme.copyWith(extensions: [...theme.extensions.values, legacy]);
 }

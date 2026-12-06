@@ -4,8 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../data/storage_gateway.dart';
 import '../domain/models/file_entry.dart';
-import '../theme/whittle_tokens.dart';
-import 'whittle_primitives.dart';
+import '../design/design.dart';
 
 class _ThumbCache {
   static final Map<String, Uint8List?> _cache = {};
@@ -28,7 +27,7 @@ class FileThumbnail extends StatefulWidget {
     required this.entry,
     required this.gateway,
     this.size = 48,
-    this.borderRadius = WhittleRadii.sm,
+    this.borderRadius = WRadius.sm,
     this.fit = BoxFit.cover,
   });
 
@@ -108,7 +107,7 @@ class _FileThumbnailState extends State<FileThumbnail> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
+    final c = WColors.of(context);
     final box = ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
       child: Stack(
@@ -121,11 +120,13 @@ class _FileThumbnailState extends State<FileThumbnail> {
               height: widget.size,
               fit: widget.fit,
               gaplessPlayback: true,
-              errorBuilder: (context, error, stack) => _fallback(p),
+              errorBuilder: (context, error, stack) => _fallback(c),
             )
           else
-            _fallback(p),
-          if (widget.entry.category == FileCategory.videos &&
+            _fallback(c),
+          // The length badge only where there's room to read it.
+          if ((widget.size == null || widget.size! >= 56) &&
+              widget.entry.category == FileCategory.videos &&
               widget.entry.durationMs != null &&
               widget.entry.durationMs! > 0)
             Positioned(
@@ -139,11 +140,9 @@ class _FileThumbnailState extends State<FileThumbnail> {
                 ),
                 child: Text(
                   formatDurationMs(widget.entry.durationMs!),
-                  style: const TextStyle(
+                  style: WType.figures(WType.caption).copyWith(
                     color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: WhittleTextStyles.tabular,
+                    fontSize: 11,
                   ),
                 ),
               ),
@@ -158,17 +157,17 @@ class _FileThumbnailState extends State<FileThumbnail> {
     return box;
   }
 
-  Widget _fallback(WhittlePalette p) {
+  Widget _fallback(WColors c) {
     if (widget.size != null) {
-      return WhittleFileTypeIcon(entry: widget.entry, size: widget.size!);
+      return WFileTypeIcon(entry: widget.entry, size: widget.size!);
     }
     return Container(
-      color: p.surfaceSecondary,
+      color: c.sunken,
       alignment: Alignment.center,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          WhittleFileTypeIcon(entry: widget.entry, size: 42),
+          WFileTypeIcon(entry: widget.entry, size: 48),
           const SizedBox(height: 6),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -176,7 +175,7 @@ class _FileThumbnailState extends State<FileThumbnail> {
               widget.entry.displayExtension,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: WhittleTextStyles.caption(p),
+              style: WType.caption.copyWith(color: c.inkMuted),
             ),
           ),
         ],

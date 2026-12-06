@@ -1,53 +1,45 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
+import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
-import '../../theme/whittle_tokens.dart';
-import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
+import '../home/start_session.dart';
 import '../review/final_review_screen.dart';
-import '../review/review_screen.dart';
 
+/// Every unfinished cleanup, newest first. Tap to pick up where you left
+/// off; ⋯ checks the changes or finishes it.
 class SessionsScreen extends StatelessWidget {
   const SessionsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
+    final c = WColors.of(context);
     final state = WhittleScope.of(context);
     final sessions = state.sessions;
 
     return Scaffold(
+      backgroundColor: c.paper,
       body: SafeArea(
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.all(WSpace.xxs),
               child: Row(
                 children: [
-                  WhittleCircleIconButton(
-                    icon: CupertinoIcons.back,
-                    size: 36,
+                  WIconButton(
+                    icon: Symbols.arrow_back_rounded,
                     tooltip: 'Back',
-                    onTap: () => Navigator.of(context).maybePop(),
+                    onPressed: () => Navigator.of(context).maybePop(),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: WSpace.xxs),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'All sessions',
-                          style: WhittleTextStyles.largeTitle(p),
-                        ),
-                        Text(
-                          'Resume where you left off. Pending decisions stay saved offline.',
-                          style: WhittleTextStyles.meta(p),
-                        ),
-                      ],
+                    child: Text(
+                      'Cleanups in progress',
+                      style: WType.title.copyWith(color: c.ink),
                     ),
                   ),
                 ],
@@ -55,259 +47,190 @@ class SessionsScreen extends StatelessWidget {
             ),
             Expanded(
               child: sessions.isEmpty
-                  ? _buildEmpty(p)
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
-                      itemCount: sessions.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(height: 12),
-                      itemBuilder: (context, index) => _SessionCard(
-                        session: sessions[index],
-                        onResume: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => ReviewScreen(
-                                sessionId: sessions[index].id,
-                              ),
-                            ),
-                          );
-                          await state.refreshSessions();
-                        },
-                        onReviewChanges: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => FinalReviewScreen(
-                                sessionId: sessions[index].id,
-                              ),
-                            ),
-                          );
-                          await state.refreshSessions();
-                        },
-                        onFinish: () =>
-                            _handleFinish(context, state, sessions[index]),
+                  ? const _Empty()
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xs,
+                        WSpace.gutter,
+                        WSpace.lg,
                       ),
+                      children: [
+                        Text(
+                          'Your choices are saved on this phone. Nothing '
+                          'changes until you apply.',
+                          style: WType.body.copyWith(color: c.inkMuted),
+                        ),
+                        const SizedBox(height: WSpace.md),
+                        WCard(
+                          padding: EdgeInsets.zero,
+                          child: Column(
+                            children: [
+                              for (final s in sessions) _SessionRow(summary: s),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
             ),
           ],
         ),
       ),
     );
-  }
-
-  Widget _buildEmpty(WhittlePalette p) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const WhittleBirdMascot(
-              mood: WhittleBirdMood.rest,
-              size: 132,
-              caption: 'All caught up. Time for a quick rest.',
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'No ongoing sessions',
-              style: WhittleTextStyles.sectionTitle(p),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Start from "Clean" inside Files or build a batch in Fast Cleanup.',
-              textAlign: TextAlign.center,
-              style: WhittleTextStyles.meta(p),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _handleFinish(
-    BuildContext context,
-    WhittleAppState state,
-    SessionSummary session,
-  ) async {
-    final p = context.whittle;
-    if (session.pendingCount == 0) {
-      await state.finishSession(session.id);
-      return;
-    }
-
-    final action = await showWhittleModalSheet<String>(
-      context: context,
-      builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Pending decisions remaining',
-                style: WhittleTextStyles.sectionTitle(p),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${session.pendingCount} pending decisions have not been applied yet. Review them first or finish without changing any files.',
-                style: WhittleTextStyles.meta(p),
-              ),
-              const SizedBox(height: 18),
-              WhittlePillButton(
-                label: 'Review changes (${session.pendingCount})',
-                expanded: true,
-                onTap: () => Navigator.of(ctx).pop('review'),
-              ),
-              const SizedBox(height: 10),
-              WhittlePillButton(
-                label: 'Finish without applying changes',
-                variant: WhittleButtonVariant.secondary,
-                expanded: true,
-                onTap: () => Navigator.of(ctx).pop('discard_session'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-
-    if (!context.mounted) return;
-    if (action == 'review') {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => FinalReviewScreen(sessionId: session.id),
-        ),
-      );
-      await state.refreshSessions();
-    } else if (action == 'discard_session') {
-      await state.finishSession(session.id);
-    }
   }
 }
 
-class _SessionCard extends StatelessWidget {
-  const _SessionCard({
-    required this.session,
-    required this.onResume,
-    required this.onReviewChanges,
-    required this.onFinish,
-  });
-
-  final SessionSummary session;
-  final VoidCallback onResume;
-  final VoidCallback onReviewChanges;
-  final VoidCallback onFinish;
+class _Empty extends StatelessWidget {
+  const _Empty();
 
   @override
   Widget build(BuildContext context) {
-    final p = context.whittle;
-    final total = session.totalCount;
-    final reviewed = session.reviewedCount;
-    final progress = session.progress;
-
-    return WhittlePressable(
-      pressedScale: 0.985,
-      onTap: onResume,
-      child: WhittleGroupedCard(
-        padding: const EdgeInsets.all(16),
+    final c = WColors.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(WSpace.lg),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        session.title,
-                        style: WhittleTextStyles.sectionTitle(p),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${session.subtitle} · ${formatShortDate(session.updatedAt)}',
-                        style: WhittleTextStyles.meta(p),
-                      ),
-                    ],
-                  ),
-                ),
-                WhittleCircleIconButton(
-                  icon: CupertinoIcons.xmark,
-                  size: 32,
-                  tooltip: 'Finish session',
-                  onTap: onFinish,
-                ),
-              ],
+            const WhittleBirdMascot(mood: WhittleBirdMood.rest, size: 120),
+            const SizedBox(height: WSpace.lg),
+            Text('All caught up', style: WType.title.copyWith(color: c.ink)),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'Start a cleanup from Home and it will wait here if you stop '
+              'halfway.',
+              textAlign: TextAlign.center,
+              style: WType.body.copyWith(color: c.inkMuted),
             ),
-            const SizedBox(height: 12),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 5,
-                backgroundColor: p.surfaceSecondary,
-                color: p.move,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                _statChip(p, '${session.moveCount} Move', p.move, p.moveSoft),
-                const SizedBox(width: 6),
-                _statChip(
-                  p,
-                  '${session.discardCount} Discard',
-                  p.discard,
-                  p.discardSoft,
-                ),
-                const SizedBox(width: 6),
-                _statChip(p, '${session.keepCount} Keep', p.keep, p.keepSoft),
-                const Spacer(),
-                Text('$reviewed/$total', style: WhittleTextStyles.caption(p)),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: WhittlePillButton(
-                    label: 'Resume',
-                    compact: true,
-                    onTap: onResume,
-                  ),
-                ),
-                if (session.pendingCount > 0) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: WhittlePillButton(
-                      label: 'Review (${session.pendingCount})',
-                      compact: true,
-                      variant: WhittleButtonVariant.secondary,
-                      onTap: onReviewChanges,
-                    ),
-                  ),
-                ],
-              ],
+            const SizedBox(height: WSpace.lg),
+            WButton.secondary(
+              label: 'Back to Home',
+              onPressed: () => Navigator.of(context).maybePop(),
             ),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _statChip(WhittlePalette p, String text, Color fg, Color bg) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(WhittleRadii.pill),
+class _SessionRow extends StatelessWidget {
+  const _SessionRow({required this.summary});
+
+  final SessionSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final s = summary;
+    final detail = [
+      '${s.reviewedCount} of ${s.totalCount}',
+      if (s.discardBytes > 0) '${formatBytes(s.discardBytes)} to free',
+      formatShortDate(s.updatedAt),
+    ].join(' · ');
+    return WListRow(
+      leading: SizedBox.square(
+        dimension: WSize.leading,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            CircularProgressIndicator(
+              value: s.progress,
+              strokeWidth: 3,
+              color: c.ink,
+              backgroundColor: c.sunken,
+              semanticsLabel: 'Review progress',
+              semanticsValue: '${(s.progress * 100).round()}%',
+            ),
+            if (s.isComplete)
+              Icon(Symbols.check_rounded, size: WSize.iconSmall, color: c.ink),
+          ],
+        ),
       ),
-      child: Text(
-        text,
-        style: WhittleTextStyles.caption(p).copyWith(color: fg),
+      title: s.title,
+      subtitle: detail,
+      trailing: WIconButton(
+        icon: Symbols.more_vert_rounded,
+        tooltip: 'More for ${s.title}',
+        onPressed: () => _more(context),
+      ),
+      onTap: () =>
+          resumeCleanupSession(context, s.id, reviewDone: s.isComplete),
+    );
+  }
+
+  Future<void> _more(BuildContext context) async {
+    final state = WhittleScope.read(context);
+    final s = summary;
+    final pending = s.pendingCount;
+    final action = await showWBottomSheet<String>(
+      context: context,
+      title: s.title,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          WListRow(
+            leading: const WRowIcon(Symbols.play_arrow_rounded),
+            title: s.isComplete ? 'Check and apply' : 'Resume',
+            onTap: () => Navigator.of(ctx).pop('resume'),
+          ),
+          if (pending > 0 && !s.isComplete)
+            WListRow(
+              leading: const WRowIcon(Symbols.checklist_rounded),
+              title: 'Check changes so far',
+              subtitle: '$pending marked',
+              onTap: () => Navigator.of(ctx).pop('check'),
+            ),
+          WListRow(
+            leading: const WRowIcon(Symbols.close_rounded),
+            title: 'Finish without applying',
+            subtitle: 'Your files stay as they are',
+            onTap: () => Navigator.of(ctx).pop('finish'),
+          ),
+        ],
       ),
     );
+    if (!context.mounted || action == null) return;
+    switch (action) {
+      case 'resume':
+        await resumeCleanupSession(context, s.id, reviewDone: s.isComplete);
+      case 'check':
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => FinalReviewScreen(sessionId: s.id),
+          ),
+        );
+        await state.refreshSessions();
+      case 'finish':
+        if (pending > 0) {
+          final sure = await showWBottomSheet<bool>(
+            context: context,
+            title: 'Finish without applying?',
+            builder: (ctx) => Text(
+              '$pending ${pending == 1 ? 'choice' : 'choices'} will be '
+              'dropped. No files change.',
+              style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+            ),
+            footer: (ctx) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                WButton.primary(
+                  label: 'Finish',
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                ),
+                WButton.text(
+                  label: 'Keep it',
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                ),
+              ],
+            ),
+          );
+          if (sure != true) return;
+        }
+        await state.finishSession(s.id);
+    }
   }
 }

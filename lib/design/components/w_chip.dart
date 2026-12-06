@@ -74,6 +74,8 @@ class WChip extends StatelessWidget {
       checked: enabled ? selected : null,
       mixed: isPartial ? true : null,
       label: [label, ?count].join(', '),
+      // Children are hidden from TalkBack, so the action is given here.
+      onTap: onTap,
       excludeSemantics: true,
       child: child,
     );
@@ -171,6 +173,7 @@ class WChip extends StatelessWidget {
               Semantics(
                 button: true,
                 label: removeTooltip ?? 'Remove $label',
+                onTap: onRemove,
                 excludeSemantics: true,
                 child: Tooltip(
                   message: removeTooltip ?? 'Remove $label',

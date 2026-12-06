@@ -58,19 +58,26 @@ class WListRow extends StatelessWidget {
     final c = WColors.of(context);
     final titleColor = enabled ? c.ink : c.inkSubtle;
 
-    final trailingParts = <Widget>[
-      if (trailing != null)
-        trailing!
-      else ...[
-        if (value != null)
-          Text(
+    // With large text there's no room beside the title: the value
+    // moves underneath it instead of squeezing it.
+    final bigText = MediaQuery.textScalerOf(context).scale(1) >= 1.5;
+    final stackValue = value != null && trailing == null && bigText;
+    final valueText = value == null
+        ? null
+        : Text(
             value!,
             // Figures line up in mono; words ("Move to Trash") stay in Geist.
             style: (_hasDigit.hasMatch(value!)
                     ? WType.figures(WType.label)
                     : WType.label)
                 .copyWith(color: c.inkMuted, fontWeight: FontWeight.w400),
-          ),
+          );
+
+    final trailingParts = <Widget>[
+      if (trailing != null)
+        trailing!
+      else ...[
+        if (valueText != null && !stackValue) valueText,
         if (chevron)
           Padding(
             padding: const EdgeInsets.only(left: WSpace.xxs),
@@ -104,17 +111,18 @@ class WListRow extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    maxLines: 1,
+                    maxLines: bigText ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: WType.body.copyWith(color: titleColor),
                   ),
                   if (subtitle != null)
                     Text(
                       subtitle!,
-                      maxLines: 2,
+                      maxLines: stackValue ? 3 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: WType.caption.copyWith(color: c.inkMuted),
                     ),
+                  if (stackValue) valueText!,
                 ],
               ),
             ),
@@ -127,11 +135,15 @@ class WListRow extends StatelessWidget {
       ),
     );
 
-    if (onTap == null && onLongPress == null) {
-      return MergeSemantics(child: row);
-    }
-    return MergeSemantics(
-      child: Semantics(
+    // One node per row, read as a sentence. A row holding its own control
+    // (a switch, a ⋯ button) stays apart so that control can be reached.
+    Widget wrap(Widget child) => trailing == null
+        ? MergeSemantics(child: child)
+        : Semantics(container: true, child: child);
+
+    if (onTap == null && onLongPress == null) return wrap(row);
+    return wrap(
+      Semantics(
         button: true,
         enabled: enabled,
         child: WPressable(
