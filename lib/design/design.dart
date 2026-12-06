@@ -12,6 +12,7 @@ export 'components/w_card.dart';
 export 'components/w_chip.dart';
 export 'components/w_decision_badge.dart';
 export 'components/w_empty_state.dart';
+export 'components/w_file_type_icon.dart';
 export 'components/w_icon_button.dart';
 export 'components/w_list_row.dart';
 export 'components/w_pressable.dart';

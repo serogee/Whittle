@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:whittle/design/design.dart';
@@ -527,6 +528,46 @@ void main() {
       final shape = material.shape! as RoundedRectangleBorder;
       expect(shape.side.color, WColors.light.hairline);
       expect(shape.borderRadius, WRadius.mdAll);
+    });
+  });
+
+  group('TalkBack can press every control', () {
+    Future<void> expectTappable(WidgetTester tester, String label) async {
+      final node = tester.getSemantics(find.bySemanticsLabel(label));
+      expect(
+        node.getSemanticsData().hasAction(SemanticsAction.tap),
+        isTrue,
+        reason: '"$label" has no tap action',
+      );
+    }
+
+    testWidgets('icon button, chip, chip remove, button', (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(
+        kitApp(
+          Column(
+            children: [
+              WIconButton(
+                icon: Symbols.more_vert_rounded,
+                tooltip: 'More',
+                onPressed: () {},
+              ),
+              WChip(label: 'Images', onTap: () {}),
+              WChip(
+                label: 'Downloads',
+                onRemove: () {},
+                removeTooltip: 'Close Downloads',
+              ),
+              WButton.primary(label: 'Resume', onPressed: () {}),
+            ],
+          ),
+        ),
+      );
+      await expectTappable(tester, 'More');
+      await expectTappable(tester, 'Images');
+      await expectTappable(tester, 'Close Downloads');
+      await expectTappable(tester, 'Resume');
+      handle.dispose();
     });
   });
 }

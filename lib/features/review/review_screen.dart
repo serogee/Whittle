@@ -378,6 +378,8 @@ class _Tile extends StatelessWidget {
       button: true,
       label: label,
       hint: 'Tap to change the mark. Hold to open.',
+      onTap: item.applied ? null : onTap,
+      onLongPress: onLongPress,
       excludeSemantics: true,
       child: WPressable(
         borderRadius: WRadius.mdAll,
@@ -922,6 +924,7 @@ class _DockButton extends StatelessWidget {
     return Semantics(
       button: true,
       label: label,
+      onTap: onTap,
       excludeSemantics: true,
       child: WPressable(
         borderRadius: WRadius.pillAll,

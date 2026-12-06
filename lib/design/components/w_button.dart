@@ -162,6 +162,8 @@ class WButton extends StatelessWidget {
     );
 
     return Semantics(
+      // Its own node: inside a card the label and action stay separate.
+      container: true,
       button: true,
       enabled: _enabled,
       label: loading ? '$label, working' : null,

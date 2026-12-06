@@ -57,10 +57,13 @@ class WIconButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: Semantics(
+        container: true,
         button: true,
         enabled: enabled,
         selected: selected,
         label: tooltip,
+        // The glyph is hidden from TalkBack, so the action is given here.
+        onTap: enabled ? onPressed : null,
         excludeSemantics: true,
         child: SizedBox.square(
           dimension: WSize.target,

@@ -184,6 +184,7 @@ class _SegmentButton<T> extends StatelessWidget {
       selected: selected,
       inMutuallyExclusiveGroup: true,
       label: segment.label,
+      onTap: onTap,
       excludeSemantics: true,
       child: WPressable(
         onTap: onTap,

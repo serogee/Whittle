@@ -228,7 +228,7 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           WListRow(
             leading: const WRowIcon(Symbols.layers_rounded),
-            title: 'All sessions',
+            title: 'Cleanups in progress',
             value: state.sessions.isEmpty ? null : '${state.sessions.length}',
             chevron: true,
             onTap: () {
