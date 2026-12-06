@@ -69,11 +69,9 @@ class WhittleDatabase implements FileHashCache {
   }
 
   Future<Database> _open() async {
-    if (Platform.isWindows ||
-        Platform.isLinux ||
-        Platform.isMacOS ||
-        inMemory ||
-        pathOverride != null) {
+    // Desktop (and host-side tests) use the FFI build; on a phone the
+    // platform sqflite handles in-memory and custom paths itself.
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       if (!_ffiInitialized) {
         sqfliteFfiInit();
         _ffiInitialized = true;
