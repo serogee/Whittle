@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../data/whittle_database.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 import '../domain/session_engine.dart';
+import 'library_index.dart';
 
 class FolderTabState {
   FolderTabState({
@@ -78,8 +80,15 @@ class WhittleAppState extends ChangeNotifier {
     super.notifyListeners();
   }
 
+  /// Cached file index behind Home's suggestions.
+  late final LibraryIndex libraryIndex =
+      LibraryIndex(db: db, gateway: () => _gateway);
+
+  String? _accessSignature;
+
   @override
   void dispose() {
+    libraryIndex.dispose();
     themeModeListenable.dispose();
     super.dispose();
   }
@@ -112,10 +121,21 @@ class WhittleAppState extends ChangeNotifier {
     await refreshAccessAndData();
     isInitialized = true;
     notifyListeners();
+    unawaited(libraryIndex.load());
   }
 
   Future<void> refreshAccessAndData() async {
     accessStatus = await _gateway.getAccessStatus();
+    final signature = [
+      accessStatus.hasMediaAccess,
+      for (final l in accessStatus.locations) '${l.uri}:${l.isConnected}',
+    ].join('|');
+    // New or lost access changes what can be cleaned: rescan in the
+    // background. The first load is handled by initialize().
+    if (_accessSignature != null && signature != _accessSignature) {
+      unawaited(libraryIndex.refresh());
+    }
+    _accessSignature = signature;
     sessions = await db.loadSessionSummaries();
     movePresets = await db.loadMovePresets();
 
@@ -175,7 +195,11 @@ class WhittleAppState extends ChangeNotifier {
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
     folderTabs.clear();
     activeTabIndex = 0;
+    // Sample and real files never share an index.
+    _accessSignature = null;
+    await libraryIndex.reset();
     await refreshAccessAndData();
+    unawaited(libraryIndex.refresh());
   }
 
   Future<bool> requestMediaPermissions() async {
@@ -401,6 +425,16 @@ class WhittleAppState extends ChangeNotifier {
     );
     await refreshSessions();
     return session;
+  }
+
+  /// After an apply: refresh session cards and drop removed or moved files
+  /// from the index so Home stops suggesting them.
+  Future<void> afterApply(CleanupSession session) async {
+    await refreshSessions();
+    unawaited(libraryIndex.removeUris([
+      for (final i in session.items)
+        if (i.applied && i.decision != DecisionType.keep) i.file.uri,
+    ]));
   }
 
   Future<void> refreshSessions() async {

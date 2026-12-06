@@ -95,14 +95,16 @@ class WhittleDatabase {
       onCreate: (db, version) async {
         await _createV1(db);
         await _upgradeToV2(db);
+        await _upgradeToV3(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
+        if (oldVersion < 3) await _upgradeToV3(db);
       },
     );
   }
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
@@ -229,6 +231,150 @@ class WhittleDatabase {
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  /// v3: a cached index of every accessible file, so Home can show
+  /// suggestion counts instantly instead of rescanning storage.
+  Future<void> _upgradeToV3(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS library_files (
+          uri TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          ext TEXT NOT NULL,
+          parent_path TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          modified_at INTEGER NOT NULL,
+          category TEXT NOT NULL,
+          file_json TEXT NOT NULL
+        )
+      ''');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_category ON library_files(category)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_modified ON library_files(modified_at)',
+      );
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS library_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT
+        )
+      ''');
+    });
+  }
+
+  // ---------------- Library index ----------------
+
+  /// Replaces the whole index in one transaction.
+  Future<void> replaceLibrary(List<FileEntry> files, DateTime indexedAt) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('library_files');
+      var batch = txn.batch();
+      var pending = 0;
+      for (final f in files) {
+        if (f.isDirectory) continue;
+        batch.insert(
+          'library_files',
+          {
+            'uri': f.uri,
+            'name': f.name,
+            'ext': f.extension.toLowerCase(),
+            'parent_path': f.parentPath,
+            'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
+            'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+            'category': f.category.name,
+            'file_json': jsonEncode(f.toJson()),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        if (++pending == 500) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      await batch.commit(noResult: true);
+      await txn.insert(
+        'library_meta',
+        {'key': 'indexed_at', 'value': '${indexedAt.millisecondsSinceEpoch}'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  Future<DateTime?> libraryIndexedAt() async {
+    final db = await database;
+    final rows = await db.query('library_meta',
+        where: 'key = ?', whereArgs: ['indexed_at'], limit: 1);
+    if (rows.isEmpty) return null;
+    final ms = int.tryParse((rows.first['value'] as String?) ?? '');
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> clearLibrary() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('library_files');
+      await txn.delete('library_meta', where: 'key = ?', whereArgs: ['indexed_at']);
+    });
+  }
+
+  Future<void> removeLibraryUris(Iterable<String> uris) async {
+    final list = uris.toList();
+    if (list.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final u in list) {
+      batch.delete('library_files', where: 'uri = ?', whereArgs: [u]);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Count and total size of indexed files matching [where].
+  Future<({int count, int bytes})> libraryAggregate(
+    String where,
+    List<Object?> args,
+  ) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS b '
+      'FROM library_files WHERE $where',
+      args,
+    );
+    final row = rows.first;
+    return (
+      count: (row['c'] as num?)?.toInt() ?? 0,
+      bytes: (row['b'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<List<FileEntry>> libraryFiles({
+    String where = '1 = 1',
+    List<Object?> args = const [],
+    String orderBy = 'modified_at DESC',
+    int? limit,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'library_files',
+      columns: ['file_json'],
+      where: where,
+      whereArgs: args,
+      orderBy: orderBy,
+      limit: limit,
+    );
+    final out = <FileEntry>[];
+    for (final r in rows) {
+      try {
+        out.add(FileEntry.fromJson(
+            jsonDecode(r['file_json'] as String) as Map<String, dynamic>));
+      } catch (_) {
+        // A corrupt row is skipped; the next index refresh replaces it.
+      }
+    }
+    return out;
   }
 
   Future<void> close() async {
