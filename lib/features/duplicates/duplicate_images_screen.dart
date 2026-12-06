@@ -1,16 +1,19 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
+import '../../design/design.dart';
+import '../../data/storage_gateway.dart';
 import '../../domain/duplicate_scanner.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
-import '../../theme/whittle_tokens.dart';
 import '../../widgets/file_thumbnail.dart';
-import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../review/final_review_screen.dart';
 
+/// Finds photos that are exact copies, then lets the user pick which
+/// copies go. The scan starts on open; nothing is selected until the user
+/// says so, and the oldest copy in each group is marked as the original.
 class DuplicateImagesScreen extends StatefulWidget {
   const DuplicateImagesScreen({super.key});
 
@@ -18,20 +21,22 @@ class DuplicateImagesScreen extends StatefulWidget {
   State<DuplicateImagesScreen> createState() => _DuplicateImagesScreenState();
 }
 
+enum _Phase { scanning, stopped, results }
+
 class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
-  String? _scanLocationUri; // null = all accessible locations
-  String _scanLocationLabel = 'All accessible locations';
-  bool _scanning = false;
-  bool _hasScanned = false;
-  DuplicateScanProgress _progress = const DuplicateScanProgress(
-    stage: 'Ready to scan',
-    processed: 0,
-    total: 1,
-    groupsFound: 0,
-  );
+  _Phase _phase = _Phase.scanning;
+  StorageLocation? _where; // null: everywhere Whittle can see
+  DuplicateScanProgress? _progress;
   DuplicateScanToken? _token;
   List<DuplicateGroup> _groups = const [];
-  final Set<String> _selectedFileIds = {};
+  final Set<String> _selected = {};
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scan());
+  }
 
   @override
   void dispose() {
@@ -39,439 +44,533 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     super.dispose();
   }
 
-  Future<void> _startScan(WhittleAppState state) async {
+  Future<void> _scan() async {
+    final state = WhittleScope.read(context);
     _token?.cancel();
     final token = DuplicateScanToken();
     setState(() {
       _token = token;
-      _scanning = true;
-      _hasScanned = false;
+      _phase = _Phase.scanning;
+      _progress = null;
       _groups = const [];
-      _selectedFileIds.clear();
-      _progress = const DuplicateScanProgress(
-        stage: 'Listing accessible images',
-        processed: 0,
-        total: 1,
-        groupsFound: 0,
-      );
+      _selected.clear();
     });
 
-    final candidates = _scanLocationUri == null
-        ? await state.gateway.listAllAccessibleFiles(excludeProtected: true)
-        : await state.gateway.listDirectory(
-            _scanLocationUri!,
-            recursive: true,
-            excludeProtected: true,
-          );
-
-    final scanner = DuplicateScanner(state.gateway);
-    final groups = await scanner.scan(
-      candidates: candidates,
-      cancelToken: token,
-      onProgress: (p) {
-        if (mounted) setState(() => _progress = p);
-      },
-    );
-
-    if (!mounted) return;
+    List<DuplicateGroup> groups = const [];
+    try {
+      final files = _where == null
+          ? await state.gateway.listAllAccessibleFiles(excludeProtected: true)
+          : await state.gateway.listDirectory(
+              _where!.uri,
+              recursive: true,
+              excludeProtected: true,
+            );
+      if (token.isCancelled) return;
+      groups = await DuplicateScanner(state.gateway, cache: state.db).scan(
+        candidates: files,
+        cancelToken: token,
+        onProgress: (p) {
+          if (mounted && !token.isCancelled) setState(() => _progress = p);
+        },
+      );
+    } catch (e) {
+      debugPrint('Duplicate scan failed: $e');
+    }
+    if (!mounted || token.isCancelled) return;
     setState(() {
-      _scanning = false;
-      _hasScanned = !token.isCancelled;
-      _groups = token.isCancelled ? const [] : groups;
+      _groups = groups;
+      _phase = _Phase.results;
     });
   }
 
-  void _cancelScan() {
+  void _stop() {
     _token?.cancel();
-    setState(() {
-      _scanning = false;
-    });
+    setState(() => _phase = _Phase.stopped);
   }
 
-  Future<void> _sendToFinalReview(
-    BuildContext context,
-    WhittleAppState state,
-  ) async {
-    final selectedFiles = <FileEntry>[];
-    bool anyWholeGroupSelected = false;
-
-    for (final group in _groups) {
-      int selectedInGroup = 0;
-      for (final file in group.files) {
-        if (_selectedFileIds.contains(file.id)) {
-          selectedFiles.add(file);
-          selectedInGroup++;
-        }
-      }
-      if (selectedInGroup == group.files.length) {
-        anyWholeGroupSelected = true;
-      }
-    }
-
-    if (selectedFiles.isEmpty) return;
-
-    if (anyWholeGroupSelected) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('All copies selected'),
-          content: const Text(
-            'You selected every copy in at least one duplicate group. Confirm you want to queue the entire group for deletion in Final Review.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Go back'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Continue to Final Review'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return;
-    }
-
-    var session = await state.createSession(
-      title: 'Duplicate Images',
-      subtitle: '${selectedFiles.length} exact copies selected',
-      files: selectedFiles,
-    );
-
-    // Queue all selected copies as pending Discard decisions.
-    for (final item in session.items) {
-      session = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-        session: session,
-        itemId: item.itemId,
-        newDecision: DecisionType.discard,
-        recordUndo: false,
-      );
-    }
-    await state.refreshSessions();
-    if (!context.mounted) return;
-
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FinalReviewScreen(sessionId: session.id),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.whittle;
-    final state = WhittleScope.of(context);
+  Future<void> _chooseWhere() async {
+    final state = WhittleScope.read(context);
     final locations = state.accessStatus.locations;
-
-    int selectedBytes = 0;
-    for (final g in _groups) {
-      for (final f in g.files) {
-        if (_selectedFileIds.contains(f.id)) selectedBytes += f.sizeBytes;
-      }
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Duplicate Images'),
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.back),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-      ),
-      body: Column(
+    final picked = await showWBottomSheet<Object>(
+      context: context,
+      title: 'Where to look',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          // Location selector & Start button
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: WhittleGroupedCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('SCAN LOCATION', style: WhittleTextStyles.caption(p)),
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        ChoiceChip(
-                          label: const Text('All locations'),
-                          selected: _scanLocationUri == null,
-                          onSelected: _scanning
-                              ? null
-                              : (_) => setState(() {
-                                    _scanLocationUri = null;
-                                    _scanLocationLabel =
-                                        'All accessible locations';
-                                  }),
-                        ),
-                        for (final loc in locations) ...[
-                          const SizedBox(width: 8),
-                          ChoiceChip(
-                            label: Text(loc.label),
-                            selected: _scanLocationUri == loc.uri,
-                            onSelected: _scanning
-                                ? null
-                                : (_) => setState(() {
-                                      _scanLocationUri = loc.uri;
-                                      _scanLocationLabel = loc.label;
-                                    }),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Byte-identical matching (size → SHA-256 → byte verify)',
-                          style: WhittleTextStyles.meta(p),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      WhittlePillButton(
-                        label: _scanning ? 'Cancel' : 'Scan',
-                        variant: _scanning
-                            ? WhittleButtonVariant.secondary
-                            : WhittleButtonVariant.primary,
-                        compact: true,
-                        onTap: _scanning
-                            ? _cancelScan
-                            : () => _startScan(state),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+          WListRow(
+            leading: const WRowIcon(Symbols.devices_rounded),
+            title: 'Everywhere',
+            subtitle: 'All photos Whittle can see',
+            trailing: _where == null ? const _Tick() : null,
+            onTap: () => Navigator.of(ctx).pop('all'),
           ),
-
-          Expanded(
-            child: _scanning
-                ? _buildScanningView(p)
-                : !_hasScanned
-                    ? _buildReadyView(p)
-                    : _groups.isEmpty
-                        ? _buildNoDuplicatesView(p)
-                        : _buildGroupsList(p, state),
-          ),
-
-          if (_selectedFileIds.isNotEmpty)
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                child: WhittlePillButton(
-                  label:
-                      'Send ${_selectedFileIds.length} to Final Review (${formatBytes(selectedBytes)})',
-                  expanded: true,
-                  onTap: () => _sendToFinalReview(context, state),
-                ),
-              ),
+          for (final loc in locations)
+            WListRow(
+              leading: const WRowIcon(Symbols.folder_rounded),
+              title: loc.label,
+              subtitle: loc.displayPath,
+              trailing: _where?.uri == loc.uri ? const _Tick() : null,
+              onTap: () => Navigator.of(ctx).pop(loc),
             ),
         ],
       ),
     );
+    if (picked == null || !mounted) return;
+    final next = picked is StorageLocation ? picked : null;
+    if (next?.uri == _where?.uri) return;
+    setState(() => _where = next);
+    await _scan();
   }
 
-  Widget _buildReadyView(WhittlePalette p) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
+  void _toggle(FileEntry f) => setState(() {
+        if (!_selected.remove(f.id)) _selected.add(f.id);
+      });
+
+  /// Everything but the oldest copy in each group.
+  void _selectExtras() => setState(() {
+        _selected
+          ..clear()
+          ..addAll([
+            for (final g in _groups)
+              for (final f in g.files.skip(1)) f.id,
+          ]);
+      });
+
+  Future<void> _review() async {
+    if (_sending) return;
+    final state = WhittleScope.read(context);
+    final files = [
+      for (final g in _groups)
+        for (final f in g.files)
+          if (_selected.contains(f.id)) f,
+    ];
+    if (files.isEmpty) return;
+
+    final wholeGroups = _groups
+        .where((g) => g.files.every((f) => _selected.contains(f.id)))
+        .length;
+    if (wholeGroups > 0) {
+      final go = await showWBottomSheet<bool>(
+        context: context,
+        title: 'No copy would be left',
+        builder: (ctx) => Text(
+          wholeGroups == 1
+              ? 'Every copy of one photo is selected. If you discard them '
+                    'all, that photo is gone.'
+              : 'Every copy of $wholeGroups photos is selected. If you '
+                    'discard them all, those photos are gone.',
+          style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+        ),
+        footer: (ctx) => Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const WhittleBirdMascot(
-              mood: WhittleBirdMood.idle,
-              size: 132,
-              caption: 'Ready to hunt exact copies.',
+            WButton.primary(
+              label: 'Keep one of each',
+              expand: true,
+              onPressed: () => Navigator.of(ctx).pop(false),
             ),
-            const SizedBox(height: 14),
-            Text(
-              'Ready to scan $_scanLocationLabel',
-              style: WhittleTextStyles.sectionTitle(p),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Finds exact byte-identical image copies even when filenames differ. Nothing is pre-selected.',
-              style: WhittleTextStyles.meta(p),
-              textAlign: TextAlign.center,
+            WButton.text(
+              label: 'Discard them all',
+              expand: true,
+              onPressed: () => Navigator.of(ctx).pop(true),
             ),
           ],
         ),
-      ),
-    );
-  }
+      );
+      if (!mounted || go == null) return;
+      if (!go) {
+        // Leave the oldest of each fully selected group.
+        setState(() {
+          for (final g in _groups) {
+            if (g.files.every((f) => _selected.contains(f.id))) {
+              _selected.remove(g.files.first.id);
+            }
+          }
+        });
+        return;
+      }
+    }
 
-  Widget _buildScanningView(WhittlePalette p) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const WhittleBirdMascot(
-              mood: WhittleBirdMood.peck,
-              size: 132,
-              caption: 'Pecking byte-for-byte…',
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: 220,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(
-                  value: _progress.fraction > 0 ? _progress.fraction : null,
-                  minHeight: 6,
-                  backgroundColor: p.surfaceSecondary,
-                  color: p.move,
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              _progress.stage,
-              style: WhittleTextStyles.bodyStrong(p),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${_progress.processed} / ${_progress.total} · ${_progress.groupsFound} duplicate groups found',
-              style: WhittleTextStyles.meta(p),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildNoDuplicatesView(WhittlePalette p) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const WhittleBirdMascot(
-              mood: WhittleBirdMood.happy,
-              size: 128,
-              caption: 'Spotless! Every image is unique.',
-            ),
-            const SizedBox(height: 12),
-            Text('No exact duplicate images found',
-                style: WhittleTextStyles.sectionTitle(p)),
-            const SizedBox(height: 6),
-            Text(
-              'Every accessible image in $_scanLocationLabel is byte-unique.',
-              style: WhittleTextStyles.meta(p),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildGroupsList(WhittlePalette p, WhittleAppState state) {
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-      itemCount: _groups.length,
-      separatorBuilder: (context, index) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final group = _groups[index];
-        return WhittleGroupedCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      '${group.files.length} identical copies',
-                      style: WhittleTextStyles.bodyStrong(p),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '${formatBytes(group.sizeBytes)} each',
-                      style: WhittleTextStyles.meta(p),
-                    ),
-                  ],
-                ),
-              ),
-              Divider(height: 1, color: p.hairline),
-              for (int i = 0; i < group.files.length; i++) ...[
-                if (i > 0) Divider(height: 1, color: p.hairline),
-                _buildCopyRow(p, state, group.files[i]),
-              ],
-            ],
-          ),
+    setState(() => _sending = true);
+    try {
+      var session = await state.createSession(
+        title: 'Duplicate photos',
+        subtitle: '${files.length} ${files.length == 1 ? 'copy' : 'copies'}',
+        files: files,
+      );
+      for (final item in session.items) {
+        session = await state.sessionEngine.updatePendingDecisionFromFinalReview(
+          session: session,
+          itemId: item.itemId,
+          newDecision: DecisionType.discard,
+          recordUndo: false,
         );
-      },
-    );
+      }
+      await state.refreshSessions();
+      if (!mounted) return;
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => FinalReviewScreen(sessionId: session.id),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
-  Widget _buildCopyRow(
-    WhittlePalette p,
-    WhittleAppState state,
-    FileEntry file,
-  ) {
-    final selected = _selectedFileIds.contains(file.id);
-    return WhittlePressable(
-      pressedScale: 0.985,
-      onTap: () => setState(() {
-        if (selected) {
-          _selectedFileIds.remove(file.id);
-        } else {
-          _selectedFileIds.add(file.id);
-        }
-      }),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final state = WhittleScope.of(context);
+    final canChoose = state.accessStatus.locations.isNotEmpty;
+
+    final body = switch (_phase) {
+      _Phase.scanning => _Scanning(progress: _progress, onStop: _stop),
+      _Phase.stopped => WEmptyState(
+          message: 'Scan stopped.',
+          actionLabel: 'Scan again',
+          onAction: _scan,
+        ),
+      _Phase.results when _groups.isEmpty => _NoCopies(
+          where: _where?.label,
+          onDone: () => Navigator.of(context).maybePop(),
+        ),
+      _Phase.results => _Results(
+          groups: _groups,
+          selected: _selected,
+          onToggle: _toggle,
+          onSelectExtras: _selectExtras,
+          onClear: () => setState(_selected.clear),
+        ),
+    };
+
+    var selectedBytes = 0;
+    for (final g in _groups) {
+      for (final f in g.files) {
+        if (_selected.contains(f.id)) selectedBytes += f.sizeBytes;
+      }
+    }
+
+    return Scaffold(
+      backgroundColor: c.paper,
+      body: SafeArea(
+        child: Column(
           children: [
-            Icon(
-              selected
-                  ? CupertinoIcons.checkmark_circle_fill
-                  : CupertinoIcons.circle,
-              color: selected ? p.discard : p.inkTertiary,
-              size: 22,
-            ),
-            const SizedBox(width: 12),
-            FileThumbnail(
-              entry: file,
-              gateway: state.gateway,
-              size: 46,
-              borderRadius: 10,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Padding(
+              padding: const EdgeInsets.all(WSpace.xxs),
+              child: Row(
                 children: [
-                  Text(
-                    file.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: WhittleTextStyles.bodyStrong(p),
+                  WIconButton(
+                    icon: Symbols.arrow_back_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
                   ),
-                  Text(
-                    file.parentPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: WhittleTextStyles.meta(p),
+                  const SizedBox(width: WSpace.xxs),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Duplicate photos',
+                          style: WType.title.copyWith(color: c.ink),
+                        ),
+                        Text(
+                          _where?.label ?? 'Everywhere',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: WType.caption.copyWith(color: c.inkMuted),
+                        ),
+                      ],
+                    ),
                   ),
+                  if (canChoose)
+                    WIconButton(
+                      icon: Symbols.tune_rounded,
+                      tooltip: 'Where to look',
+                      onPressed: _chooseWhere,
+                    ),
                 ],
               ),
             ),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: WMotion.duration(context, WDurations.page),
+                switchInCurve: WCurves.standard,
+                switchOutCurve: WCurves.standard,
+                child: KeyedSubtree(
+                  key: ValueKey('$_phase${_groups.isEmpty}'),
+                  child: body,
+                ),
+              ),
+            ),
+            if (_phase == _Phase.results && _selected.isNotEmpty)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  border: Border(top: BorderSide(color: c.hairline)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    WSpace.gutter,
+                    WSpace.sm,
+                    WSpace.gutter,
+                    WSpace.sm,
+                  ),
+                  child: WButton.primary(
+                    label:
+                        'Review ${_selected.length} '
+                        '${_selected.length == 1 ? 'copy' : 'copies'} · '
+                        '${formatBytes(selectedBytes)}',
+                    expand: true,
+                    loading: _sending,
+                    onPressed: _review,
+                  ),
+                ),
+              ),
           ],
         ),
       ),
     );
   }
+}
+
+class _Scanning extends StatelessWidget {
+  const _Scanning({required this.progress, required this.onStop});
+
+  final DuplicateScanProgress? progress;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final p = progress;
+    final counting = p != null && p.total > 1;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(WSpace.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const WhittleBirdMascot(mood: WhittleBirdMood.peck, size: 120),
+            const SizedBox(height: WSpace.lg),
+            Text(
+              'Looking for copies…',
+              style: WType.title.copyWith(color: c.ink),
+            ),
+            const SizedBox(height: WSpace.md),
+            SizedBox(
+              width: 220,
+              child: WProgressBar(
+                value: counting ? p.fraction : null,
+                semanticLabel: 'Checking photos',
+              ),
+            ),
+            const SizedBox(height: WSpace.xs),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                counting
+                    ? '${p.processed} of ${p.total} photos checked'
+                    : 'Gathering photos',
+                style: WType.figures(WType.caption).copyWith(
+                  color: c.inkMuted,
+                ),
+              ),
+            ),
+            const SizedBox(height: WSpace.lg),
+            WButton.text(label: 'Stop', onPressed: onStop),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NoCopies extends StatelessWidget {
+  const _NoCopies({required this.where, required this.onDone});
+
+  final String? where;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(WSpace.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const WhittleBirdMascot(mood: WhittleBirdMood.happy, size: 120),
+            const SizedBox(height: WSpace.lg),
+            Text('No copies found', style: WType.title.copyWith(color: c.ink)),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              where == null
+                  ? 'Every photo is one of a kind.'
+                  : 'Every photo in $where is one of a kind.',
+              textAlign: TextAlign.center,
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.lg),
+            WButton.secondary(label: 'Done', onPressed: onDone),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Results extends StatelessWidget {
+  const _Results({
+    required this.groups,
+    required this.selected,
+    required this.onToggle,
+    required this.onSelectExtras,
+    required this.onClear,
+  });
+
+  final List<DuplicateGroup> groups;
+  final Set<String> selected;
+  final ValueChanged<FileEntry> onToggle;
+  final VoidCallback onSelectExtras;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final gateway = WhittleScope.of(context).gateway;
+    var extras = 0;
+    var extraBytes = 0;
+    for (final g in groups) {
+      extras += g.files.length - 1;
+      extraBytes += g.sizeBytes * (g.files.length - 1);
+    }
+    final allExtrasSelected = selected.length == extras &&
+        groups.every(
+          (g) => g.files.skip(1).every((f) => selected.contains(f.id)),
+        );
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.gutter,
+        WSpace.sm,
+        WSpace.gutter,
+        WSpace.lg,
+      ),
+      children: [
+        Text(
+          '${formatBytes(extraBytes)} in extra copies',
+          style: WType.display.copyWith(
+            color: c.ink,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: WSpace.xxs),
+        Text(
+          groups.length == 1
+              ? 'One photo is saved more than once. The oldest copy is '
+                    'marked Original.'
+              : '${groups.length} photos are saved more than once. The '
+                    'oldest copy of each is marked Original.',
+          style: WType.body.copyWith(color: c.inkMuted),
+        ),
+        const SizedBox(height: WSpace.sm),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: allExtrasSelected
+              ? WButton.secondary(label: 'Clear selection', onPressed: onClear)
+              : WButton.secondary(
+                  label: 'Select every extra copy',
+                  icon: Symbols.done_all_rounded,
+                  onPressed: onSelectExtras,
+                ),
+        ),
+        const SizedBox(height: WSpace.lg),
+        for (final g in groups) ...[
+          WSectionHeader(
+            title: '${g.files.length} copies',
+            value: '${formatBytes(g.sizeBytes)} each',
+            padding: const EdgeInsets.only(bottom: WSpace.xs),
+          ),
+          WCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                for (var i = 0; i < g.files.length; i++)
+                  _CopyRow(
+                    file: g.files[i],
+                    original: i == 0,
+                    selected: selected.contains(g.files[i].id),
+                    gateway: gateway,
+                    onTap: () => onToggle(g.files[i]),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: WSpace.lg),
+        ],
+      ],
+    );
+  }
+}
+
+class _CopyRow extends StatelessWidget {
+  const _CopyRow({
+    required this.file,
+    required this.original,
+    required this.selected,
+    required this.gateway,
+    required this.onTap,
+  });
+
+  final FileEntry file;
+  final bool original;
+  final bool selected;
+  final StorageGateway gateway;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Semantics(
+      selected: selected,
+      child: ColoredBox(
+        color: selected ? c.discardTint : Colors.transparent,
+        child: WListRow(
+          leading: WRowThumbnail(
+            child: FileThumbnail(
+              entry: file,
+              gateway: gateway,
+              size: WSize.leading,
+              borderRadius: 0,
+            ),
+          ),
+          title: file.name,
+          subtitle: [
+            if (original) 'Original',
+            file.parentPath,
+            formatShortDate(file.modifiedAt),
+          ].join(' · '),
+          trailing: Icon(
+            selected
+                ? Symbols.check_circle_rounded
+                : Symbols.radio_button_unchecked_rounded,
+            fill: selected ? 1 : 0,
+            color: selected ? c.discard : c.inkSubtle,
+          ),
+          onTap: onTap,
+        ),
+      ),
+    );
+  }
+}
+
+class _Tick extends StatelessWidget {
+  const _Tick();
+
+  @override
+  Widget build(BuildContext context) =>
+      Icon(Symbols.check_rounded, color: WColors.of(context).ink);
 }

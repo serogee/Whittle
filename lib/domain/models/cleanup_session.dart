@@ -504,3 +504,43 @@ class DuplicateGroup {
   final int sizeBytes;
   final List<FileEntry> files;
 }
+
+/// Lightweight per-session counts for lists and the Home resume card. Built by
+/// one aggregate query, so it never decodes every item of every session.
+class SessionSummary {
+  const SessionSummary({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.updatedAt,
+    required this.currentIndex,
+    required this.totalCount,
+    required this.reviewedCount,
+    required this.discardCount,
+    required this.discardBytes,
+    required this.moveCount,
+    required this.keepCount,
+    required this.issueCount,
+    this.kind,
+    this.previewFiles = const [],
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final DateTime updatedAt;
+  final int currentIndex;
+  final String? kind;
+  final int totalCount;
+  final int reviewedCount;
+  final int discardCount;
+  final int discardBytes;
+  final int moveCount;
+  final int keepCount;
+  final int issueCount;
+  final List<FileEntry> previewFiles;
+
+  int get pendingCount => discardCount + moveCount + keepCount;
+  double get progress => totalCount == 0 ? 0 : reviewedCount / totalCount;
+  bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
+}
