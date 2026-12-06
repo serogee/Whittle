@@ -885,6 +885,13 @@ class WhittleDatabase {
     );
   }
 
+  Future<String?> loadSetting(String key) async {
+    final db = await database;
+    final rows = await db.query('settings',
+        columns: ['value'], where: 'key = ?', whereArgs: [key], limit: 1);
+    return rows.isEmpty ? null : rows.first['value'] as String?;
+  }
+
   Future<void> saveSetting(String key, String value) async {
     final db = await database;
     await db.insert(

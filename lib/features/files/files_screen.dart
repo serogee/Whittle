@@ -10,7 +10,7 @@ import '../../theme/whittle_tokens.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_primitives.dart';
 import '../../widgets/whittle_rive_art.dart';
-import '../review/gallery_review_screen.dart';
+import '../review/review_screen.dart';
 import 'file_preview_screen.dart';
 
 class FilesScreen extends StatefulWidget {
@@ -734,7 +734,7 @@ class _FilesScreenState extends State<FilesScreen> {
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => GalleryReviewScreen(sessionId: session.id),
+        builder: (_) => ReviewScreen(sessionId: session.id),
       ),
     );
     state.restoreTabById(tab.id);
