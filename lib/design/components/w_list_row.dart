@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../tokens.dart';
+import 'w_bottom_sheet.dart';
 import 'w_pressable.dart';
 
 /// A list row: leading icon or thumbnail, title, optional subtitle, and a
@@ -66,9 +67,9 @@ class WListRow extends StatelessWidget {
             value!,
             // Figures line up in mono; words ("Move to Trash") stay in Geist.
             style: (_hasDigit.hasMatch(value!)
-                    ? WType.figures(WType.body)
-                    : WType.body)
-                .copyWith(color: c.inkMuted),
+                    ? WType.figures(WType.label)
+                    : WType.label)
+                .copyWith(color: c.inkMuted, fontWeight: FontWeight.w400),
           ),
         if (chevron)
           Padding(
@@ -85,8 +86,9 @@ class WListRow extends StatelessWidget {
     final row = ConstrainedBox(
       constraints: BoxConstraints(minHeight: subtitle == null ? 56 : 72),
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: WSpace.gutter,
+        padding: EdgeInsets.symmetric(
+          // Inside a sheet the body already has the side padding.
+          horizontal: WSheetInset.of(context) ? 0 : WSpace.gutter,
           vertical: WSpace.xs,
         ),
         child: Row(

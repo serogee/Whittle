@@ -70,7 +70,7 @@ class SuggestionRules {
   static final SuggestionRule screenshots = SuggestionRule(
     id: 'screenshots',
     title: 'Screenshots',
-    blurb: 'Most are only useful for a day',
+    blurb: 'Rarely needed for long',
     orderBy: 'modified_at ASC',
     where: (_) => "category IN ('images', 'animatedImages') AND "
         '${_segmentSql(_screenshotDirs)}',
@@ -119,7 +119,7 @@ class SuggestionRules {
   static final SuggestionRule installers = SuggestionRule(
     id: 'installers',
     title: 'App installers',
-    blurb: 'Not needed once an app is installed',
+    blurb: 'Done once installed',
     orderBy: 'size_bytes DESC',
     where: (_) => "category = 'appPackages'",
     whereArgs: (_) => const [],

@@ -128,9 +128,11 @@ class WBottomSheet extends StatelessWidget {
                 ),
               ),
             Flexible(
-              child: scrollable
-                  ? SingleChildScrollView(padding: bodyPadding, child: child)
-                  : Padding(padding: bodyPadding, child: child),
+              child: WSheetInset(
+                child: scrollable
+                    ? SingleChildScrollView(padding: bodyPadding, child: child)
+                    : Padding(padding: bodyPadding, child: child),
+              ),
             ),
             if (footer != null)
               DecoratedBox(
@@ -155,6 +157,18 @@ class WBottomSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Marks content that already sits inside the sheet's side padding, so
+/// list rows in it don't add their own and line up with the title.
+class WSheetInset extends InheritedWidget {
+  const WSheetInset({super.key, required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<WSheetInset>() != null;
+
+  @override
+  bool updateShouldNotify(WSheetInset oldWidget) => false;
 }
 
 /// 36 × 4 drag handle in a 24dp band at the top of a sheet.
