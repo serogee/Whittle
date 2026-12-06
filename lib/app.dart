@@ -24,28 +24,38 @@ class WhittleApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // MaterialApp rebuilds only when the theme changes. Everything else
+    // listens through WhittleScope below the Navigator.
     return WhittleScope(
       state: appState,
-      child: AnimatedBuilder(
-        animation: appState,
-        builder: (context, _) {
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: appState.themeModeListenable,
+        builder: (context, mode, _) {
           return MaterialApp(
             title: 'Whittle',
             debugShowCheckedModeBanner: false,
             theme: WhittleTheme.light(),
             darkTheme: WhittleTheme.dark(),
-            themeMode: appState.themeMode,
-            home: !appState.isInitialized
-                ? const _BootSplash()
-                : (!appState.settings.onboardingCompleted
-                    ? const OnboardingScreen()
-                    : (!appState.accessStatus.hasAnyAccess
-                        ? const StorageAccessScreen()
-                        : const _WhittleShell())),
+            themeMode: mode,
+            home: const _RootGate(),
           );
         },
       ),
     );
+  }
+}
+
+/// Picks the first screen from app state: splash, onboarding, access or shell.
+class _RootGate extends StatelessWidget {
+  const _RootGate();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = WhittleScope.of(context);
+    if (!state.isInitialized) return const _BootSplash();
+    if (!state.settings.onboardingCompleted) return const OnboardingScreen();
+    if (!state.accessStatus.hasAnyAccess) return const StorageAccessScreen();
+    return const _WhittleShell();
   }
 }
 

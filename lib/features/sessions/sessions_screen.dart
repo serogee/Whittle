@@ -125,7 +125,7 @@ class SessionsScreen extends StatelessWidget {
   Future<void> _handleFinish(
     BuildContext context,
     WhittleAppState state,
-    CleanupSession session,
+    SessionSummary session,
   ) async {
     final p = context.whittle;
     if (session.pendingCount == 0) {
@@ -190,7 +190,7 @@ class _SessionCard extends StatelessWidget {
     required this.onFinish,
   });
 
-  final CleanupSession session;
+  final SessionSummary session;
   final VoidCallback onResume;
   final VoidCallback onReviewChanges;
   final VoidCallback onFinish;
@@ -198,11 +198,9 @@ class _SessionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.whittle;
-    final total = session.items.length;
-    final reviewed = session.items
-        .where((i) => i.applied || i.decision != DecisionType.unmarked)
-        .length;
-    final progress = total == 0 ? 0.0 : reviewed / total;
+    final total = session.totalCount;
+    final reviewed = session.reviewedCount;
+    final progress = session.progress;
 
     return WhittlePressable(
       pressedScale: 0.985,
@@ -255,21 +253,21 @@ class _SessionCard extends StatelessWidget {
               children: [
                 _statChip(
                   p,
-                  '${session.pendingMoves.length} Move',
+                  '${session.moveCount} Move',
                   p.move,
                   p.moveSoft,
                 ),
                 const SizedBox(width: 6),
                 _statChip(
                   p,
-                  '${session.pendingDiscards.length} Discard',
+                  '${session.discardCount} Discard',
                   p.discard,
                   p.discardSoft,
                 ),
                 const SizedBox(width: 6),
                 _statChip(
                   p,
-                  '${session.pendingKeeps.length} Keep',
+                  '${session.keepCount} Keep',
                   p.keep,
                   p.keepSoft,
                 ),
