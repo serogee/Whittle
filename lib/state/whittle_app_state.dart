@@ -34,6 +34,8 @@ class FolderTabState {
   double scrollOffset;
   List<FileEntry> entries = const [];
   bool isLoading = false;
+  int loadGeneration = 0;
+  String? loadError;
   String searchQuery = '';
   final Set<String> selectedUris = {};
 }
@@ -61,10 +63,26 @@ class WhittleAppState extends ChangeNotifier {
     isDemoMode: false,
   );
   WhittleSettingsData settings = const WhittleSettingsData();
-  List<CleanupSession> sessions = const [];
+  List<SessionSummary> sessions = const [];
   List<MovePreset> movePresets = const [];
   final List<FolderTabState> folderTabs = [];
   int activeTabIndex = 0;
+
+  /// Drives MaterialApp's themeMode without rebuilding the app on every change.
+  final ValueNotifier<ThemeMode> themeModeListenable =
+      ValueNotifier(ThemeMode.system);
+
+  @override
+  void notifyListeners() {
+    themeModeListenable.value = themeMode;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    themeModeListenable.dispose();
+    super.dispose();
+  }
 
   ThemeMode get themeMode {
     switch (settings.themeMode) {
@@ -98,7 +116,7 @@ class WhittleAppState extends ChangeNotifier {
 
   Future<void> refreshAccessAndData() async {
     accessStatus = await _gateway.getAccessStatus();
-    sessions = await db.loadAllSessions();
+    sessions = await db.loadSessionSummaries();
     movePresets = await db.loadMovePresets();
 
     if (movePresets.isEmpty && _gateway.isDemoMode) {
@@ -122,7 +140,10 @@ class WhittleAppState extends ChangeNotifier {
     // Verify availability of every move preset
     final checkedPresets = <MovePreset>[];
     for (final preset in movePresets) {
-      final ok = await _gateway.checkDestinationAvailable(preset.uri);
+      var ok = false;
+      try {
+        ok = await _gateway.checkDestinationAvailable(preset.uri);
+      } catch (_) {}
       checkedPresets.add(preset.copyWith(isAvailable: ok));
     }
     movePresets = checkedPresets;
@@ -227,7 +248,9 @@ class WhittleAppState extends ChangeNotifier {
       return;
     }
     folderTabs.removeAt(index);
-    if (activeTabIndex >= folderTabs.length) {
+    if (index < activeTabIndex) {
+      activeTabIndex--;
+    } else if (activeTabIndex >= folderTabs.length) {
       activeTabIndex = folderTabs.length - 1;
     }
     notifyListeners();
@@ -271,18 +294,29 @@ class WhittleAppState extends ChangeNotifier {
   Future<void> loadTabEntries(int tabIndex) async {
     if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
     final tab = folderTabs[tabIndex];
+    final generation = ++tab.loadGeneration;
+    final uri = tab.currentUri;
     tab.isLoading = true;
+    tab.loadError = null;
     notifyListeners();
     try {
       final raw = await _gateway.listDirectory(
-        tab.currentUri,
+        uri,
         recursive: false,
         excludeProtected: true,
       );
+      // A newer navigation started while this one was loading: drop it.
+      if (generation != tab.loadGeneration) return;
       tab.entries = _sortEntries(raw, tab.sortField, tab.sortAscending);
+    } catch (e) {
+      if (generation != tab.loadGeneration) return;
+      tab.entries = const [];
+      tab.loadError = "Couldn't open this folder. Check that Whittle still has access.";
     } finally {
-      tab.isLoading = false;
-      notifyListeners();
+      if (generation == tab.loadGeneration) {
+        tab.isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -370,7 +404,7 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   Future<void> refreshSessions() async {
-    sessions = await db.loadAllSessions();
+    sessions = await db.loadSessionSummaries();
     notifyListeners();
   }
 

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -50,9 +51,12 @@ class WhittleSettingsData {
 }
 
 class WhittleDatabase {
-  WhittleDatabase({this.inMemory = false});
+  WhittleDatabase({this.inMemory = false, this.pathOverride});
 
   final bool inMemory;
+
+  /// Test hook: open this file instead of the app documents database.
+  final String? pathOverride;
   Database? _db;
 
   static bool _ffiInitialized = false;
@@ -64,7 +68,11 @@ class WhittleDatabase {
   }
 
   Future<Database> _open() async {
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS || inMemory) {
+    if (Platform.isWindows ||
+        Platform.isLinux ||
+        Platform.isMacOS ||
+        inMemory ||
+        pathOverride != null) {
       if (!_ffiInitialized) {
         sqfliteFfiInit();
         _ffiInitialized = true;
@@ -74,12 +82,34 @@ class WhittleDatabase {
 
     final dbPath = inMemory
         ? inMemoryDatabasePath
+        : pathOverride != null
+            ? pathOverride!
         : p.join((await getApplicationDocumentsDirectory()).path, 'whittle.db');
 
     return openDatabase(
       dbPath,
-      version: 1,
+      version: schemaVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
       onCreate: (db, version) async {
+        await _createV1(db);
+        await _upgradeToV2(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _upgradeToV2(db);
+      },
+    );
+  }
+
+  static const int schemaVersion = 2;
+
+  @visibleForTesting
+  static Future<void> createV1SchemaForTest(Database db) =>
+      WhittleDatabase()._createV1(db);
+
+  Future<void> _createV1(Database db) async {
+    {
         await db.execute('''
           CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
@@ -153,8 +183,52 @@ class WhittleDatabase {
             value TEXT NOT NULL
           )
         ''');
-      },
-    );
+    }
+  }
+
+  /// v2: indexes for undo and summary queries, a size column so summaries never
+  /// decode file JSON, room for a session's origin, and pruning of retired
+  /// undo rows (they can never be popped again).
+  Future<void> _upgradeToV2(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute(
+        'ALTER TABLE session_items ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute('ALTER TABLE sessions ADD COLUMN kind TEXT');
+      await txn.execute('ALTER TABLE sessions ADD COLUMN query_json TEXT');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_undo_item ON undo_entries(item_id)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_items_state '
+        'ON session_items(session_id, applied, decision)',
+      );
+      await txn.delete('undo_entries', where: 'retired = 1');
+      await txn.execute(
+        'DELETE FROM undo_entries WHERE session_id NOT IN (SELECT id FROM sessions)',
+      );
+      await txn.execute(
+        'DELETE FROM session_items WHERE session_id NOT IN (SELECT id FROM sessions)',
+      );
+
+      // Backfill sizes from the stored file snapshots.
+      final rows = await txn.query('session_items', columns: ['item_id', 'file_json']);
+      final batch = txn.batch();
+      for (final row in rows) {
+        var size = 0;
+        try {
+          final map = jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
+          size = (map['sizeBytes'] as num?)?.toInt() ?? 0;
+        } catch (_) {}
+        batch.update(
+          'session_items',
+          {'size_bytes': size < 0 ? 0 : size},
+          where: 'item_id = ?',
+          whereArgs: [row['item_id']],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   Future<void> close() async {
@@ -203,6 +277,7 @@ class WhittleDatabase {
           'session_id': id,
           'order_index': i,
           'file_json': jsonEncode(files[i].toJson()),
+          'size_bytes': files[i].sizeBytes < 0 ? 0 : files[i].sizeBytes,
           'decision': DecisionType.unmarked.name,
           'execution_status': ExecutionStatus.pending.name,
           'applied': 0,
@@ -234,6 +309,65 @@ class WhittleDatabase {
       if (session != null) sessions.add(session);
     }
     return sessions;
+  }
+
+  /// One row per session with the counts the Home resume card and the
+  /// sessions list need, in two queries regardless of session count.
+  Future<List<SessionSummary>> loadSessionSummaries() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
+        COUNT(i.item_id) AS total,
+        SUM(CASE WHEN i.applied = 1 OR i.decision != 'unmarked' THEN 1 ELSE 0 END) AS reviewed,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN 1 ELSE 0 END) AS discards,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN i.size_bytes ELSE 0 END) AS discard_bytes,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'move' THEN 1 ELSE 0 END) AS moves,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'keep' THEN 1 ELSE 0 END) AS keeps,
+        SUM(CASE WHEN i.applied = 0 AND i.execution_status IN
+              ('failed','unavailable','conflict','needsInspection','trashUnavailable')
+            THEN 1 ELSE 0 END) AS issues
+      FROM sessions s
+      LEFT JOIN session_items i ON i.session_id = s.id
+      GROUP BY s.id
+      ORDER BY s.updated_at DESC
+    ''');
+
+    final previews = <String, List<FileEntry>>{};
+    final previewRows = await db.rawQuery('''
+      SELECT session_id, file_json FROM session_items
+      WHERE applied = 0 AND order_index >= 0
+      ORDER BY session_id, order_index
+    ''');
+    for (final r in previewRows) {
+      final list = previews.putIfAbsent(r['session_id'] as String, () => []);
+      if (list.length >= 3) continue;
+      try {
+        list.add(FileEntry.fromJson(
+          jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+        ));
+      } catch (_) {}
+    }
+
+    int n(Object? v) => (v as num?)?.toInt() ?? 0;
+    return [
+      for (final r in rows)
+        SessionSummary(
+          id: r['id'] as String,
+          title: r['title'] as String,
+          subtitle: r['subtitle'] as String,
+          updatedAt: DateTime.fromMillisecondsSinceEpoch(n(r['updated_at'])),
+          currentIndex: n(r['current_index']),
+          kind: r['kind'] as String?,
+          totalCount: n(r['total']),
+          reviewedCount: n(r['reviewed']),
+          discardCount: n(r['discards']),
+          discardBytes: n(r['discard_bytes']),
+          moveCount: n(r['moves']),
+          keepCount: n(r['keeps']),
+          issueCount: n(r['issues']),
+          previewFiles: previews[r['id']] ?? const [],
+        ),
+    ];
   }
 
   Future<CleanupSession?> loadSession(String sessionId) async {
@@ -478,6 +612,8 @@ class WhittleDatabase {
       if (applied != null) values['applied'] = applied ? 1 : 0;
       if (refreshedFile != null) {
         values['file_json'] = jsonEncode(refreshedFile.toJson());
+        values['size_bytes'] =
+            refreshedFile.sizeBytes < 0 ? 0 : refreshedFile.sizeBytes;
       }
       if (newDestinationUri != null) {
         values['destination_uri'] = newDestinationUri;
@@ -496,9 +632,9 @@ class WhittleDatabase {
       );
 
       if (retireUndo) {
-        await txn.update(
+        // An applied item's undo steps can never be popped again.
+        await txn.delete(
           'undo_entries',
-          {'retired': 1},
           where: 'item_id = ?',
           whereArgs: [itemId],
         );
