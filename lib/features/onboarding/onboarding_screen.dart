@@ -116,7 +116,7 @@ class _Welcome extends StatelessWidget {
           ),
           const Spacer(flex: 2),
           Text(
-            'No account · No internet · Nothing uploaded',
+            'No account. No internet. Nothing uploaded.',
             style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
           ),
           const SizedBox(height: WSpace.md),
@@ -167,7 +167,7 @@ class _ScanState extends State<_Scan> {
       builder: (context, _) {
         final found =
             '${index.totalCount} '
-            '${index.totalCount == 1 ? 'file' : 'files'} · '
+            '${index.totalCount == 1 ? 'file' : 'files'}, '
             '${formatBytes(index.totalBytes)}';
         return Padding(
           padding: const EdgeInsets.all(WSpace.lg),

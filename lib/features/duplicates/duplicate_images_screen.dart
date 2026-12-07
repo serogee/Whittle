@@ -26,6 +26,7 @@ enum _Phase { scanning, stopped, results }
 class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
   _Phase _phase = _Phase.scanning;
   StorageLocation? _where; // null: everywhere Whittle can see
+  DuplicateTypeFilter _typeFilter = DuplicateTypeFilter.photos;
   DuplicateScanProgress? _progress;
   DuplicateScanToken? _token;
   List<DuplicateGroup> _groups = const [];
@@ -69,6 +70,7 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
       groups = await DuplicateScanner(state.gateway, cache: state.db).scan(
         candidates: files,
         cancelToken: token,
+        typeFilter: _typeFilter,
         onProgress: (p) {
           if (mounted && !token.isCancelled) setState(() => _progress = p);
         },
@@ -123,18 +125,24 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
   }
 
   void _toggle(FileEntry f) => setState(() {
-        if (!_selected.remove(f.id)) _selected.add(f.id);
-      });
+    if (!_selected.remove(f.id)) _selected.add(f.id);
+  });
 
   /// Everything but the oldest copy in each group.
   void _selectExtras() => setState(() {
-        _selected
-          ..clear()
-          ..addAll([
-            for (final g in _groups)
-              for (final f in g.files.skip(1)) f.id,
-          ]);
-      });
+    _selected
+      ..clear()
+      ..addAll([
+        for (final g in _groups)
+          for (final f in g.files.skip(1)) f.id,
+      ]);
+  });
+
+  Future<void> _selectTypeFilter(DuplicateTypeFilter next) async {
+    if (next == _typeFilter) return;
+    setState(() => _typeFilter = next);
+    await _scan();
+  }
 
   Future<void> _review() async {
     if (_sending) return;
@@ -146,19 +154,25 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     ];
     if (files.isEmpty) return;
 
-    final wholeGroups = _groups
-        .where((g) => g.files.every((f) => _selected.contains(f.id)))
-        .length;
-    if (wholeGroups > 0) {
+    // Verify at least one unselected copy still survives on storage for each
+    // group with selected deletions.
+    final atRiskGroups = await DuplicateScanner.groupsLosingLastCopy(
+      gateway: state.gateway,
+      groups: _groups,
+      selectedIds: _selected,
+    );
+    if (!mounted) return;
+    if (atRiskGroups.isNotEmpty) {
+      final count = atRiskGroups.length;
       final go = await showWBottomSheet<bool>(
         context: context,
         title: 'No copy would be left',
         builder: (ctx) => Text(
-          wholeGroups == 1
-              ? 'Every copy of one photo is selected. If you discard them '
-                    'all, that photo is gone.'
-              : 'Every copy of $wholeGroups photos is selected. If you '
-                    'discard them all, those photos are gone.',
+          count == 1
+              ? 'No surviving copy of one file would remain on storage. If '
+                    'you discard the selected copies, that file is gone.'
+              : 'No surviving copy of $count files would remain on storage. '
+                    'If you discard the selected copies, those files are gone.',
           style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
         ),
         footer: (ctx) => Column(
@@ -180,11 +194,14 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
       );
       if (!mounted || go == null) return;
       if (!go) {
-        // Leave the oldest of each fully selected group.
+        // Keep the oldest selected copy in each at-risk group.
         setState(() {
-          for (final g in _groups) {
-            if (g.files.every((f) => _selected.contains(f.id))) {
-              _selected.remove(g.files.first.id);
+          for (final g in atRiskGroups) {
+            final firstSelected = g.files
+                .where((f) => _selected.contains(f.id))
+                .firstOrNull;
+            if (firstSelected != null) {
+              _selected.remove(firstSelected.id);
             }
           }
         });
@@ -195,17 +212,18 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     setState(() => _sending = true);
     try {
       var session = await state.createSession(
-        title: 'Duplicate photos',
+        title: 'Duplicate ${_typeFilter.noun}',
         subtitle: '${files.length} ${files.length == 1 ? 'copy' : 'copies'}',
         files: files,
       );
       for (final item in session.items) {
-        session = await state.sessionEngine.updatePendingDecisionFromFinalReview(
-          session: session,
-          itemId: item.itemId,
-          newDecision: DecisionType.discard,
-          recordUndo: false,
-        );
+        session = await state.sessionEngine
+            .updatePendingDecisionFromFinalReview(
+              session: session,
+              itemId: item.itemId,
+              newDecision: DecisionType.discard,
+              recordUndo: false,
+            );
       }
       await state.refreshSessions();
       if (!mounted) return;
@@ -226,23 +244,29 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     final canChoose = state.accessStatus.locations.isNotEmpty;
 
     final body = switch (_phase) {
-      _Phase.scanning => _Scanning(progress: _progress, onStop: _stop),
+      _Phase.scanning => _Scanning(
+        progress: _progress,
+        noun: _typeFilter.noun,
+        onStop: _stop,
+      ),
       _Phase.stopped => WEmptyState(
-          message: 'Scan stopped.',
-          actionLabel: 'Scan again',
-          onAction: _scan,
-        ),
+        message: 'Scan stopped.',
+        actionLabel: 'Scan again',
+        onAction: _scan,
+      ),
       _Phase.results when _groups.isEmpty => _NoCopies(
-          where: _where?.label,
-          onDone: () => Navigator.of(context).maybePop(),
-        ),
+        where: _where?.label,
+        noun: _typeFilter.noun,
+        onDone: () => Navigator.of(context).maybePop(),
+      ),
       _Phase.results => _Results(
-          groups: _groups,
-          selected: _selected,
-          onToggle: _toggle,
-          onSelectExtras: _selectExtras,
-          onClear: () => setState(_selected.clear),
-        ),
+        groups: _groups,
+        noun: _typeFilter.noun,
+        selected: _selected,
+        onToggle: _toggle,
+        onSelectExtras: _selectExtras,
+        onClear: () => setState(_selected.clear),
+      ),
     };
 
     var selectedBytes = 0;
@@ -272,7 +296,7 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Duplicate photos',
+                          'Duplicate files',
                           style: WType.title.copyWith(color: c.ink),
                         ),
                         Text(
@@ -293,13 +317,33 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
                 ],
               ),
             ),
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: WSpace.gutter,
+                  vertical: WSpace.xxs,
+                ),
+                itemCount: DuplicateTypeFilter.values.length,
+                separatorBuilder: (_, _) => const SizedBox(width: WSpace.xs),
+                itemBuilder: (_, i) {
+                  final filter = DuplicateTypeFilter.values[i];
+                  return WChip(
+                    label: filter.label,
+                    selected: filter == _typeFilter,
+                    onTap: () => _selectTypeFilter(filter),
+                  );
+                },
+              ),
+            ),
             Expanded(
               child: AnimatedSwitcher(
                 duration: WMotion.duration(context, WDurations.page),
                 switchInCurve: WCurves.standard,
                 switchOutCurve: WCurves.standard,
                 child: KeyedSubtree(
-                  key: ValueKey('$_phase${_groups.isEmpty}'),
+                  key: ValueKey('$_phase${_groups.isEmpty}${_typeFilter.name}'),
                   child: body,
                 ),
               ),
@@ -320,8 +364,8 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
                   child: WButton.primary(
                     label:
                         'Review ${_selected.length} '
-                        '${_selected.length == 1 ? 'copy' : 'copies'} · '
-                        '${formatBytes(selectedBytes)}',
+                        '${_selected.length == 1 ? 'copy' : 'copies'} '
+                        '(${formatBytes(selectedBytes)})',
                     expand: true,
                     loading: _sending,
                     onPressed: _review,
@@ -336,9 +380,14 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
 }
 
 class _Scanning extends StatelessWidget {
-  const _Scanning({required this.progress, required this.onStop});
+  const _Scanning({
+    required this.progress,
+    required this.noun,
+    required this.onStop,
+  });
 
   final DuplicateScanProgress? progress;
+  final String noun;
   final VoidCallback onStop;
 
   @override
@@ -363,7 +412,7 @@ class _Scanning extends StatelessWidget {
               width: 220,
               child: WProgressBar(
                 value: counting ? p.fraction : null,
-                semanticLabel: 'Checking photos',
+                semanticLabel: 'Checking $noun',
               ),
             ),
             const SizedBox(height: WSpace.xs),
@@ -371,11 +420,9 @@ class _Scanning extends StatelessWidget {
               liveRegion: true,
               child: Text(
                 counting
-                    ? '${p.processed} of ${p.total} photos checked'
-                    : 'Gathering photos',
-                style: WType.figures(WType.caption).copyWith(
-                  color: c.inkMuted,
-                ),
+                    ? '${p.processed} of ${p.total} $noun checked'
+                    : 'Gathering $noun',
+                style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
               ),
             ),
             const SizedBox(height: WSpace.lg),
@@ -388,9 +435,14 @@ class _Scanning extends StatelessWidget {
 }
 
 class _NoCopies extends StatelessWidget {
-  const _NoCopies({required this.where, required this.onDone});
+  const _NoCopies({
+    required this.where,
+    required this.noun,
+    required this.onDone,
+  });
 
   final String? where;
+  final String noun;
   final VoidCallback onDone;
 
   @override
@@ -408,8 +460,8 @@ class _NoCopies extends StatelessWidget {
             const SizedBox(height: WSpace.xs),
             Text(
               where == null
-                  ? 'Every photo is one of a kind.'
-                  : 'Every photo in $where is one of a kind.',
+                  ? 'No duplicate $noun found.'
+                  : 'No duplicate $noun found in $where.',
               textAlign: TextAlign.center,
               style: WType.body.copyWith(color: c.inkMuted),
             ),
@@ -425,6 +477,7 @@ class _NoCopies extends StatelessWidget {
 class _Results extends StatelessWidget {
   const _Results({
     required this.groups,
+    required this.noun,
     required this.selected,
     required this.onToggle,
     required this.onSelectExtras,
@@ -432,6 +485,7 @@ class _Results extends StatelessWidget {
   });
 
   final List<DuplicateGroup> groups;
+  final String noun;
   final Set<String> selected;
   final ValueChanged<FileEntry> onToggle;
   final VoidCallback onSelectExtras;
@@ -447,7 +501,8 @@ class _Results extends StatelessWidget {
       extras += g.files.length - 1;
       extraBytes += g.sizeBytes * (g.files.length - 1);
     }
-    final allExtrasSelected = selected.length == extras &&
+    final allExtrasSelected =
+        selected.length == extras &&
         groups.every(
           (g) => g.files.skip(1).every((f) => selected.contains(f.id)),
         );
@@ -470,9 +525,9 @@ class _Results extends StatelessWidget {
         const SizedBox(height: WSpace.xxs),
         Text(
           groups.length == 1
-              ? 'One photo is saved more than once. The oldest copy is '
+              ? 'One item is saved more than once. The oldest copy is '
                     'marked Original.'
-              : '${groups.length} photos are saved more than once. The '
+              : '${groups.length} $noun are saved more than once. The '
                     'oldest copy of each is marked Original.',
           style: WType.body.copyWith(color: c.inkMuted),
         ),
@@ -552,7 +607,7 @@ class _CopyRow extends StatelessWidget {
             if (original) 'Original',
             file.parentPath,
             formatShortDate(file.modifiedAt),
-          ].join(' · '),
+          ].join(', '),
           trailing: Icon(
             selected
                 ? Symbols.check_circle_rounded

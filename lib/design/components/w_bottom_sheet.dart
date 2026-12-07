@@ -4,7 +4,7 @@ import '../tokens.dart';
 
 /// Shows a Whittle bottom sheet: drag handle, optional title, a scrolling
 /// body and an optional sticky [footer] (usually one expanded [WButton]
-/// such as "Review 128 files · 1.2 GB").
+/// such as "Review 128 files (1.2 GB)").
 ///
 /// Enters on the drawer curve `Cubic(0.32, 0.72, 0, 1)` in 280ms and leaves
 /// in 200ms. Under reduced motion it fades in and out over 140ms with no

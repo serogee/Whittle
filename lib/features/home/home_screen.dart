@@ -177,7 +177,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   leading: WRowIcon(_iconFor(s.rule)),
                   title: s.rule.title,
                   subtitle: s.rule.blurb,
-                  value: '${s.count} · ${formatBytes(s.bytes)}',
+                  value: '${s.count} (${formatBytes(s.bytes)})',
                   chevron: _startingRuleId != s.rule.id,
                   trailing: _startingRuleId == s.rule.id
                       ? const SizedBox.square(
@@ -309,7 +309,7 @@ class _Header extends StatelessWidget {
                 Text(
                   ready
                       ? '${index.totalCount} '
-                            '${index.totalCount == 1 ? 'file' : 'files'} · '
+                            '${index.totalCount == 1 ? 'file' : 'files'}, '
                             '${formatBytes(index.totalBytes)} Whittle can see'
                       : 'Offline. Nothing leaves your phone.',
                   style: WType.figures(WType.caption)
@@ -342,7 +342,7 @@ class _ResumeCard extends StatelessWidget {
       '${summary.reviewedCount} of ${summary.totalCount} reviewed',
       if (summary.discardBytes > 0)
         '${formatBytes(summary.discardBytes)} to free',
-    ].join(' · ');
+    ].join(', ');
     return WCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

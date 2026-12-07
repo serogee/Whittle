@@ -20,7 +20,7 @@ String wDecisionLabel(WDecision d) => switch (d) {
 
 /// The signature mark: a decision as a tinted tag with its icon and word.
 ///
-/// Move carries its destination: "Move · Screenshots". [compact] drops the
+/// Move carries its destination: "Move to Screenshots". [compact] drops the
 /// word (for grid tiles) but keeps it as the semantic label.
 ///
 /// When [decision] changes the badge settles in from 0.9 scale with its
@@ -76,7 +76,7 @@ class WDecisionBadge extends StatelessWidget {
               ),
             ),
             if (hasDestination) ...[
-              Text(' · ', style: WType.caption.copyWith(color: fg)),
+              Text(' to ', style: WType.caption.copyWith(color: fg)),
               Flexible(
                 child: Text(
                   destination!,

@@ -380,7 +380,10 @@ An art slot, one short sentence and one button ("All caught up" + "View Trash").
 6dp bar on a sunken pill track; values animate in 150ms (instant under reduced motion); null is indeterminate. Ink by default; pass a `decision` only when the bar measures one (the Discard share of a batch).
 
 ### Decision badge (`WDecisionBadge`) — signature
-The signature mark: a decision as a 28dp tag on its tint at 8dp radius, with a filled symbol (delete, check, drive-file-move) and its word in caption 500. Move carries its destination ("Move · Screenshots"). `compact` drops the word for grid tiles but keeps it as the semantic label. A change settles in from 0.9 scale with a fade over 150ms; under reduced motion it crossfades in 140ms. Use `wDecisionIcon` and `wDecisionLabel` wherever a decision is shown so the icon and word never drift.
+The signature mark: a decision as a 28dp tag on its tint at 8dp radius, with a filled symbol (delete, check, drive-file-move) and its word in caption 500. Move carries its destination ("Move to Screenshots"). `compact` drops the word for grid tiles but keeps it as the semantic label. A change settles in from 0.9 scale with a fade over 150ms; under reduced motion it crossfades in 140ms. Use `wDecisionIcon` and `wDecisionLabel` wherever a decision is shown so the icon and word never drift. Never use middle-dot (`·`) separators in UI copy; use spacing, pills, or commas instead.
+
+### Optional top-bar Proceed control
+In Individual Review, users may optionally enable a compact green arrow-only Proceed circle in the top bar (using `c.keep` fill and `c.onKeep` icon) to move the Proceed control out of the bottom dock.
 
 ### Section header (`WSectionHeader`)
 Sentence-case label step in muted ink, 48dp minimum height, optional mono figure and optional text-button action ("See all"). Never upper-cased.

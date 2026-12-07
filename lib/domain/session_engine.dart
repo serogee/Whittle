@@ -40,10 +40,7 @@ class ApplyBatchSummary {
 }
 
 class SessionEngine {
-  SessionEngine({
-    required this.db,
-    required this.gateway,
-  });
+  SessionEngine({required this.db, required this.gateway});
 
   final WhittleDatabase db;
   final StorageGateway gateway;
@@ -102,8 +99,12 @@ class SessionEngine {
       sessionId: session.id,
       previousItem: item,
       newDecision: decision,
-      destinationPresetId: decision == DecisionType.move ? movePreset?.id : null,
-      destinationLabel: decision == DecisionType.move ? movePreset?.label : null,
+      destinationPresetId: decision == DecisionType.move
+          ? movePreset?.id
+          : null,
+      destinationLabel: decision == DecisionType.move
+          ? movePreset?.label
+          : null,
       destinationUri: decision == DecisionType.move ? movePreset?.uri : null,
       previousPosition: itemIndex,
       newPosition: nextPos,
@@ -132,10 +133,12 @@ class SessionEngine {
       sessionId: session.id,
       previousItem: item,
       newDecision: newDecision,
-      destinationPresetId:
-          newDecision == DecisionType.move ? movePreset?.id : null,
-      destinationLabel:
-          newDecision == DecisionType.move ? movePreset?.label : null,
+      destinationPresetId: newDecision == DecisionType.move
+          ? movePreset?.id
+          : null,
+      destinationLabel: newDecision == DecisionType.move
+          ? movePreset?.label
+          : null,
       destinationUri: newDecision == DecisionType.move ? movePreset?.uri : null,
       previousPosition: session.currentIndex,
       newPosition: session.currentIndex,
@@ -152,8 +155,9 @@ class SessionEngine {
     final entry = await _db.popUndoAtomic(session.id);
     if (entry == null) return (session: session, affectedIndex: null);
     final updated = (await _db.loadSession(session.id)) ?? session;
-    final affectedIdx =
-        updated.items.indexWhere((i) => i.itemId == entry.itemId);
+    final affectedIdx = updated.items.indexWhere(
+      (i) => i.itemId == entry.itemId,
+    );
     return (
       session: updated,
       affectedIndex: affectedIdx >= 0 ? affectedIdx : updated.currentIndex,
@@ -194,7 +198,8 @@ class SessionEngine {
           await _db.updateItemExecution(
             itemId: item.itemId,
             status: ExecutionStatus.needsInspection,
-            lastError: 'Interrupted while moving. A copy may already be in '
+            lastError:
+                'Interrupted while moving. A copy may already be in '
                 '${item.destinationLabel ?? 'the destination folder'}.',
           );
         } else if (identity.state == IdentityState.verified) {
@@ -209,8 +214,7 @@ class SessionEngine {
           await _db.updateItemExecution(
             itemId: item.itemId,
             status: ExecutionStatus.needsInspection,
-            lastError:
-                'Interrupted mid-action. Check source and destination before retrying.',
+            lastError: 'Interrupted mid-action. Check source and destination before retrying.',
           );
         }
         changed = true;
@@ -231,6 +235,17 @@ class SessionEngine {
             lastError: identity.reason ?? 'File unavailable.',
           );
           changed = true;
+        } else if (item.decision == DecisionType.move) {
+          final destUri = item.destinationUri;
+          if (destUri == null ||
+              !(await _gateway.checkDestinationAvailable(destUri))) {
+            await _db.updateItemExecution(
+              itemId: item.itemId,
+              status: ExecutionStatus.failed,
+              lastError: 'Destination folder is unavailable.',
+            );
+            changed = true;
+          }
         }
       }
     }
@@ -244,6 +259,105 @@ class SessionEngine {
   ) async {
     await _db.removeItemFromSession(session.id, itemId);
     return (await _db.loadSession(session.id)) ?? session;
+  }
+
+  /// Removes multiple items from the session, retiring their undo entries.
+  Future<CleanupSession> removeItems(
+    CleanupSession session,
+    Iterable<String> itemIds,
+  ) async {
+    for (final id in itemIds) {
+      await _db.removeItemFromSession(session.id, id);
+    }
+    return (await _db.loadSession(session.id)) ?? session;
+  }
+
+  /// Re-verifies multiple items against storage.
+  Future<CleanupSession> recheckItems(
+    CleanupSession session,
+    Iterable<String> itemIds,
+  ) async {
+    var current = session;
+    for (final id in itemIds) {
+      current = await recheckItem(current, id);
+    }
+    return current;
+  }
+
+  /// Searches [folderUri] for unavailable items matching by exact filename and
+  /// byte size, refreshing their file reference back to `pending` when found.
+  Future<({CleanupSession session, int foundCount})>
+  relocateUnavailableInFolder({
+    required CleanupSession session,
+    required Iterable<String> itemIds,
+    required String folderUri,
+  }) async {
+    final targetIds = itemIds.toSet();
+    final candidates = await _gateway.listDirectory(
+      folderUri,
+      recursive: false,
+      excludeProtected: false,
+    );
+    final byKey = <String, List<FileEntry>>{};
+    for (final entry in candidates) {
+      if (entry.isDirectory) continue;
+      final key = '${entry.name}\u0000${entry.sizeBytes}';
+      byKey.putIfAbsent(key, () => []).add(entry);
+    }
+
+    var found = 0;
+    for (final item in session.items) {
+      if (!targetIds.contains(item.itemId) || item.applied) continue;
+      final key = '${item.file.name}\u0000${item.file.sizeBytes}';
+      final matches = byKey[key];
+      if (matches != null && matches.length == 1) {
+        await _db.updateItemExecution(
+          itemId: item.itemId,
+          status: ExecutionStatus.pending,
+          lastError: null,
+          refreshedFile: matches.first,
+        );
+        found++;
+      }
+    }
+    final refreshed = (await _db.loadSession(session.id)) ?? session;
+    return (session: refreshed, foundCount: found);
+  }
+
+  /// Updates the move destination for a group of items targeting a missing folder.
+  Future<CleanupSession> updateDestinationForItems({
+    required CleanupSession session,
+    required Iterable<String> itemIds,
+    required String destinationUri,
+    required String destinationLabel,
+  }) async {
+    for (final id in itemIds) {
+      await _db.updateItemExecution(
+        itemId: id,
+        status: ExecutionStatus.pending,
+        lastError: null,
+        newDestinationUri: destinationUri,
+        newDestinationLabel: destinationLabel,
+      );
+    }
+    return (await _db.loadSession(session.id)) ?? session;
+  }
+
+  /// Unmarks a group of items without recording individual undo entries.
+  Future<CleanupSession> unmarkItems(
+    CleanupSession session,
+    Iterable<String> itemIds,
+  ) async {
+    var current = session;
+    for (final id in itemIds) {
+      current = await updatePendingDecisionFromFinalReview(
+        session: current,
+        itemId: id,
+        newDecision: DecisionType.unmarked,
+        recordUndo: false,
+      );
+    }
+    return current;
   }
 
   Future<CleanupSession> resolveConflictOrDestination({
@@ -295,7 +409,8 @@ class SessionEngine {
           await _db.updateItemExecution(
             itemId: itemId,
             status: ExecutionStatus.needsInspection,
-            lastError: 'The file is no longer where it was. If it reached '
+            lastError:
+                'The file is no longer where it was. If it reached '
                 '${item.destinationLabel ?? 'its folder'}, mark it done.',
           );
         }
@@ -375,11 +490,13 @@ class SessionEngine {
         // Shared media needs the user's OK: one system dialog per batch
         // instead of one per file.
         onProgress?.call(pending.length, pending.length, waitingForConsent);
-        outcomes.addAll(await _settleMediaDiscards(
-          deferred.discards,
-          deletionPreference: deletionPreference,
-          confirmedPermanentFallbackIds: confirmedPermanentFallbackIds,
-        ));
+        outcomes.addAll(
+          await _settleMediaDiscards(
+            deferred.discards,
+            deletionPreference: deletionPreference,
+            confirmedPermanentFallbackIds: confirmedPermanentFallbackIds,
+          ),
+        );
         outcomes.addAll(await _settleMovedOriginals(deferred.moves));
       }
     }
@@ -432,7 +549,7 @@ class SessionEngine {
     for (final d in discards) {
       final useTrash =
           deletionPreference == DeletionPreference.trashWhenAvailable &&
-              !confirmedPermanentFallbackIds.contains(d.item.itemId);
+          !confirmedPermanentFallbackIds.contains(d.item.itemId);
       (useTrash ? toTrash : toDelete).add(d);
     }
 
@@ -446,12 +563,17 @@ class SessionEngine {
         }
         final allowFallback =
             deletionPreference == DeletionPreference.permanentlyDelete ||
-                confirmedPermanentFallbackIds.contains(d.item.itemId);
+            confirmedPermanentFallbackIds.contains(d.item.itemId);
         if (op.outcome == FileOpOutcome.trashUnavailable && allowFallback) {
           toDelete.add(d);
         } else {
-          outcomes.add(await _recordOperationResult(
-              item: d.item, op: op, reclaimOnSuccess: true));
+          outcomes.add(
+            await _recordOperationResult(
+              item: d.item,
+              op: op,
+              reclaimOnSuccess: true,
+            ),
+          );
         }
       }
     }
@@ -460,10 +582,15 @@ class SessionEngine {
       final results = await _runBatch(MediaBatchOp.delete, chunk);
       for (final d in chunk) {
         final op = results[d];
-        outcomes.add(op == null
-            ? await _recoverFromException(d.item, 'batch error')
-            : await _recordOperationResult(
-                item: d.item, op: op, reclaimOnSuccess: true));
+        outcomes.add(
+          op == null
+              ? await _recoverFromException(d.item, 'batch error')
+              : await _recordOperationResult(
+                  item: d.item,
+                  op: op,
+                  reclaimOnSuccess: true,
+                ),
+        );
       }
     }
     return outcomes;
@@ -509,24 +636,34 @@ class SessionEngine {
       copyRemoved = false;
     }
     if (copyRemoved) {
-      const reason = "Android didn't allow moving the original. Nothing changed.";
+      const reason =
+          "Android didn't allow moving the original. Nothing changed.";
       await _db.updateItemExecution(
         itemId: m.item.itemId,
         status: ExecutionStatus.failed,
         lastError: reason,
       );
-      return _outcome(m.item, ExecutionStatus.failed,
-          reason: reason, nextStepHint: 'Retry');
+      return _outcome(
+        m.item,
+        ExecutionStatus.failed,
+        reason: reason,
+        nextStepHint: 'Retry',
+      );
     }
-    final reason = 'The original stayed put and a copy is in '
+    final reason =
+        'The original stayed put and a copy is in '
         '${m.item.destinationLabel ?? 'the destination folder'}.';
     await _db.updateItemExecution(
       itemId: m.item.itemId,
       status: ExecutionStatus.needsInspection,
       lastError: reason,
     );
-    return _outcome(m.item, ExecutionStatus.needsInspection,
-        reason: reason, nextStepHint: 'Check again');
+    return _outcome(
+      m.item,
+      ExecutionStatus.needsInspection,
+      reason: reason,
+      nextStepHint: 'Check again',
+    );
   }
 
   /// Cancelled before consent was asked: deferred items go back to pending,
@@ -556,7 +693,7 @@ class SessionEngine {
         lastError: copyRemoved
             ? null
             : 'Cancelled mid-move. A copy may be in '
-                '${m.item.destinationLabel ?? 'the destination folder'}.',
+                  '${m.item.destinationLabel ?? 'the destination folder'}.',
       );
     }
   }
@@ -568,13 +705,13 @@ class SessionEngine {
     List<T> entries,
   ) async {
     try {
-      final res = await _gateway.mediaBatch(
-        op,
-        [for (final e in entries) e.uri],
-      );
+      final res = await _gateway.mediaBatch(op, [
+        for (final e in entries) e.uri,
+      ]);
       return {
         for (final e in entries)
-          e: res.outcomes[e.uri] ??
+          e:
+              res.outcomes[e.uri] ??
               const FileOperationResult(
                 outcome: FileOpOutcome.failed,
                 message: 'Android did not report on this file.',
@@ -588,7 +725,9 @@ class SessionEngine {
   Iterable<List<T>> _chunks<T>(List<T> list) sync* {
     for (var i = 0; i < list.length; i += _batchChunk) {
       yield list.sublist(
-          i, i + _batchChunk > list.length ? list.length : i + _batchChunk);
+        i,
+        i + _batchChunk > list.length ? list.length : i + _batchChunk,
+      );
     }
   }
 
@@ -624,17 +763,24 @@ class SessionEngine {
         status: ExecutionStatus.failed,
         lastError: reason,
       );
-      return _outcome(item, ExecutionStatus.failed,
-          reason: reason, nextStepHint: 'Reconnect');
+      return _outcome(
+        item,
+        ExecutionStatus.failed,
+        reason: reason,
+        nextStepHint: 'Reconnect',
+      );
     } else if (idCheck.state == IdentityState.unavailable) {
       await _db.updateItemExecution(
         itemId: item.itemId,
         status: ExecutionStatus.unavailable,
         lastError: idCheck.reason ?? 'File unavailable.',
       );
-      return _outcome(item, ExecutionStatus.unavailable,
-          reason: idCheck.reason ?? 'File is missing or changed externally.',
-          nextStepHint: 'Retry or Remove from session');
+      return _outcome(
+        item,
+        ExecutionStatus.unavailable,
+        reason: idCheck.reason ?? 'File is missing or changed externally.',
+        nextStepHint: 'Retry or Remove from session',
+      );
     }
 
     if (item.decision == DecisionType.move) {
@@ -646,9 +792,12 @@ class SessionEngine {
           status: ExecutionStatus.failed,
           lastError: 'Destination folder is unavailable.',
         );
-        return _outcome(item, ExecutionStatus.failed,
-            reason: 'Destination folder is unavailable.',
-            nextStepHint: 'Choose folder');
+        return _outcome(
+          item,
+          ExecutionStatus.failed,
+          reason: 'Destination folder is unavailable.',
+          nextStepHint: 'Choose folder',
+        );
       }
 
       // 2. Mark inProgress in SQLite before mutating storage.
@@ -670,15 +819,21 @@ class SessionEngine {
       );
       if (op.outcome == FileOpOutcome.copiedPendingSourceRemoval &&
           op.resultUri != null) {
-        deferred.moves.add(_DeferredMove(
-          item: item,
-          file: workingFile,
-          copyUri: op.resultUri!,
-          copyName: op.resultName,
-        ));
+        deferred.moves.add(
+          _DeferredMove(
+            item: item,
+            file: workingFile,
+            copyUri: op.resultUri!,
+            copyName: op.resultName,
+          ),
+        );
         return null;
       }
-      return _recordOperationResult(item: item, op: op, reclaimOnSuccess: false);
+      return _recordOperationResult(
+        item: item,
+        op: op,
+        reclaimOnSuccess: false,
+      );
     }
 
     // Discard.
@@ -693,7 +848,7 @@ class SessionEngine {
     }
     final allowPermanentFallback =
         deletionPreference == DeletionPreference.permanentlyDelete ||
-            confirmedPermanentFallbackIds.contains(item.itemId);
+        confirmedPermanentFallbackIds.contains(item.itemId);
 
     FileOperationResult op;
     if (deletionPreference == DeletionPreference.trashWhenAvailable &&
@@ -723,8 +878,9 @@ class SessionEngine {
     } catch (_) {
       sourceIntact = false;
     }
-    final status =
-        sourceIntact ? ExecutionStatus.failed : ExecutionStatus.needsInspection;
+    final status = sourceIntact
+        ? ExecutionStatus.failed
+        : ExecutionStatus.needsInspection;
     final reason = sourceIntact
         ? 'Android refused this change. The file was not touched.'
         : 'Whittle could not confirm what happened to this file.';
@@ -737,9 +893,12 @@ class SessionEngine {
     } catch (_) {
       // The DB itself failed; the outcome below still reaches the UI.
     }
-    return _outcome(item, status,
-        reason: reason,
-        nextStepHint: status == ExecutionStatus.failed ? 'Retry' : 'Check again');
+    return _outcome(
+      item,
+      status,
+      reason: reason,
+      nextStepHint: status == ExecutionStatus.failed ? 'Retry' : 'Check again',
+    );
   }
 
   ItemApplyOutcome _outcome(

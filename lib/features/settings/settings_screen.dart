@@ -23,7 +23,7 @@ class SettingsScreen extends StatelessWidget {
     final folders = access.locations
         .where((l) => l.sourceType == FileSourceType.saf)
         .length;
-    final presets = state.movePresets.length;
+    final presetGroups = state.quickMovePresets.length;
 
     void push(Widget screen) =>
         Navigator.of(context)
@@ -113,11 +113,24 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 WListRow(
                   leading: const WRowIcon(Symbols.drive_file_move_rounded),
-                  title: 'Quick Move folders',
-                  subtitle: 'One-tap destinations while reviewing',
-                  value: presets == 0 ? 'None' : '$presets',
+                  title: 'Quick Move presets',
+                  subtitle: 'Named groups of destination folders',
+                  value: _count(presetGroups, 'preset'),
                   chevron: true,
                   onTap: () => push(const QuickMoveScreen()),
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.arrow_forward_rounded),
+                  title: 'Proceed button in top bar',
+                  subtitle: 'Show a green arrow in Individual Review for taller previews',
+                  trailing: Switch(
+                    value: s.proceedInTopBar,
+                    onChanged: (v) =>
+                        state.updateSettings(s.copyWith(proceedInTopBar: v)),
+                  ),
+                  onTap: () => state.updateSettings(
+                    s.copyWith(proceedInTopBar: !s.proceedInTopBar),
+                  ),
                 ),
                 if (state.isDemoMode)
                   WListRow(

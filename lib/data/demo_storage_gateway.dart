@@ -17,8 +17,8 @@ import 'storage_gateway.dart';
 /// folders, backups/databases for safety warning checks, and a real local Trash.
 class DemoStorageGateway extends StorageGateway {
   DemoStorageGateway({Directory? customRoot, bool? compact})
-      : _rootOverride = customRoot,
-        compact = compact ?? customRoot != null;
+    : _rootOverride = customRoot,
+      compact = compact ?? customRoot != null;
 
   final Directory? _rootOverride;
 
@@ -44,7 +44,8 @@ class DemoStorageGateway extends StorageGateway {
     }
     _trashDir = Directory(p.join(_rootDir.path, '.whittle_trash'));
     final marker = File(p.join(_rootDir.path, '.whittle_seed'));
-    final current = await marker.exists() &&
+    final current =
+        await marker.exists() &&
         (await marker.readAsString()).trim() == '$_seedVersion';
     if (!current) {
       if (await _rootDir.exists()) await _rootDir.delete(recursive: true);
@@ -73,7 +74,14 @@ class DemoStorageGateway extends StorageGateway {
     const mb = 1024 * 1024;
 
     // Empty folders the sample Quick Move destinations point at.
-    for (final name in ['Receipts', 'Study Notes', 'Archive']) {
+    for (final name in [
+      'Receipts',
+      'Study Notes',
+      'Archive',
+      'Reference',
+      'Finished',
+      'Reactions',
+    ]) {
       await Directory(p.join(_rootDir.path, name)).create(recursive: true);
     }
 
@@ -102,37 +110,90 @@ class DemoStorageGateway extends StorageGateway {
     }
 
     // Screenshots: the classic "only useful for a day" pile.
-    await write('Screenshots', 'Class_Schedule_Fall.png', images['schedule']!,
-        const Duration(hours: 3));
-    await write('Screenshots', 'Screenshot_20261205_Chat.png', images['chat']!,
-        const Duration(days: 1));
-    await write('Screenshots', 'Receipt_Coffee_Nov.png', images['receipt']!,
-        const Duration(days: 6));
-    await write('Screenshots', 'Screenshot_DarkMode_Settings.png',
-        images['settings']!, const Duration(days: 9));
-    await write('Screenshots', 'Screenshot_20261021_Directions.png',
-        images['map']!, const Duration(days: 46));
-    await write('Screenshots', 'UI_Motion_Loop.gif', _buildSampleAnimatedGif(),
-        const Duration(days: 4));
+    await write(
+      'Screenshots',
+      'Class_Schedule_Fall.png',
+      images['schedule']!,
+      const Duration(hours: 3),
+    );
+    await write(
+      'Screenshots',
+      'Screenshot_20261205_Chat.png',
+      images['chat']!,
+      const Duration(days: 1),
+    );
+    await write(
+      'Screenshots',
+      'Receipt_Coffee_Nov.png',
+      images['receipt']!,
+      const Duration(days: 6),
+    );
+    await write(
+      'Screenshots',
+      'Screenshot_DarkMode_Settings.png',
+      images['settings']!,
+      const Duration(days: 9),
+    );
+    await write(
+      'Screenshots',
+      'Screenshot_20261021_Directions.png',
+      images['map']!,
+      const Duration(days: 46),
+    );
+    await write(
+      'Screenshots',
+      'UI_Motion_Loop.gif',
+      _buildSampleAnimatedGif(),
+      const Duration(days: 4),
+    );
 
     // Camera, with an exact copy under a different name.
-    await write('Camera', 'IMG_20261118_Sunset.png', images['sunset']!,
-        const Duration(days: 18));
-    await write('Camera', 'IMG_20261118_Sunset_Copy.png', images['sunset']!,
-        const Duration(days: 18));
-    await write('Camera', 'IMG_20261112_Trail.png', images['trail']!,
-        const Duration(days: 24));
-    await write('Camera', 'IMG_20261030_Lake.png', images['lake']!,
-        const Duration(days: 37));
-    await write('Camera', 'IMG_20260702_Ridge.png', images['ridge']!,
-        const Duration(days: 157));
-    await write('Camera', 'VID_20261101_Concert.mp4', _mp4Header,
-        const Duration(days: 35), padTo: 284 * mb);
+    await write(
+      'Camera',
+      'IMG_20261118_Sunset.png',
+      images['sunset']!,
+      const Duration(days: 18),
+    );
+    await write(
+      'Camera',
+      'IMG_20261118_Sunset_Copy.png',
+      images['sunset']!,
+      const Duration(days: 18),
+    );
+    await write(
+      'Camera',
+      'IMG_20261112_Trail.png',
+      images['trail']!,
+      const Duration(days: 24),
+    );
+    await write(
+      'Camera',
+      'IMG_20261030_Lake.png',
+      images['lake']!,
+      const Duration(days: 37),
+    );
+    await write(
+      'Camera',
+      'IMG_20260702_Ridge.png',
+      images['ridge']!,
+      const Duration(days: 157),
+    );
+    await write(
+      'Camera',
+      'VID_20261101_Concert.mp4',
+      _mp4Header,
+      const Duration(days: 35),
+      padTo: 284 * mb,
+    );
     await poster('VID_20261101_Concert.mp4', images['concert']!);
 
     // Downloads: a copy of the schedule, installers, a big old archive.
-    await write('Downloads', 'schedule_export_final.png', images['schedule']!,
-        const Duration(days: 1));
+    await write(
+      'Downloads',
+      'schedule_export_final.png',
+      images['schedule']!,
+      const Duration(days: 1),
+    );
     await text(
       'Downloads',
       'expenses_2026.csv',
@@ -150,20 +211,41 @@ class DemoStorageGateway extends StorageGateway {
           '2\n00:00:05,000 --> 00:00:09,200\nToday: spring physics and gestures.\n',
       const Duration(days: 12),
     );
-    await write('Downloads', 'Lecture_07_Recording.mp4', _mp4Header,
-        const Duration(days: 210), padTo: 512 * mb);
+    await write(
+      'Downloads',
+      'Lecture_07_Recording.mp4',
+      _mp4Header,
+      const Duration(days: 210),
+      padTo: 512 * mb,
+    );
     await poster('Lecture_07_Recording.mp4', images['lecture']!);
-    await write('Downloads', 'course_slides_pack.zip',
-        utf8.encode('PK\x03\x04whittle-sample-archive'),
-        const Duration(days: 200), padTo: 146 * mb);
-    await write('Downloads', 'old_installer_v2.apk',
-        utf8.encode('PK\x03\x04whittle-sample-apk'),
-        const Duration(days: 240), padTo: 87 * mb);
-    await write('Downloads', 'photo_editor_3.1.apk',
-        utf8.encode('PK\x03\x04whittle-sample-apk-2'),
-        const Duration(days: 20), padTo: 64 * mb);
-    await write('Downloads', 'empty_scratch.tmp', const [],
-        const Duration(days: 100));
+    await write(
+      'Downloads',
+      'course_slides_pack.zip',
+      utf8.encode('PK\x03\x04whittle-sample-archive'),
+      const Duration(days: 200),
+      padTo: 146 * mb,
+    );
+    await write(
+      'Downloads',
+      'old_installer_v2.apk',
+      utf8.encode('PK\x03\x04whittle-sample-apk'),
+      const Duration(days: 240),
+      padTo: 87 * mb,
+    );
+    await write(
+      'Downloads',
+      'photo_editor_3.1.apk',
+      utf8.encode('PK\x03\x04whittle-sample-apk-2'),
+      const Duration(days: 20),
+      padTo: 64 * mb,
+    );
+    await write(
+      'Downloads',
+      'empty_scratch.tmp',
+      const [],
+      const Duration(days: 100),
+    );
 
     // Documents.
     await text(
@@ -181,16 +263,28 @@ class DemoStorageGateway extends StorageGateway {
       'export const swipeSpring = { stiffness: 360, damping: 28, mass: 1 };\n',
       const Duration(days: 6),
     );
-    await write('Documents', 'Syllabus_CS304.pdf',
-        utf8.encode('%PDF-1.4\n% Whittle sample PDF\n'),
-        const Duration(days: 22), padTo: 2 * mb);
+    await write(
+      'Documents',
+      'Syllabus_CS304.pdf',
+      utf8.encode('%PDF-1.4\n% Whittle sample PDF\n'),
+      const Duration(days: 22),
+      padTo: 2 * mb,
+    );
 
     // Backups: these trigger the "this may matter" warning.
-    await write('Backups', 'messages_local.sqlite',
-        utf8.encode('SQLite format 3\x00whittle-sample-db'),
-        const Duration(days: 35), padTo: 18 * mb);
-    await write('Backups', 'contacts_2026_10.bak',
-        utf8.encode('WHITTLE_BACKUP_HEADER_V1'), const Duration(days: 40));
+    await write(
+      'Backups',
+      'messages_local.sqlite',
+      utf8.encode('SQLite format 3\x00whittle-sample-db'),
+      const Duration(days: 35),
+      padTo: 18 * mb,
+    );
+    await write(
+      'Backups',
+      'contacts_2026_10.bak',
+      utf8.encode('WHITTLE_BACKUP_HEADER_V1'),
+      const Duration(days: 40),
+    );
 
     await File(p.join(_rootDir.path, '.whittle_seed'))
         .writeAsString('$_seedVersion');
@@ -228,46 +322,100 @@ class DemoStorageGateway extends StorageGateway {
       double sunY = 0.75,
       bool lake = false,
       bool trees = false,
-    }) =>
-        LandscapeSpec(
-          seed: seed,
-          skyTop: top,
-          skyBottom: bottom,
-          sun: sun,
-          ridges: ridges,
-          ground: ground,
-          sunX: sunX,
-          sunY: sunY,
-          lake: lake,
-          trees: trees,
-          width: photoW,
-          height: photoH,
-        );
+    }) => LandscapeSpec(
+      seed: seed,
+      skyTop: top,
+      skyBottom: bottom,
+      sun: sun,
+      ridges: ridges,
+      ground: ground,
+      sunX: sunX,
+      sunY: sunY,
+      lake: lake,
+      trees: trees,
+      width: photoW,
+      height: photoH,
+    );
     return {
       'schedule': SampleMedia.screenshot(shot(ScreenKind.schedule, 4)),
       'chat': SampleMedia.screenshot(shot(ScreenKind.chat, 3)),
       'receipt': SampleMedia.screenshot(shot(ScreenKind.receipt, 5)),
-      'settings':
-          SampleMedia.screenshot(shot(ScreenKind.settings, 6, dark: true)),
-      'map':
-          SampleMedia.screenshot(shot(ScreenKind.map, 7, accent: 0xFFE0703A)),
-      'sunset': SampleMedia.landscape(land(1, 0xFF2B3A67, 0xFFF6A15B,
-          0xFFFFE2A8, const [0xFF6B4E71, 0xFF3E2C4A, 0xFF1E1526], 0xFF1E1526,
-          sunY: 0.6, lake: true)),
-      'trail': SampleMedia.landscape(land(2, 0xFF7DB4E6, 0xFFDCEBF5,
-          0xFFFFFFFF, const [0xFF7A9BB0, 0xFF4F7A5A, 0xFF2F5A3A], 0xFF3F6B3A,
-          sunX: 0.2, sunY: 0.3, trees: true)),
-      'lake': SampleMedia.landscape(land(8, 0xFF9CC3D9, 0xFFF3E6D3,
-          0xFFFFF4DD, const [0xFFA7B7C4, 0xFF7E93A6], 0xFF5D7488,
-          sunX: 0.35, sunY: 0.55, lake: true)),
-      'ridge': SampleMedia.landscape(land(9, 0xFF3D5A80, 0xFFE0C9A6,
-          0xFFFFD58A, const [0xFF98A6B5, 0xFF6C7A89, 0xFF46505C, 0xFF2A3038],
-          0xFF2A3038, sunX: 0.5, sunY: 0.9)),
-      'concert': SampleMedia.landscape(land(10, 0xFF0B0B1A, 0xFF3A1550,
-          0xFFFF5AA5, const [0xFF201030, 0xFF0D0716], 0xFF0D0716,
-          sunX: 0.5, sunY: 0.45)),
-      'lecture': SampleMedia.screenshot(ScreenSpec(
-          kind: ScreenKind.settings, seed: 11, width: photoW, height: photoH)),
+      'settings': SampleMedia.screenshot(
+        shot(ScreenKind.settings, 6, dark: true),
+      ),
+      'map': SampleMedia.screenshot(
+        shot(ScreenKind.map, 7, accent: 0xFFE0703A),
+      ),
+      'sunset': SampleMedia.landscape(
+        land(
+          1,
+          0xFF2B3A67,
+          0xFFF6A15B,
+          0xFFFFE2A8,
+          const [0xFF6B4E71, 0xFF3E2C4A, 0xFF1E1526],
+          0xFF1E1526,
+          sunY: 0.6,
+          lake: true,
+        ),
+      ),
+      'trail': SampleMedia.landscape(
+        land(
+          2,
+          0xFF7DB4E6,
+          0xFFDCEBF5,
+          0xFFFFFFFF,
+          const [0xFF7A9BB0, 0xFF4F7A5A, 0xFF2F5A3A],
+          0xFF3F6B3A,
+          sunX: 0.2,
+          sunY: 0.3,
+          trees: true,
+        ),
+      ),
+      'lake': SampleMedia.landscape(
+        land(
+          8,
+          0xFF9CC3D9,
+          0xFFF3E6D3,
+          0xFFFFF4DD,
+          const [0xFFA7B7C4, 0xFF7E93A6],
+          0xFF5D7488,
+          sunX: 0.35,
+          sunY: 0.55,
+          lake: true,
+        ),
+      ),
+      'ridge': SampleMedia.landscape(
+        land(
+          9,
+          0xFF3D5A80,
+          0xFFE0C9A6,
+          0xFFFFD58A,
+          const [0xFF98A6B5, 0xFF6C7A89, 0xFF46505C, 0xFF2A3038],
+          0xFF2A3038,
+          sunX: 0.5,
+          sunY: 0.9,
+        ),
+      ),
+      'concert': SampleMedia.landscape(
+        land(
+          10,
+          0xFF0B0B1A,
+          0xFF3A1550,
+          0xFFFF5AA5,
+          const [0xFF201030, 0xFF0D0716],
+          0xFF0D0716,
+          sunX: 0.5,
+          sunY: 0.45,
+        ),
+      ),
+      'lecture': SampleMedia.screenshot(
+        ScreenSpec(
+          kind: ScreenKind.settings,
+          seed: 11,
+          width: photoW,
+          height: photoH,
+        ),
+      ),
     };
   }
 
@@ -383,7 +531,10 @@ class DemoStorageGateway extends StorageGateway {
   Future<StorageLocation?> pickFolderTree() async {
     await initialize();
     final newFolder = Directory(
-      p.join(_rootDir.path, 'Folder_${DateTime.now().millisecondsSinceEpoch % 1000}'),
+      p.join(
+        _rootDir.path,
+        'Folder_${DateTime.now().millisecondsSinceEpoch % 1000}',
+      ),
     );
     await newFolder.create(recursive: true);
     return StorageLocation(
@@ -404,11 +555,12 @@ class DemoStorageGateway extends StorageGateway {
   Future<List<StorageLocation>> listAccessibleLocations() async {
     await initialize();
     final entries = await _rootDir.list().toList();
-    final dirs = entries
-        .whereType<Directory>()
-        .where((d) => !p.basename(d.path).startsWith('.'))
-        .toList()
-      ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+    final dirs =
+        entries
+            .whereType<Directory>()
+            .where((d) => !p.basename(d.path).startsWith('.'))
+            .toList()
+          ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
 
     final locs = <StorageLocation>[
       StorageLocation(
@@ -486,7 +638,11 @@ class DemoStorageGateway extends StorageGateway {
   }) async {
     if (file.previewCapability == PreviewCapability.video) {
       final poster = File(
-        p.join(_rootDir.path, '.whittle_posters', '${p.basename(file.uri)}.png'),
+        p.join(
+          _rootDir.path,
+          '.whittle_posters',
+          '${p.basename(file.uri)}.png',
+        ),
       );
       return await poster.exists() ? poster.readAsBytes() : null;
     }
@@ -603,9 +759,10 @@ class DemoStorageGateway extends StorageGateway {
         reason: 'File size changed since it was queued.',
       );
     }
-    final diffMs = (stat.modified.millisecondsSinceEpoch -
-            file.modifiedAt.millisecondsSinceEpoch)
-        .abs();
+    final diffMs =
+        (stat.modified.millisecondsSinceEpoch -
+                file.modifiedAt.millisecondsSinceEpoch)
+            .abs();
     if (diffMs > 2000) {
       return const IdentityCheckResult(
         state: IdentityState.unavailable,
@@ -729,7 +886,8 @@ class DemoStorageGateway extends StorageGateway {
         case ConflictStrategy.ask:
           return FileOperationResult(
             outcome: FileOpOutcome.nameConflict,
-            message: '${source.name} already exists in ${p.basename(destDir.path)}.',
+            message:
+                '${source.name} already exists in ${p.basename(destDir.path)}.',
           );
         case ConflictStrategy.skip:
           return FileOperationResult(
@@ -843,7 +1001,8 @@ class DemoStorageGateway extends StorageGateway {
     if (!await f.exists()) return false;
     String restorePath = p.join(_rootDir.path, 'Restored_${entry.name}');
     if (await meta.exists()) {
-      final json = jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
+      final json =
+          jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
       final orig = json['originalPath'] as String?;
       if (orig != null) restorePath = orig;
     }
@@ -857,7 +1016,17 @@ class DemoStorageGateway extends StorageGateway {
   @override
   Future<List<StorageLocation>> defaultPresetCandidates() async {
     await initialize();
-    final names = ['Receipts', 'Study Notes', 'Archive'];
+    final names = [
+      'Receipts',
+      'Study Notes',
+      'Archive',
+      'Reference',
+      'Finished',
+      'Reactions',
+    ];
+    for (final name in names) {
+      await Directory(p.join(_rootDir.path, name)).create(recursive: true);
+    }
     return names.map((name) {
       final path = p.join(_rootDir.path, name);
       return StorageLocation(
