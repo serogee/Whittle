@@ -24,11 +24,22 @@ flutter test
 flutter run --release
 ```
 
+### Developer & Release Commands
+
+```bash
+dart run :check                     # Run flutter analyze and flutter test (--format, --check-format, --integration)
+dart run :build                     # Run checks and build a debug APK (--release, --skip-check)
+dart run :release --setup-key       # One-time setup for the release signing key (android/key.properties)
+dart run :release 1.0.0 --offline   # Build a signed release APK locally (build/release/whittle-v1.0.0.apk)
+dart run :release 1.0.0             # Verify notes in releases/v1.0.0.md, tag v1.0.0, and publish on GitHub
+```
+
 > Tip: You can toggle **Demo Sandbox Mode** in onboarding or Settings to test every workflow safely with sample files before granting access to real folders.
 
 ## Project Structure
 
 ```text
+bin/           # Thin Dart CLI forwarders (`dart run :check`, `:build`, `:release`)
 lib/
   domain/      # File classifier, filter engine, duplicate scanner, session engine
   data/        # SQLite persistence (sqflite), Android & Demo storage gateways
@@ -39,4 +50,5 @@ android/       # Kotlin MediaStore + SAF platform channel bridge & adaptive icon
 assets/        # Compiled .riv animations and brand logo SVG/PNG
 rive_src/      # Source RML files for all Rive animations
 test/          # Unit and widget test suite
+tool/          # Implementation of check, build, and release CLI scripts
 ```
