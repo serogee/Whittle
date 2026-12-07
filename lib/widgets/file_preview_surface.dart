@@ -261,10 +261,10 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   }
 
   Widget _fullscreenButton() => Positioned(
-    right: WSpace.sm,
-    top: WSpace.sm,
+    right: WSpace.xxs,
+    top: WSpace.xxs,
     child: _OverlayButton(
-      icon: Symbols.open_in_full_rounded,
+      icon: Symbols.fullscreen_rounded,
       tooltip: 'Full screen',
       onTap: widget.onRequestFullscreen!,
     ),
@@ -456,7 +456,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   }
 }
 
-/// A small dark button that sits on top of a preview.
+/// A minimal containerless icon button that sits in the corner of a preview.
 class _OverlayButton extends StatelessWidget {
   const _OverlayButton({
     required this.icon,
@@ -470,13 +470,29 @@ class _OverlayButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.black.withValues(alpha: 0.55),
-      shape: const CircleBorder(),
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onTap,
-        icon: Icon(icon, color: Colors.white, size: 20),
+    final c = WColors.of(context);
+    final isDark = c.brightness == Brightness.dark;
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onTap,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(
+        minWidth: WSize.target,
+        minHeight: WSize.target,
+      ),
+      icon: Icon(
+        icon,
+        color: c.ink,
+        size: 18,
+        weight: 500,
+        shadows: [
+          Shadow(
+            color: isDark
+                ? Colors.black.withValues(alpha: 0.72)
+                : Colors.white.withValues(alpha: 0.8),
+            blurRadius: 4,
+          ),
+        ],
       ),
     );
   }

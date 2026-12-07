@@ -915,7 +915,7 @@ class _IndividualViewState extends State<_IndividualView>
                 clipBehavior: Clip.none,
                 children: [
                   Positioned.fill(
-                    bottom: 42,
+                    bottom: 71,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: WSpace.gutter,
@@ -1351,7 +1351,7 @@ class _PreviewStage extends StatelessWidget {
           FilePreviewSurface(
             file: file,
             gateway: gateway,
-            contentPadding: const EdgeInsets.only(bottom: 28),
+            contentPadding: const EdgeInsets.only(bottom: 14),
             onRequestFullscreen: onFullscreen,
             onOpenWith: () => gateway.openWith(file),
           ),
