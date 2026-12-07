@@ -125,7 +125,17 @@ class WhittleStorageBridge(
                 val uriStr = call.argument<String>("uri") ?: ""
                 val expectedSize = (call.argument<Number>("sizeBytes") ?: -1).toLong()
                 val expectedModified = (call.argument<Number>("modifiedAt") ?: -1).toLong()
-                runAsync(result) { verifyFileIdentity(uriStr, expectedSize, expectedModified) }
+                val expectedName = call.argument<String>("expectedName")
+                val expectedParentPath = call.argument<String>("expectedParentPath")
+                runAsync(result) {
+                    verifyFileIdentity(
+                        uriStr,
+                        expectedSize,
+                        expectedModified,
+                        expectedName,
+                        expectedParentPath
+                    )
+                }
             }
             "checkDestinationAvailable" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -556,6 +566,9 @@ class WhittleStorageBridge(
             } else {
                 val size = child.length()
                 val normalizedKey = safCanonicalKey(fullPath, size)
+                val mime = child.type
+                val duration = maybeReadSafDuration(name, mime, child.uri)
+                val extraMeta = maybeReadApkMeta(name, child.uri)
                 out.add(
                     mapOf(
                         "id" to child.uri.toString(),
@@ -566,15 +579,102 @@ class WhittleStorageBridge(
                         "parentName" to parentName,
                         "sizeBytes" to size,
                         "modifiedAt" to child.lastModified(),
-                        "durationMs" to null,
-                        "mimeType" to child.type,
+                        "durationMs" to duration,
+                        "mimeType" to mime,
                         "isDirectory" to false,
                         "isAccessible" to child.canRead(),
                         "sourceType" to "saf",
-                        "headerBytes" to maybeReadHeader(name, child.uri)
+                        "headerBytes" to maybeReadHeader(name, child.uri),
+                        "extraMeta" to extraMeta
                     )
                 )
             }
+        }
+    }
+
+    private fun maybeReadSafDuration(name: String, mime: String?, uri: Uri): Long? {
+        val lower = name.lowercase()
+        val isMedia = mime?.startsWith("video/") == true ||
+            mime?.startsWith("audio/") == true ||
+            lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") ||
+            lower.endsWith(".mov") || lower.endsWith(".3gp") || lower.endsWith(".m4v") ||
+            lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".wav") ||
+            lower.endsWith(".ogg") || lower.endsWith(".flac") || lower.endsWith(".aac") ||
+            lower.endsWith(".opus")
+        if (!isMedia) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(activity, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun maybeReadApkMeta(name: String, uri: Uri): Map<String, String>? {
+        if (!name.lowercase().endsWith(".apk")) return null
+        val tmp = File(activity.cacheDir, "whittle_apk_${System.nanoTime()}.apk")
+        return try {
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(65536)
+                    var copied = 0L
+                    val maxApkInspectBytes = 200L * 1024L * 1024L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        copied += n
+                        if (copied > maxApkInspectBytes) return null
+                        out.write(buf, 0, n)
+                    }
+                }
+            } ?: return null
+            readApkMetaFromFile(tmp)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readApkMetaFromFile(file: File): Map<String, String>? {
+        return try {
+            val pm = activity.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                pm.getPackageArchiveInfo(file.absolutePath, 0)
+            } ?: return null
+            val meta = mutableMapOf<String, String>()
+            info.packageName?.takeIf { it.isNotBlank() }?.let {
+                meta["packageName"] = it
+            }
+            info.versionName?.takeIf { it.isNotBlank() }?.let {
+                meta["versionName"] = it
+            }
+            info.applicationInfo?.let { appInfo ->
+                appInfo.sourceDir = file.absolutePath
+                appInfo.publicSourceDir = file.absolutePath
+                val label = pm.getApplicationLabel(appInfo)?.toString()
+                if (!label.isNullOrBlank()) {
+                    meta["appLabel"] = label
+                }
+            }
+            if (meta.isEmpty()) null else meta
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -745,27 +845,52 @@ class WhittleStorageBridge(
     private fun verifyFileIdentity(
         uriStr: String,
         expectedSize: Long,
-        expectedModified: Long
+        expectedModified: Long,
+        expectedName: String? = null,
+        expectedParentPath: String? = null
     ): Map<String, Any?> {
         val uri = Uri.parse(uriStr)
         return try {
             if (uriStr.startsWith("content://media/")) {
-                val projection = arrayOf(
+                val projection = mutableListOf(
                     MediaStore.MediaColumns.SIZE,
                     MediaStore.MediaColumns.DATE_MODIFIED,
                     MediaStore.MediaColumns.DISPLAY_NAME
                 )
-                activity.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+                }
+                activity.contentResolver.query(uri, projection.toTypedArray(), null, null, null)?.use { c ->
                     if (!c.moveToFirst()) {
                         return mapOf("state" to "unavailable", "reason" to "File no longer exists.")
                     }
                     val size = c.getLong(0)
                     val mod = c.getLong(1) * 1000L
+                    val actualName = c.getString(2)
+                    val relPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && c.columnCount > 3) {
+                        c.getString(3)?.trimEnd('/')
+                    } else null
                     if (expectedSize >= 0 && size != expectedSize) {
                         return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
                     }
                     if (expectedModified > 0 && kotlin.math.abs(mod - expectedModified) > 2000L) {
                         return mapOf("state" to "unavailable", "reason" to "File was modified externally.")
+                    }
+                    val nameChanged = !expectedName.isNullOrEmpty() &&
+                        !actualName.isNullOrEmpty() &&
+                        actualName != expectedName
+                    val parentChanged = !expectedParentPath.isNullOrEmpty() &&
+                        !relPath.isNullOrEmpty() &&
+                        relPath != expectedParentPath.trimEnd('/')
+                    if (nameChanged || parentChanged) {
+                        val finalParent = relPath ?: expectedParentPath ?: ""
+                        val finalParentName = finalParent.substringAfterLast('/').ifEmpty { finalParent }
+                        return mapOf(
+                            "state" to "relocated",
+                            "name" to (actualName ?: expectedName ?: ""),
+                            "parentPath" to finalParent,
+                            "parentName" to finalParentName
+                        )
                     }
                     return mapOf("state" to "verified")
                 }

@@ -106,17 +106,27 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV3(db);
         await _upgradeToV4(db);
         await _upgradeToV5(db);
+        await _upgradeToV6(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
         if (oldVersion < 3) await _upgradeToV3(db);
         if (oldVersion < 4) await _upgradeToV4(db);
         if (oldVersion < 5) await _upgradeToV5(db);
+        if (oldVersion < 6) await _upgradeToV6(db);
       },
     );
   }
 
-  static const int schemaVersion = 5;
+  static const int schemaVersion = 6;
+
+  /// Stable key used to track applied Keep decisions across sessions.
+  /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
+  /// to canonical physicalKey/URI for folder-backed files.
+  static String reviewedFileKey(FileEntry file) {
+    if (file.uri.startsWith('content://media/')) return file.uri;
+    return file.physicalKey.isNotEmpty ? file.physicalKey : file.uri;
+  }
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
@@ -129,6 +139,16 @@ class WhittleDatabase implements FileHashCache {
     await helper._upgradeToV2(db);
     await helper._upgradeToV3(db);
     await helper._upgradeToV4(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV5SchemaForTest(Database db) async {
+    final helper = WhittleDatabase();
+    await helper._createV1(db);
+    await helper._upgradeToV2(db);
+    await helper._upgradeToV3(db);
+    await helper._upgradeToV4(db);
+    await helper._upgradeToV5(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -351,6 +371,87 @@ class WhittleDatabase implements FileHashCache {
         }
       }
     });
+  }
+
+  /// v6: compact table recording files whose Keep decision was actually
+  /// applied, surviving session deletion without duplicating pending decisions.
+  Future<void> _upgradeToV6(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS applied_reviewed_files (
+        file_key TEXT PRIMARY KEY,
+        applied_at INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  // ---------------- Reviewed progress (zero-drift) ----------------
+
+  /// Records that [files] had a Keep decision applied in Final Review.
+  Future<void> markFilesAppliedReviewed(Iterable<FileEntry> files) async {
+    final list = files.toList();
+    if (list.isEmpty) return;
+    final db = await database;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final batch = db.batch();
+    for (final file in list) {
+      batch.insert('applied_reviewed_files', {
+        'file_key': reviewedFileKey(file),
+        'applied_at': nowMs,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Computes confirmed-applied and active-pending reviewed file keys directly
+  /// from `applied_reviewed_files` and live `session_items` (zero drift on
+  /// undo, item removal, or session deletion).
+  Future<({Set<String> appliedKeys, Set<String> pendingKeys})>
+  loadReviewedProgressKeys({String? kind}) async {
+    final db = await database;
+    final appliedKeys = <String>{};
+    final pendingKeys = <String>{};
+
+    final appliedRows = await db.query(
+      'applied_reviewed_files',
+      columns: ['file_key'],
+    );
+    for (final row in appliedRows) {
+      final key = row['file_key'] as String?;
+      if (key != null && key.isNotEmpty) appliedKeys.add(key);
+    }
+
+    final itemRows = kind == null
+        ? await db.rawQuery('''
+            SELECT file_json, decision, applied
+            FROM session_items
+            WHERE decision != 'unmarked'
+          ''')
+        : await db.rawQuery(
+            '''
+            SELECT si.file_json, si.decision, si.applied
+            FROM session_items si
+            INNER JOIN sessions s ON s.id = si.session_id
+            WHERE (s.kind = ? OR s.kind IS NULL)
+              AND si.decision != 'unmarked'
+          ''',
+            [kind],
+          );
+
+    for (final row in itemRows) {
+      try {
+        final file = FileEntry.fromJson(
+          jsonDecode(row['file_json'] as String) as Map<String, dynamic>,
+        );
+        final key = reviewedFileKey(file);
+        if ((row['applied'] as int? ?? 0) == 1) {
+          appliedKeys.add(key);
+        } else {
+          pendingKeys.add(key);
+        }
+      } catch (_) {}
+    }
+
+    return (appliedKeys: appliedKeys, pendingKeys: pendingKeys);
   }
 
   // ---------------- File hashes ----------------

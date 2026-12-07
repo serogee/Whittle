@@ -29,7 +29,10 @@ class AndroidStorageGateway extends StorageGateway {
       _sdkInt >= 30 && file.uri.startsWith('content://media/');
 
   @override
-  Future<MediaBatchResult> mediaBatch(MediaBatchOp op, List<String> uris) async {
+  Future<MediaBatchResult> mediaBatch(
+    MediaBatchOp op,
+    List<String> uris,
+  ) async {
     final map = await _channel.invokeMapMethod<String, dynamic>('mediaBatch', {
       'op': op.name,
       'uris': uris,
@@ -50,7 +53,9 @@ class AndroidStorageGateway extends StorageGateway {
 
   @override
   Future<AccessStatus> getAccessStatus() async {
-    final map = await _channel.invokeMapMethod<String, dynamic>('getAccessStatus');
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'getAccessStatus',
+    );
     final hasMedia = (map?['hasMediaAccess'] as bool?) ?? false;
     final rawLocs = (map?['locations'] as List<dynamic>?) ?? const [];
     final locations = rawLocs
@@ -72,7 +77,9 @@ class AndroidStorageGateway extends StorageGateway {
 
   @override
   Future<StorageLocation?> pickFolderTree() async {
-    final map = await _channel.invokeMapMethod<String, dynamic>('pickFolderTree');
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'pickFolderTree',
+    );
     if (map == null) return null;
     return _mapToLocation(map);
   }
@@ -94,10 +101,10 @@ class AndroidStorageGateway extends StorageGateway {
     bool recursive = false,
     bool excludeProtected = true,
   }) async {
-    final raw = await _channel.invokeListMethod<dynamic>(
-      'listDirectory',
-      {'uri': directoryUri, 'recursive': recursive},
-    );
+    final raw = await _channel.invokeListMethod<dynamic>('listDirectory', {
+      'uri': directoryUri,
+      'recursive': recursive,
+    });
     return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
   }
 
@@ -105,7 +112,9 @@ class AndroidStorageGateway extends StorageGateway {
   Future<List<FileEntry>> listAllAccessibleFiles({
     bool excludeProtected = true,
   }) async {
-    final raw = await _channel.invokeListMethod<dynamic>('listAllAccessibleFiles');
+    final raw = await _channel.invokeListMethod<dynamic>(
+      'listAllAccessibleFiles',
+    );
     return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
   }
 
@@ -141,7 +150,19 @@ class AndroidStorageGateway extends StorageGateway {
               parentPath: parentPath,
               headerBytes: header,
               mimeType: mime,
+              supportsAvif: _sdkInt >= 31,
             );
+
+      Map<String, String>? extraMeta;
+      final rawMeta = m['extraMeta'];
+      if (rawMeta is Map) {
+        extraMeta = {
+          for (final entry in rawMeta.entries)
+            if (entry.key != null && entry.value != null)
+              entry.key.toString(): entry.value.toString(),
+        };
+        if (extraMeta.isEmpty) extraMeta = null;
+      }
 
       entries.add(
         FileEntry(
@@ -158,14 +179,16 @@ class AndroidStorageGateway extends StorageGateway {
           ),
           category: classification.category,
           previewCapability: classification.previewCapability,
-          sourceType:
-              FileSourceType.fromName((m['sourceType'] as String?) ?? 'saf'),
+          sourceType: FileSourceType.fromName(
+            (m['sourceType'] as String?) ?? 'saf',
+          ),
           isDirectory: isDir,
           isAccessible: (m['isAccessible'] as bool?) ?? true,
           isProtectedOrHighRisk: isProtected,
           safetyWarning: classification.safetyWarning,
           durationMs: (m['durationMs'] as num?)?.toInt(),
           mimeType: mime,
+          extraMeta: extraMeta,
         ),
       );
     }
@@ -178,8 +201,9 @@ class AndroidStorageGateway extends StorageGateway {
       label: (m['label'] as String?) ?? 'Folder',
       uri: m['uri'] as String,
       displayPath: (m['displayPath'] as String?) ?? (m['uri'] as String),
-      sourceType:
-          FileSourceType.fromName((m['sourceType'] as String?) ?? 'saf'),
+      sourceType: FileSourceType.fromName(
+        (m['sourceType'] as String?) ?? 'saf',
+      ),
       isConnected: (m['isConnected'] as bool?) ?? true,
       isWritable: (m['isWritable'] as bool?) ?? false,
     );
@@ -273,6 +297,8 @@ class AndroidStorageGateway extends StorageGateway {
         'uri': file.uri,
         'sizeBytes': file.sizeBytes,
         'modifiedAt': file.modifiedAt.millisecondsSinceEpoch,
+        'expectedName': file.name,
+        'expectedParentPath': file.parentPath,
       },
     );
     final stateName = (map?['state'] as String?) ?? 'unavailable';
@@ -280,6 +306,20 @@ class AndroidStorageGateway extends StorageGateway {
     switch (stateName) {
       case 'verified':
         return const IdentityCheckResult(state: IdentityState.verified);
+      case 'relocated':
+        final newName = (map?['name'] as String?) ?? file.name;
+        final newParentPath =
+            (map?['parentPath'] as String?) ?? file.parentPath;
+        final newParentName =
+            (map?['parentName'] as String?) ?? file.parentName;
+        return IdentityCheckResult(
+          state: IdentityState.relocated,
+          refreshedFile: file.copyWith(
+            name: newName,
+            parentPath: newParentPath,
+            parentName: newParentName,
+          ),
+        );
       case 'accessLost':
         return IdentityCheckResult(
           state: IdentityState.accessLost,
@@ -295,10 +335,9 @@ class AndroidStorageGateway extends StorageGateway {
 
   @override
   Future<bool> checkDestinationAvailable(String destinationUri) async {
-    final ok = await _channel.invokeMethod<bool>(
-      'checkDestinationAvailable',
-      {'uri': destinationUri},
-    );
+    final ok = await _channel.invokeMethod<bool>('checkDestinationAvailable', {
+      'uri': destinationUri,
+    });
     return ok ?? false;
   }
 
@@ -307,10 +346,10 @@ class AndroidStorageGateway extends StorageGateway {
     String parentUri,
     String folderName,
   ) async {
-    final map = await _channel.invokeMapMethod<String, dynamic>('createFolder', {
-      'parentUri': parentUri,
-      'name': folderName,
-    });
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'createFolder',
+      {'parentUri': parentUri, 'name': folderName},
+    );
     return _parseOp(map);
   }
 

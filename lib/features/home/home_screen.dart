@@ -7,11 +7,11 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/suggestion_rules.dart';
 import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
+import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../settings/settings_screen.dart';
-import 'custom_cleanup_sheet.dart';
 import 'start_session.dart';
 
 /// The one place the app starts from: what's in progress, what is worth
@@ -112,16 +112,17 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           WListRow(
                             leading: const WRowIcon(Symbols.tune_rounded),
-                            title: 'Custom cleanup',
-                            subtitle: 'Choose types, dates and how many',
+                            title: 'Group cleanup',
+                            subtitle: 'Group by folder, type, or date',
                             chevron: true,
-                            onTap: () => showCustomCleanupSheet(context),
+                            onTap: () =>
+                                _push(context, const GroupCleanupScreen()),
                           ),
                           WListRow(
                             leading: const WRowIcon(
                               Symbols.photo_library_rounded,
                             ),
-                            title: 'Duplicate photos',
+                            title: 'Duplicate files',
                             subtitle: 'Exact copies, checked byte by byte',
                             chevron: true,
                             onTap: () =>
@@ -164,7 +165,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: _InlineStatus(
               message:
                   'Nothing obvious to clean right now. '
-                  'Browse files or set up a custom cleanup below.',
+                  'Browse files or open Group cleanup below.',
             ),
           );
         }
