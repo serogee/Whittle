@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../data/whittle_database.dart';
 import 'models/cleanup_session.dart';
 import 'models/file_entry.dart';
+import 'search_query.dart';
 
 enum CleanupGroupBy {
   folder('Folder'),
@@ -126,7 +127,7 @@ List<CleanupGroup> buildCleanupGroups({
   final cutoff = ageFilter.olderThan == null
       ? null
       : current.subtract(ageFilter.olderThan!);
-  final query = searchQuery.trim().toLowerCase();
+  final matcher = SearchMatcher.parse(searchQuery);
 
   // 1. Filter files by type/format selection, age, and minimum size.
   final filtered = <FileEntry>[];
@@ -169,21 +170,24 @@ List<CleanupGroup> buildCleanupGroups({
   // 3. Build immutable CleanupGroup models and apply search query.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
-    if (query.isNotEmpty) {
-      final matchesHeader =
-          acc.title.toLowerCase().contains(query) ||
-          acc.subtitle.toLowerCase().contains(query);
-      final matchesFile = acc.files.any(
-        (f) => f.name.toLowerCase().contains(query),
-      );
-      if (!matchesHeader && !matchesFile) continue;
+    var groupFiles = acc.files;
+    if (!matcher.isEmpty) {
+      final matchesHeader = matcher.matchesAny([acc.title, acc.subtitle]);
+      if (!matchesHeader) {
+        final matchedFiles = [
+          for (final f in acc.files)
+            if (matcher.matchesAny([f.name, acc.title, acc.subtitle])) f,
+        ];
+        if (matchedFiles.isEmpty) continue;
+        groupFiles = matchedFiles;
+      }
     }
 
-    acc.files.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    groupFiles.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
     var totalBytes = 0;
     var reviewedCount = 0;
     var appliedCount = 0;
-    for (final f in acc.files) {
+    for (final f in groupFiles) {
       if (f.sizeBytes > 0) totalBytes += f.sizeBytes;
       final keys = WhittleDatabase.reviewedFileKeys(f);
       final isApplied = keys.any(appliedKeys.contains);
@@ -196,13 +200,13 @@ List<CleanupGroup> buildCleanupGroups({
         id: acc.id,
         title: acc.title,
         subtitle: acc.subtitle,
-        files: List<FileEntry>.unmodifiable(acc.files),
+        files: List<FileEntry>.unmodifiable(groupFiles),
         totalBytes: totalBytes,
         reviewedCount: reviewedCount,
         appliedCount: appliedCount,
-        newestModifiedAt: acc.files.first.modifiedAt,
-        oldestModifiedAt: acc.files.last.modifiedAt,
-        representativeFile: acc.files.first,
+        newestModifiedAt: groupFiles.first.modifiedAt,
+        oldestModifiedAt: groupFiles.last.modifiedAt,
+        representativeFile: groupFiles.first,
         category: acc.category,
       ),
     );

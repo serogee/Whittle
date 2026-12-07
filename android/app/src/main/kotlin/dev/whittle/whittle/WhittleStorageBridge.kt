@@ -166,6 +166,12 @@ class WhittleStorageBridge(
                 val uriStr = call.argument<String>("uri") ?: ""
                 runAsync(result) { recreateFolder(uriStr) }
             }
+            "measureFolderSizes" -> {
+                @Suppress("UNCHECKED_CAST")
+                val paths = (call.argument<List<Any?>>("paths") ?: emptyList())
+                    .mapNotNull { it as? String }
+                runAsync(result) { measureFolderSizes(paths) }
+            }
             "renameEntry" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
                 val newName = call.argument<String>("newName") ?: ""
@@ -211,6 +217,56 @@ class WhittleStorageBridge(
                 }
             }
         }
+    }
+
+    /**
+     * Stat-only recursive folder sizing on background executor. Skips symlinks
+     * and protected Android directories, never opening file contents.
+     */
+    private fun measureFolderSizes(paths: List<String>): Map<String, Map<String, Long>> {
+        val out = HashMap<String, Map<String, Long>>()
+        for (path in paths) {
+            if (!path.startsWith("/") || isProtectedPlainPath(path)) continue
+            val root = File(path)
+            if (!root.exists() || !root.isDirectory) continue
+            var totalBytes = 0L
+            var itemCount = 0L
+            val visited = HashSet<String>()
+            val stack = ArrayDeque<File>()
+            stack.add(root)
+            while (stack.isNotEmpty()) {
+                val dir = stack.removeLast()
+                val canonical = try {
+                    dir.canonicalPath
+                } catch (_: Exception) {
+                    continue
+                }
+                if (!visited.add(canonical)) continue
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    val abs = child.absolutePath
+                    if (isProtectedPlainPath(abs)) continue
+                    if (child.isDirectory) {
+                        val isLink = try {
+                            child.canonicalPath != child.absolutePath &&
+                                !child.canonicalPath.startsWith(canonical)
+                        } catch (_: Exception) {
+                            true
+                        }
+                        if (!isLink) stack.add(child)
+                    } else if (child.isFile) {
+                        itemCount++
+                        val len = child.length()
+                        if (len > 0L) totalBytes += len
+                    }
+                }
+            }
+            out[path] = mapOf(
+                "totalBytes" to totalBytes,
+                "itemCount" to itemCount
+            )
+        }
+        return out
     }
 
     private fun requiredMediaPermissions(): Array<String> {

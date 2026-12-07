@@ -6,6 +6,7 @@ import 'package:whittle/data/storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/models/file_entry.dart';
+import 'package:whittle/domain/search_query.dart';
 import 'package:whittle/features/files/files_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
@@ -86,18 +87,20 @@ void main() {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
         );
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
       }
 
       await tester.pumpWidget(
-        MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
-          child: WhittleScope(
-            state: appState,
-            child: MaterialApp(
-              theme: WTheme.light(),
-              home: const FilesScreen(),
+        WhittleScope(
+          state: appState,
+          child: MaterialApp(
+            theme: WTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
             ),
+            home: const FilesScreen(),
           ),
         ),
       );
@@ -123,7 +126,7 @@ void main() {
       // Files unlocks to Internal Storage with the bottom file toolbar.
       expect(find.text('Allow All Files Access'), findsNothing);
       expect(find.text('Internal Storage'), findsWidgets);
-      expect(find.byTooltip('4-column grid'), findsOneWidget);
+      expect(find.byTooltip('View mode'), findsOneWidget);
       expect(find.byTooltip('Clean this folder'), findsOneWidget);
 
       var indexSettled = false;
@@ -133,8 +136,13 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
         await db.close();
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        try {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        } on FileSystemException {
+          // Windows may hold a recently decoded image handle briefly.
+        }
       });
     },
   );
@@ -165,18 +173,20 @@ void main() {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
         );
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
       }
 
       await tester.pumpWidget(
-        MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
-          child: WhittleScope(
-            state: appState,
-            child: MaterialApp(
-              theme: WTheme.light(),
-              home: const FilesScreen(),
+        WhittleScope(
+          state: appState,
+          child: MaterialApp(
+            theme: WTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
             ),
+            home: const FilesScreen(),
           ),
         ),
       );
@@ -201,8 +211,13 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
         await db.close();
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        try {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        } on FileSystemException {
+          // Windows may hold a recently decoded image handle briefly.
+        }
       });
     },
   );
@@ -228,18 +243,20 @@ void main() {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
         );
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
       }
 
       await tester.pumpWidget(
-        MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
-          child: WhittleScope(
-            state: appState,
-            child: MaterialApp(
-              theme: WTheme.light(),
-              home: const FilesScreen(),
+        WhittleScope(
+          state: appState,
+          child: MaterialApp(
+            theme: WTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
             ),
+            home: const FilesScreen(),
           ),
         ),
       );
@@ -247,7 +264,7 @@ void main() {
 
       // All 6 bottom toolbar icons exist.
       expect(find.byTooltip('Search folder'), findsOneWidget);
-      expect(find.byTooltip('4-column grid'), findsOneWidget);
+      expect(find.byTooltip('View mode'), findsOneWidget);
       expect(find.byTooltip('Add folder or tab'), findsOneWidget);
       expect(find.byTooltip('Refresh folder'), findsOneWidget);
       expect(find.byTooltip('Sort folder'), findsOneWidget);
@@ -266,11 +283,53 @@ void main() {
       await settle();
       expect(find.text('»'), findsNothing);
 
-      // Toggle 4-column Grid view and back to List view.
-      await tester.tap(find.byTooltip('4-column grid'));
+      // Switch view mode to Detailed and verify folder size pipe metadata appears.
+      await tester.tap(find.byTooltip('View mode'));
+      await settle();
+      expect(find.text('Compact'), findsOneWidget);
+      expect(find.text('Detailed'), findsOneWidget);
+      expect(find.text('Grid'), findsOneWidget);
+      expect(find.text('Gallery'), findsOneWidget);
+      await tester.tap(find.text('Detailed'));
+      await settle();
+      expect(appState.activeTab!.viewMode, FolderViewMode.detailed);
+      expect(find.textContaining(' | '), findsWidgets);
+
+      // Switch to 4-column Grid and then 2-column Gallery.
+      await tester.tap(find.byTooltip('View mode'));
+      await settle();
+      await tester.tap(find.text('Grid'));
       await settle();
       expect(appState.activeTab!.isGridView, isTrue);
-      expect(find.byTooltip('List view'), findsOneWidget);
+      expect(appState.activeTab!.viewMode, FolderViewMode.grid);
+
+      await tester.tap(find.byTooltip('View mode'));
+      await settle();
+      await tester.tap(find.text('Gallery'));
+      await settle();
+      expect(appState.activeTab!.viewMode, FolderViewMode.gallery);
+
+      // Open smart search, verify scope pills, regex error banner, and recursive search.
+      await tester.tap(find.byTooltip('Search folder'));
+      await settle();
+      expect(find.text('This folder'), findsOneWidget);
+      expect(find.text('Subfolders'), findsOneWidget);
+      expect(find.text('Everywhere'), findsOneWidget);
+
+      // Switch to Everywhere and search across indexed subfolders.
+      await tester.tap(find.text('Everywhere'));
+      await settle();
+      await tester.enterText(find.byType(TextField), 'screenshot');
+      await tester.pump(const Duration(milliseconds: 200));
+      await settle();
+      expect(find.textContaining('Clean '), findsOneWidget);
+
+      // Toggle regex mode with an invalid pattern to verify inline error handling.
+      await tester.tap(find.byTooltip('Regular expression'));
+      await settle();
+      await tester.enterText(find.byType(TextField), '[invalid');
+      await settle();
+      expect(find.textContaining('Invalid regex:'), findsOneWidget);
 
       var indexSettled = false;
       appState.libraryIndex.settled.then((_) => indexSettled = true);
@@ -279,8 +338,13 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
         await db.close();
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        try {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        } on FileSystemException {
+          // Windows may hold a recently decoded image handle briefly.
+        }
       });
     },
   );

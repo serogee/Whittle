@@ -145,6 +145,12 @@ abstract class StorageGateway {
     );
   }
 
+  /// Lazily measures recursive byte size and file count for direct-storage
+  /// folders using stat-only traversal (no file reads or metadata parsing).
+  Future<Map<String, ({int totalBytes, int itemCount})>> measureFolderSizes(
+    List<String> folderPaths,
+  ) async => const {};
+
   Future<StorageLocation?> pickFolderTree();
 
   Future<void> releaseFolderTree(String uri);

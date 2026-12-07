@@ -9,6 +9,7 @@ import '../data/whittle_database.dart';
 import '../domain/models/cleanup_history.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
+import '../domain/search_query.dart';
 import '../domain/session_engine.dart';
 import 'library_index.dart';
 
@@ -80,6 +81,7 @@ class WorkspaceTab {
       'folderUri': folder.currentUri,
       'folderDisplayPath': folder.displayPath,
       'isGridView': folder.isGridView,
+      'viewMode': folder.viewMode.name,
     },
   };
 }
@@ -92,10 +94,14 @@ class FolderTabState {
     required this.displayPath,
     required this.sortField,
     required this.sortAscending,
-    this.isGridView = false,
+    FolderViewMode? viewMode,
+    bool isGridView = false,
     List<({String uri, String title, String displayPath})>? history,
     this.scrollOffset = 0,
-  }) : history = history ?? [];
+  }) : viewMode =
+           viewMode ??
+           (isGridView ? FolderViewMode.grid : FolderViewMode.compact),
+       history = history ?? [];
 
   final String id;
   String title;
@@ -103,12 +109,14 @@ class FolderTabState {
   String displayPath;
   SortField sortField;
   bool sortAscending;
-  bool isGridView;
+  FolderViewMode viewMode;
+  bool get isGridView => viewMode.isGridLike;
   final List<({String uri, String title, String displayPath})> history;
   double scrollOffset;
   List<FileEntry> entries = const [];
   bool isLoading = false;
   int loadGeneration = 0;
+  int metricsGeneration = 0;
   String? loadError;
   String searchQuery = '';
   final Set<String> selectedUris = {};
@@ -326,6 +334,10 @@ class WhittleAppState extends ChangeNotifier {
           var folderTitle = title;
           var folderDisplay = (m['folderDisplayPath'] as String?) ?? title;
           final isGrid = (m['isGridView'] as bool?) ?? false;
+          final savedModeName = m['viewMode'] as String?;
+          final restoredMode = savedModeName != null
+              ? FolderViewMode.fromName(savedModeName)
+              : (isGrid ? FolderViewMode.grid : FolderViewMode.compact);
 
           var available = false;
           if (folderUri.isNotEmpty) {
@@ -351,7 +363,7 @@ class WhittleAppState extends ChangeNotifier {
               displayPath: folderDisplay,
               sortField: settings.sortField,
               sortAscending: settings.sortAscending,
-              isGridView: isGrid,
+              viewMode: restoredMode,
             ),
           );
           workspaceTabs.add(
@@ -683,7 +695,7 @@ class WhittleAppState extends ChangeNotifier {
     if (clonedFolder != null) {
       clonedFolder.sortField = sourceFolder.sortField;
       clonedFolder.sortAscending = sourceFolder.sortAscending;
-      clonedFolder.isGridView = sourceFolder.isGridView;
+      clonedFolder.viewMode = sourceFolder.viewMode;
       clonedFolder.history.addAll(sourceFolder.history);
       notifyListeners();
       unawaited(_persistWorkspaceTabs());
@@ -872,11 +884,157 @@ class WhittleAppState extends ChangeNotifier {
     await loadTabEntries(tabIndex);
   }
 
-  Future<void> loadTabEntries(int tabIndex) async {
+  final Map<String, ({int modifiedAtMs, FolderSummaryMetrics metrics})>
+  _folderMetricsCache = {};
+  static const int _maxFolderMetricsCacheEntries = 400;
+
+  /// Returns cached recursive size/count/preview for [folder] when fresh.
+  FolderSummaryMetrics? cachedFolderMetrics(FileEntry folder) {
+    final entry = _folderMetricsCache[folder.uri];
+    if (entry == null) return null;
+    if (entry.modifiedAtMs != folder.modifiedAt.millisecondsSinceEpoch) {
+      return null;
+    }
+    return entry.metrics;
+  }
+
+  /// Clears cached folder metrics for [affectedPath] and its ancestors (or all
+  /// entries when [affectedPath] is null).
+  void invalidateFolderMetrics([String? affectedPath]) {
+    if (affectedPath == null || affectedPath.isEmpty) {
+      _folderMetricsCache.clear();
+      return;
+    }
+    final norm = affectedPath.replaceAll('\\', '/').toLowerCase();
+    _folderMetricsCache.removeWhere((uri, _) {
+      final u = uri.replaceAll('\\', '/').toLowerCase();
+      return norm == u || norm.startsWith('$u/') || u.startsWith('$norm/');
+    });
+  }
+
+  void _putFolderMetrics(
+    String uri,
+    int modifiedAtMs,
+    FolderSummaryMetrics metrics,
+  ) {
+    if (_folderMetricsCache.length >= _maxFolderMetricsCacheEntries &&
+        !_folderMetricsCache.containsKey(uri)) {
+      _folderMetricsCache.remove(_folderMetricsCache.keys.first);
+    }
+    _folderMetricsCache[uri] = (modifiedAtMs: modifiedAtMs, metrics: metrics);
+  }
+
+  /// Two-tier background folder sizing for [tabIndex]:
+  /// 1) Instant SQLite rollup from `library_files` (sizes + media preview).
+  /// 2) Lazy stat-only native walk for plain-path folders not yet exact in cache.
+  Future<void> loadFolderMetricsForTab(
+    int tabIndex, {
+    bool forceRefresh = false,
+  }) async {
+    if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
+    final tab = folderTabs[tabIndex];
+    final folders = tab.entries.where((e) => e.isDirectory).toList();
+    if (folders.isEmpty) return;
+
+    final gen = ++tab.metricsGeneration;
+    final currentUri = tab.currentUri;
+
+    // Tier 1: fast SQLite rollup (also populates representative media previews).
+    final needRollup =
+        forceRefresh || folders.any((f) => cachedFolderMetrics(f) == null);
+    if (needRollup) {
+      try {
+        final rolled = await db.loadChildFolderMetrics(
+          parentPath: currentUri,
+          storageRoot: _gateway.internalStorageRoot,
+          childFolders: folders,
+        );
+        if (gen != tab.metricsGeneration || tab.currentUri != currentUri) {
+          return;
+        }
+        for (final f in folders) {
+          final m = rolled[f.uri];
+          if (m == null) continue;
+          final existing = forceRefresh ? null : cachedFolderMetrics(f);
+          if (existing != null && existing.isExact) {
+            if (existing.previewFile == null && m.previewFile != null) {
+              _putFolderMetrics(
+                f.uri,
+                f.modifiedAt.millisecondsSinceEpoch,
+                FolderSummaryMetrics(
+                  totalBytes: existing.totalBytes,
+                  recursiveItemCount: existing.recursiveItemCount,
+                  previewFile: m.previewFile,
+                  isExact: true,
+                ),
+              );
+            }
+          } else {
+            _putFolderMetrics(f.uri, f.modifiedAt.millisecondsSinceEpoch, m);
+          }
+        }
+        if (tab.sortField == SortField.size) {
+          tab.entries = _sortEntries(
+            tab.entries,
+            tab.sortField,
+            tab.sortAscending,
+          );
+        }
+        notifyListeners();
+      } catch (_) {}
+    }
+
+    // Tier 2: lazy stat-only native walk for plain-path folders not yet exact.
+    final pathsToMeasure = <String>[];
+    final folderByPath = <String, FileEntry>{};
+    for (final f in folders) {
+      final path = f.localPath ?? (f.uri.startsWith('/') ? f.uri : null);
+      if (path == null || path.isEmpty) continue;
+      final cached = forceRefresh ? null : cachedFolderMetrics(f);
+      if (cached != null && cached.isExact) continue;
+      pathsToMeasure.add(path);
+      folderByPath[path] = f;
+    }
+    if (pathsToMeasure.isEmpty) return;
+
+    try {
+      final measured = await _gateway.measureFolderSizes(pathsToMeasure);
+      if (gen != tab.metricsGeneration || tab.currentUri != currentUri) return;
+      if (measured.isEmpty) return;
+      for (final entry in measured.entries) {
+        final folder = folderByPath[entry.key];
+        if (folder == null) continue;
+        final prev = cachedFolderMetrics(folder);
+        _putFolderMetrics(
+          folder.uri,
+          folder.modifiedAt.millisecondsSinceEpoch,
+          FolderSummaryMetrics(
+            totalBytes: entry.value.totalBytes,
+            recursiveItemCount: entry.value.itemCount,
+            previewFile: prev?.previewFile,
+            isExact: true,
+          ),
+        );
+      }
+      if (tab.sortField == SortField.size) {
+        tab.entries = _sortEntries(
+          tab.entries,
+          tab.sortField,
+          tab.sortAscending,
+        );
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> loadTabEntries(int tabIndex, {bool forceMetrics = false}) async {
     if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
     final tab = folderTabs[tabIndex];
     final generation = ++tab.loadGeneration;
     final uri = tab.currentUri;
+    if (forceMetrics) {
+      invalidateFolderMetrics(uri);
+    }
     tab.isLoading = true;
     tab.loadError = null;
     notifyListeners();
@@ -898,6 +1056,12 @@ class WhittleAppState extends ChangeNotifier {
       if (generation == tab.loadGeneration) {
         tab.isLoading = false;
         notifyListeners();
+        if (tab.viewMode == FolderViewMode.detailed ||
+            tab.sortField == SortField.size) {
+          unawaited(
+            loadFolderMetricsForTab(tabIndex, forceRefresh: forceMetrics),
+          );
+        }
       }
     }
   }
@@ -908,12 +1072,29 @@ class WhittleAppState extends ChangeNotifier {
     tab.sortAscending = ascending;
     tab.entries = _sortEntries(tab.entries, field, ascending);
     notifyListeners();
+    if (field == SortField.size) {
+      unawaited(loadFolderMetricsForTab(tabIndex));
+    }
+  }
+
+  void setTabViewMode(int tabIndex, FolderViewMode mode) {
+    if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
+    final tab = folderTabs[tabIndex];
+    if (tab.viewMode == mode) return;
+    tab.viewMode = mode;
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+    if (mode == FolderViewMode.detailed) {
+      unawaited(loadFolderMetricsForTab(tabIndex));
+    }
   }
 
   void toggleTabViewMode(int tabIndex) {
     final tab = folderTabs[tabIndex];
-    tab.isGridView = !tab.isGridView;
-    notifyListeners();
+    setTabViewMode(
+      tabIndex,
+      tab.viewMode.isGridLike ? FolderViewMode.compact : FolderViewMode.grid,
+    );
   }
 
   void setTabSearch(int tabIndex, String query) {
@@ -951,7 +1132,13 @@ class WhittleAppState extends ChangeNotifier {
         case SortField.dateModified:
           cmp = a.modifiedAt.compareTo(b.modifiedAt);
         case SortField.size:
-          cmp = a.sizeBytes.compareTo(b.sizeBytes);
+          final aBytes = a.isDirectory
+              ? (cachedFolderMetrics(a)?.totalBytes ?? 0)
+              : a.sizeBytes;
+          final bBytes = b.isDirectory
+              ? (cachedFolderMetrics(b)?.totalBytes ?? 0)
+              : b.sizeBytes;
+          cmp = aBytes.compareTo(bBytes);
         case SortField.type:
           cmp = a.category.label.compareTo(b.category.label);
       }
@@ -1009,6 +1196,7 @@ class WhittleAppState extends ChangeNotifier {
   /// After an apply: refresh session cards, history totals, and drop removed
   /// or moved files from the index so Home stops suggesting them.
   Future<void> afterApply(CleanupSession session) async {
+    invalidateFolderMetrics();
     await refreshSessions();
     await refreshHistorySummary();
     unawaited(
