@@ -15,7 +15,14 @@ import 'file_preview_screen.dart';
 /// view and new folder live in ⋯, and Copy/Move/Rename appear once you
 /// long-press to select.
 class FilesScreen extends StatefulWidget {
-  const FilesScreen({super.key});
+  const FilesScreen({
+    super.key,
+    this.folderTabId,
+    this.embeddedInShell = false,
+  });
+
+  final String? folderTabId;
+  final bool embeddedInShell;
 
   @override
   State<FilesScreen> createState() => _FilesScreenState();

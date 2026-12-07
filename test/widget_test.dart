@@ -58,8 +58,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
 
-    // Onboarding hands over to Home (no bottom tabs).
+    // Onboarding hands over to Home inside the AppShell (no bottom nav).
     expect(find.text('Suggested cleanups'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Browse files'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('Browse files'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -99,15 +104,24 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 200));
 
-      // One Home, no tab bar.
+      // One Home, no bottom nav bar.
       expect(find.text('Whittle'), findsOneWidget);
       expect(find.text('Fast Cleanup'), findsNothing);
       expect(find.text("You're looking at sample files."), findsOneWidget);
       expect(find.text('Screenshots'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Browse files'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(find.text('Browse files'), findsOneWidget);
 
       // Group cleanup opens the dedicated grouped screen with Folder/Filters/Sort pills.
-      await tester.ensureVisible(find.text('Group cleanup'));
+      await tester.scrollUntilVisible(
+        find.text('Group cleanup'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.text('Group cleanup'));
       await tester.pump(const Duration(milliseconds: 300));

@@ -12,7 +12,9 @@ import '../review/final_review_screen.dart';
 /// Every unfinished cleanup, newest first. Tap to pick up where you left
 /// off; ⋯ checks the changes or finishes it.
 class SessionsScreen extends StatelessWidget {
-  const SessionsScreen({super.key});
+  const SessionsScreen({super.key, this.showBackButton = true});
+
+  final bool showBackButton;
 
   @override
   Widget build(BuildContext context) {
@@ -30,11 +32,14 @@ class SessionsScreen extends StatelessWidget {
               padding: const EdgeInsets.all(WSpace.xxs),
               child: Row(
                 children: [
-                  WIconButton(
-                    icon: Symbols.arrow_back_rounded,
-                    tooltip: 'Back',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
+                  if (showBackButton)
+                    WIconButton(
+                      icon: Symbols.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    )
+                  else
+                    const SizedBox(width: WSpace.sm),
                   const SizedBox(width: WSpace.xxs),
                   Expanded(
                     child: Text(
