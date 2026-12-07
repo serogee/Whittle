@@ -54,6 +54,20 @@ class SettingsScreen extends StatelessWidget {
             _Group(
               children: [
                 WListRow(
+                  leading: const WRowIcon(Symbols.sd_storage_rounded),
+                  title: 'All Files Access',
+                  subtitle: 'Unlocks the full file browser',
+                  value: access.hasAllFilesAccess ? 'Allowed' : 'Off',
+                  chevron: true,
+                  onTap: () {
+                    if (access.hasAllFilesAccess) {
+                      push(const ManageAccessScreen());
+                    } else {
+                      state.requestAllFilesAccess();
+                    }
+                  },
+                ),
+                WListRow(
                   leading: const WRowIcon(Symbols.photo_library_rounded),
                   title: 'Photos and videos',
                   value: access.hasMediaAccess ? 'Allowed' : 'Off',
@@ -150,8 +164,8 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 WListRow(
                   leading: const WRowIcon(Symbols.fullscreen_rounded),
-                  title: 'Hide tabs during Individual Review',
-                  subtitle: 'Give previews maximum screen space while swiping',
+                  title: 'Hide tabs in review',
+                  subtitle: 'Auto-hide tabs during Individual Review',
                   trailing: Switch(
                     value: s.hideTabsInIndividualReview,
                     onChanged: (v) => state.updateSettings(

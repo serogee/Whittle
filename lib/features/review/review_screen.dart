@@ -289,10 +289,34 @@ class _TopBar extends StatelessWidget {
             ),
           ),
           if (inIndividual) ...[
-            WChip(
+            Semantics(
+              button: true,
               label: 'Grid',
-              icon: Symbols.grid_view_rounded,
-              onTap: () => controller.setMode(ReviewMode.grid),
+              child: WPressable(
+                borderRadius: WRadius.pillAll,
+                onTap: () => controller.setMode(ReviewMode.grid),
+                child: Container(
+                  height: WSize.control,
+                  padding: const EdgeInsets.symmetric(horizontal: WSpace.sm),
+                  decoration: BoxDecoration(
+                    color: c.sunken,
+                    borderRadius: WRadius.pillAll,
+                    border: Border.all(color: c.hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Symbols.grid_view_rounded,
+                        size: WSize.iconSmall,
+                        color: c.ink,
+                      ),
+                      const SizedBox(width: WSpace.xxs + 2),
+                      Text('Grid', style: WType.label.copyWith(color: c.ink)),
+                    ],
+                  ),
+                ),
+              ),
             ),
             if (proceedInTopBar) ...[
               const SizedBox(width: WSpace.xs),
@@ -776,6 +800,7 @@ class _IndividualViewState extends State<_IndividualView>
     WhittleAppState state,
     QuickMoveFolder folder,
   ) async {
+    final canRecreate = folder.uri.startsWith('/');
     final choice = await showWBottomSheet<String>(
       context: context,
       title: 'Folder not found',
@@ -785,11 +810,21 @@ class _IndividualViewState extends State<_IndividualView>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '${folder.displayPath} is unavailable. Choose a replacement or '
-            'remove it from this preset.',
+            canRecreate
+                ? '${folder.displayPath} is unavailable. Recreate it, choose '
+                      'a replacement, or remove it from this preset.'
+                : '${folder.displayPath} is unavailable. Choose a replacement '
+                      'or remove it from this preset.',
             style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
           ),
           const SizedBox(height: WSpace.md),
+          if (canRecreate)
+            WListRow(
+              leading: const WRowIcon(Symbols.create_new_folder_rounded),
+              title: 'Recreate folder',
+              subtitle: folder.displayPath,
+              onTap: () => Navigator.of(ctx).pop('recreate'),
+            ),
           WListRow(
             leading: const WRowIcon(Symbols.folder_open_rounded),
             title: 'Choose a new folder',
@@ -803,8 +838,19 @@ class _IndividualViewState extends State<_IndividualView>
         ],
       ),
     );
-    if (!mounted || choice == null) return;
-    if (choice == 'pick') {
+    if (!context.mounted || choice == null) return;
+    if (choice == 'recreate') {
+      final res = await state.gateway.recreateFolder(folder.uri);
+      if (!context.mounted) return;
+      if (res.isSuccess) {
+        await state.updateMovePreset(folder.copyWith(isAvailable: true));
+        if (context.mounted) {
+          showWSnackbar(context, 'Recreated ${folder.label}.');
+        }
+      } else {
+        showWSnackbar(context, res.message ?? 'Could not recreate folder.');
+      }
+    } else if (choice == 'pick') {
       final picked = await state.addLocalFolder();
       if (picked != null) {
         await state.updateMovePreset(
