@@ -35,6 +35,7 @@ class WorkspaceTab {
     this.sessionId,
     this.folderTabId,
     this.openerTabId,
+    this.startInIndividual = false,
   });
 
   static const String homeId = 'workspace_home';
@@ -50,6 +51,7 @@ class WorkspaceTab {
   final String? sessionId;
   final String? folderTabId;
   final String? openerTabId;
+  final bool startInIndividual;
 
   bool get closable => kind != WorkspaceTabKind.home;
 
@@ -60,6 +62,7 @@ class WorkspaceTab {
     sessionId: sessionId,
     folderTabId: folderTabId,
     openerTabId: openerTabId,
+    startInIndividual: startInIndividual,
   );
 
   Map<String, dynamic> toJson({FolderTabState? folder}) => {
@@ -69,6 +72,7 @@ class WorkspaceTab {
     'sessionId': sessionId,
     'folderTabId': folderTabId,
     'openerTabId': openerTabId,
+    if (startInIndividual) 'startInIndividual': true,
     if (folder != null) ...{
       'folderUri': folder.currentUri,
       'folderDisplayPath': folder.displayPath,
@@ -309,6 +313,7 @@ class WhittleAppState extends ChangeNotifier {
               title: title,
               sessionId: sid,
               openerTabId: m['openerTabId'] as String?,
+              startInIndividual: (m['startInIndividual'] as bool?) ?? false,
             ),
           );
         } else if (kind == WorkspaceTabKind.folder) {
@@ -467,6 +472,7 @@ class WhittleAppState extends ChangeNotifier {
     String? folderTitle,
     String? folderDisplayPath,
     bool forceNewFolder = false,
+    bool startInIndividual = false,
   }) {
     if (kind == WorkspaceTabKind.home) {
       activeWorkspaceTabId = WorkspaceTab.homeId;
@@ -531,6 +537,7 @@ class WhittleAppState extends ChangeNotifier {
         title: title ?? 'Review',
         sessionId: sessionId,
         openerTabId: openerId,
+        startInIndividual: startInIndividual,
       );
       workspaceTabs.add(tab);
       activeWorkspaceTabId = tab.id;
@@ -649,8 +656,49 @@ class WhittleAppState extends ChangeNotifier {
     unawaited(_persistWorkspaceTabs());
   }
 
+  WorkspaceTab? cloneFolderWorkspaceTab(String tabId) {
+    final sourceWs = workspaceTabs.where((t) => t.id == tabId).firstOrNull;
+    if (sourceWs == null || sourceWs.kind != WorkspaceTabKind.folder) {
+      return null;
+    }
+    final sourceFolder = folderTabById(sourceWs.folderTabId);
+    if (sourceFolder == null) return null;
+    final cloned = openWorkspaceTab(
+      WorkspaceTabKind.folder,
+      folderUri: sourceFolder.currentUri,
+      folderTitle: sourceFolder.title,
+      folderDisplayPath: sourceFolder.displayPath,
+      forceNewFolder: true,
+    );
+    final clonedFolder = folderTabById(cloned.folderTabId);
+    if (clonedFolder != null) {
+      clonedFolder.sortField = sourceFolder.sortField;
+      clonedFolder.sortAscending = sourceFolder.sortAscending;
+      clonedFolder.isGridView = sourceFolder.isGridView;
+      clonedFolder.history.addAll(sourceFolder.history);
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+    }
+    return cloned;
+  }
+
   void closeOtherWorkspaceTabs(String keepId) {
+    final removedFolderIds = <String>{
+      for (final t in workspaceTabs)
+        if (t.closable && t.id != keepId && t.folderTabId != null)
+          t.folderTabId!,
+    };
     workspaceTabs.removeWhere((t) => t.closable && t.id != keepId);
+    if (removedFolderIds.isNotEmpty) {
+      for (final fId in removedFolderIds) {
+        if (folderTabs.length > 1) {
+          folderTabs.removeWhere((f) => f.id == fId);
+        }
+      }
+      if (activeTabIndex >= folderTabs.length) {
+        activeTabIndex = (folderTabs.length - 1).clamp(0, folderTabs.length);
+      }
+    }
     if (!workspaceTabs.any((t) => t.id == activeWorkspaceTabId)) {
       activeWorkspaceTabId = workspaceTabs.last.id;
     }

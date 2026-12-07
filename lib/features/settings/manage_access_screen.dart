@@ -39,6 +39,26 @@ class ManageAccessScreen extends StatelessWidget {
                 ],
               ),
             ),
+            const WSectionHeader(title: 'All Files Access'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+              child: WCard(
+                padding: EdgeInsets.zero,
+                child: WListRow(
+                  leading: const WRowIcon(Symbols.sd_storage_rounded),
+                  title: access.hasAllFilesAccess ? 'Allowed' : 'Not allowed',
+                  subtitle: access.hasAllFilesAccess
+                      ? 'Full Internal Storage browser and folder management'
+                      : 'Needed to browse all folders in Files',
+                  trailing: access.hasAllFilesAccess
+                      ? null
+                      : WButton.secondary(
+                          label: 'Allow',
+                          onPressed: () => state.requestAllFilesAccess(),
+                        ),
+                ),
+              ),
+            ),
             const WSectionHeader(title: 'Photos and videos'),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),

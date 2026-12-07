@@ -121,6 +121,7 @@ class WChip extends StatelessWidget {
           borderRadius: WRadius.pillAll,
           inkColor: fg,
           child: AnimatedContainer(
+            key: ValueKey(c.brightness),
             duration: duration,
             curve: WCurves.standard,
             height: WSize.control,
@@ -144,6 +145,7 @@ class WChip extends StatelessWidget {
             top: (WSize.target - WSize.control) / 2,
             bottom: (WSize.target - WSize.control) / 2,
             child: AnimatedContainer(
+              key: ValueKey(c.brightness),
               duration: duration,
               curve: WCurves.standard,
               decoration: decoration,

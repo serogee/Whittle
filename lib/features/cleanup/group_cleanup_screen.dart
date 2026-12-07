@@ -9,7 +9,9 @@ import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../duplicates/duplicate_images_screen.dart';
 import '../home/start_session.dart';
+import '../shell/app_shell.dart';
 
 /// Group Cleanup screen: browse files grouped by Folder, File type,
 /// or Date range with search, shared Simple/Advanced filters, item count limits,
@@ -424,7 +426,12 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
       if (widget.onStartSession != null) {
         await widget.onStartSession!(group.title, files);
       } else {
-        await startCleanupSession(context, title: group.title, files: files);
+        await startCleanupSession(
+          context,
+          title: group.title,
+          files: files,
+          startInIndividual: true,
+        );
       }
       if (mounted) await _loadData();
     } finally {
@@ -455,6 +462,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
       pendingKeys: _pendingKeys,
     );
     final filterCount = _activeFilterCount;
+    final shell = AppShellScope.maybeOf(context);
 
     return Scaffold(
       backgroundColor: c.paper,
@@ -478,6 +486,12 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                       tooltip: 'Back',
                       onPressed: () => Navigator.of(context).maybePop(),
                     )
+                  else if (shell != null)
+                    WIconButton(
+                      icon: Symbols.menu_rounded,
+                      tooltip: 'Navigation menu',
+                      onPressed: shell.openDrawer,
+                    )
                   else
                     const SizedBox(width: WSpace.sm),
                   Expanded(
@@ -496,6 +510,49 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                                 .copyWith(color: c.inkMuted),
                           ),
                       ],
+                    ),
+                  ),
+                  WPressable(
+                    borderRadius: WRadius.pillAll,
+                    onTap: () {
+                      if (shell != null) {
+                        shell.openDuplicates();
+                      } else {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const DuplicateImagesScreen(),
+                          ),
+                        );
+                      }
+                    },
+                    child: Container(
+                      height: 36,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: WSpace.sm,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.surface,
+                        borderRadius: WRadius.pillAll,
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Symbols.content_copy_rounded,
+                            size: 16,
+                            color: c.ink,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Duplicates',
+                            style: WType.caption.copyWith(
+                              color: c.ink,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -527,7 +584,11 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                         style: WType.body.copyWith(color: c.ink),
                         decoration: InputDecoration(
                           isDense: true,
+                          filled: false,
+                          contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
                           hintText: 'Search folders, types, or files',
                           hintStyle: WType.body.copyWith(color: c.inkSubtle),
                         ),
@@ -736,14 +797,14 @@ class _GroupCard extends StatelessWidget {
             children: [
               // Leading representative thumbnail
               ClipRRect(
-                borderRadius: WRadius.smAll,
+                borderRadius: WRadius.mdAll,
                 child: SizedBox(
-                  width: 52,
-                  height: 52,
+                  width: 64,
+                  height: 64,
                   child: FileThumbnail(
                     entry: group.representativeFile,
                     gateway: gateway,
-                    size: 52,
+                    size: 64,
                     borderRadius: 0,
                   ),
                 ),
@@ -801,8 +862,12 @@ class _GroupCard extends StatelessWidget {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: completed ? c.keepTint : c.sunken,
+                    color: completed ? c.keepTint : Colors.transparent,
                     shape: BoxShape.circle,
+                    border: Border.all(
+                      color: completed ? c.keep : c.border,
+                      width: 1.5,
+                    ),
                   ),
                   child: Icon(
                     completed

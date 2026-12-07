@@ -8,6 +8,7 @@ import '../../state/whittle_app_state.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../home/start_session.dart';
 import '../review/final_review_screen.dart';
+import '../shell/app_shell.dart';
 
 /// Every unfinished cleanup, newest first. Tap to pick up where you left
 /// off; ⋯ checks the changes or finishes it.
@@ -37,6 +38,12 @@ class SessionsScreen extends StatelessWidget {
                       icon: Symbols.arrow_back_rounded,
                       tooltip: 'Back',
                       onPressed: () => Navigator.of(context).maybePop(),
+                    )
+                  else if (AppShellScope.maybeOf(context) != null)
+                    WIconButton(
+                      icon: Symbols.menu_rounded,
+                      tooltip: 'Navigation menu',
+                      onPressed: AppShellScope.maybeOf(context)!.openDrawer,
                     )
                   else
                     const SizedBox(width: WSpace.sm),

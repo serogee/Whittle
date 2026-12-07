@@ -52,6 +52,7 @@ void main() {
       await settle();
 
       expect(find.text('Group cleanup'), findsOneWidget);
+      expect(find.text('Duplicates'), findsOneWidget);
       expect(find.text('Folder'), findsOneWidget);
       expect(find.text('Filters'), findsOneWidget);
       expect(find.text('Largest size'), findsOneWidget);
@@ -113,6 +114,16 @@ void main() {
       await settle();
       await tapSheetRow('Alphabetical (A-Z)');
       expect(find.text('Alphabetical (A-Z)'), findsOneWidget);
+
+      // Tapping a group card opens directly in Individual Review (showing Grid pill).
+      await tester.tap(find.text('Date range'));
+      await settle();
+      await tapSheetRow('Folder');
+      await tester.tap(find.byType(WCard).first);
+      for (var i = 0; i < 4; i++) {
+        await settle();
+      }
+      expect(find.text('Grid'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {

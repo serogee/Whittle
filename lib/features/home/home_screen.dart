@@ -55,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   _Header(
                     index: index,
+                    onDrawer: AppShellScope.maybeOf(context)?.openDrawer,
                     onMore: () => _showMenu(context, state),
                   ),
                   if (sessions.isNotEmpty) ...[
@@ -277,25 +278,32 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.index, required this.onMore});
+  const _Header({required this.index, required this.onMore, this.onDrawer});
 
   final LibraryIndex index;
   final VoidCallback onMore;
+  final VoidCallback? onDrawer;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final ready = index.status == LibraryStatus.ready && index.totalCount > 0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        WSpace.gutter,
-        WSpace.md,
+      padding: EdgeInsets.fromLTRB(
+        onDrawer != null ? WSpace.xxs : WSpace.gutter,
+        WSpace.sm,
         WSpace.xxs,
         WSpace.xs,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (onDrawer != null)
+            WIconButton(
+              icon: Symbols.menu_rounded,
+              tooltip: 'Navigation menu',
+              onPressed: onDrawer,
+            ),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
