@@ -1,5 +1,6 @@
 # Local teammate working directory
 .local/
+.impeccable/
 
 # Miscellaneous
 *.class
@@ -56,3 +57,6 @@ app.*.map.json
 # Widget Preview & Rive local build caches
 .widget_preview/
 rive_src/*/build/
+
+# Golden test failure diffs
+test/**/failures/
