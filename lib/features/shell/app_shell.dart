@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../design/design.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/tab_visibility.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
@@ -76,13 +77,7 @@ class _AppShellState extends State<AppShell> {
     () => _ShellRouteObserver(
       onDepthChanged: (depth) {
         if (!mounted) return;
-        final prev = _tabRouteDepth[tabId] ?? 1;
         _tabRouteDepth[tabId] = depth;
-        // Pushing another route (e.g. Final Review) or popping away from
-        // Review clears Individual Review mode on that tab.
-        if (depth != prev && _tabInIndividualReview[tabId] == true) {
-          _tabInIndividualReview[tabId] = false;
-        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) setState(() {});
         });
@@ -113,14 +108,21 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _handleBack(WhittleAppState state) async {
-    final activeId = state.activeWorkspaceTab.id;
-    final nav = _navKeys[activeId]?.currentState;
+    final activeTab = state.activeWorkspaceTab;
+    final nav = _navKeys[activeTab.id]?.currentState;
     if (nav != null) {
       final popped = await nav.maybePop();
       if (popped) return;
     }
-    if (activeId != WorkspaceTab.homeId) {
-      state.selectWorkspaceTab(WorkspaceTab.homeId);
+    if (activeTab.id != WorkspaceTab.homeId) {
+      final openerId = activeTab.openerTabId;
+      if (openerId != null &&
+          openerId != activeTab.id &&
+          state.workspaceTabs.any((t) => t.id == openerId)) {
+        state.selectWorkspaceTab(openerId);
+      } else {
+        state.selectWorkspaceTab(WorkspaceTab.homeId);
+      }
     }
   }
 
@@ -142,10 +144,12 @@ class _AppShellState extends State<AppShell> {
         .indexWhere((t) => t.id == activeTab.id)
         .clamp(0, tabs.length - 1);
 
+    final activeDepth = _tabRouteDepth[activeTab.id] ?? 1;
     final inIndividual = _tabInIndividualReview[activeTab.id] ?? false;
     final hideTabStrip =
-        inIndividual && state.settings.hideTabsInIndividualReview;
-    final activeDepth = _tabRouteDepth[activeTab.id] ?? 1;
+        activeDepth <= 1 &&
+        inIndividual &&
+        state.settings.hideTabsInIndividualReview;
     final canSystemPop =
         activeTab.id == WorkspaceTab.homeId && activeDepth <= 1;
 
@@ -193,12 +197,18 @@ class _AppShellState extends State<AppShell> {
                   child: IndexedStack(
                     index: activeIndex,
                     children: [
-                      for (final tab in tabs)
-                        _TabNavigatorHost(
-                          key: ValueKey(tab.id),
-                          navigatorKey: _keyFor(tab.id),
-                          observer: _observerFor(tab.id),
-                          child: _buildTabRoot(state, tab),
+                      for (var i = 0; i < tabs.length; i++)
+                        TickerMode(
+                          key: ValueKey(tabs[i].id),
+                          enabled: i == activeIndex,
+                          child: AppTabVisibility(
+                            isActive: i == activeIndex,
+                            child: _TabNavigatorHost(
+                              navigatorKey: _keyFor(tabs[i].id),
+                              observer: _observerFor(tabs[i].id),
+                              child: _buildTabRoot(state, tabs[i]),
+                            ),
+                          ),
                         ),
                     ],
                   ),
@@ -235,7 +245,6 @@ class _AppShellState extends State<AppShell> {
 
 class _TabNavigatorHost extends StatelessWidget {
   const _TabNavigatorHost({
-    super.key,
     required this.navigatorKey,
     required this.observer,
     required this.child,
@@ -308,7 +317,7 @@ class _WorkspaceTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     return Container(
-      height: 44,
+      height: 49,
       decoration: BoxDecoration(
         color: c.surface,
         border: Border(bottom: BorderSide(color: c.hairline)),
@@ -318,10 +327,7 @@ class _WorkspaceTabBar extends StatelessWidget {
           Expanded(
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(
-                horizontal: WSpace.xs,
-                vertical: 5,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
               itemCount: tabs.length,
               separatorBuilder: (_, _) => const SizedBox(width: 6),
               itemBuilder: (_, i) {
@@ -344,8 +350,8 @@ class _WorkspaceTabBar extends StatelessWidget {
             child: InkWell(
               onTap: onNewFolderTab,
               child: SizedBox(
-                width: 44,
-                height: 44,
+                width: 48,
+                height: 48,
                 child: Icon(Symbols.add_rounded, size: 20, color: c.ink),
               ),
             ),
@@ -376,71 +382,97 @@ class _WorkspaceTabPill extends StatelessWidget {
     final c = WColors.of(context);
     final bg = active ? c.ink : c.sunken;
     final fg = active ? c.onInk : c.inkMuted;
-    return Material(
-      color: bg,
-      borderRadius: WRadius.pillAll,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+    return SizedBox(
+      height: 48,
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          Semantics(
-            key: ValueKey('workspace_tab_${tab.id}'),
-            container: true,
-            button: true,
-            selected: active,
-            label: '${tab.title} tab',
-            onTap: onTap,
-            excludeSemantics: true,
-            child: InkWell(
-              borderRadius: WRadius.pillAll,
-              onTap: onTap,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: 10,
-                  right: onClose != null ? 4 : 10,
-                  top: 6,
-                  bottom: 6,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 15, color: fg),
-                    const SizedBox(width: 5),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 112),
-                      child: Text(
-                        tab.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: WType.caption.copyWith(
-                          color: fg,
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+          Positioned.fill(
+            top: 6,
+            bottom: 6,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: WRadius.pillAll,
               ),
             ),
           ),
-          if (onClose != null)
-            Semantics(
-              key: ValueKey('close_tab_${tab.id}'),
-              container: true,
-              button: true,
-              label: 'Close ${tab.title}',
-              onTap: onClose,
-              excludeSemantics: true,
-              child: InkWell(
-                borderRadius: WRadius.pillAll,
-                onTap: onClose,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(2, 6, 6, 6),
-                  child: Icon(Symbols.close_rounded, size: 14, color: fg),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                key: ValueKey('workspace_tab_${tab.id}'),
+                container: true,
+                button: true,
+                selected: active,
+                label: '${tab.title} tab',
+                onTap: onTap,
+                excludeSemantics: true,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: WRadius.pillAll,
+                    onTap: onTap,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: 12,
+                        right: onClose != null ? 0 : 12,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(icon, size: 15, color: fg),
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 112),
+                            child: Text(
+                              tab.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WType.caption.copyWith(
+                                color: fg,
+                                fontWeight: active
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
+              if (onClose != null)
+                Semantics(
+                  key: ValueKey('close_tab_${tab.id}'),
+                  container: true,
+                  button: true,
+                  label: 'Close ${tab.title}',
+                  onTap: onClose,
+                  excludeSemantics: true,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: WRadius.pillAll,
+                      onTap: onClose,
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Center(
+                          child: Icon(
+                            Symbols.close_rounded,
+                            size: 16,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
