@@ -185,10 +185,10 @@ List<CleanupGroup> buildCleanupGroups({
     var appliedCount = 0;
     for (final f in acc.files) {
       if (f.sizeBytes > 0) totalBytes += f.sizeBytes;
-      final key = WhittleDatabase.reviewedFileKey(f);
-      final isApplied = appliedKeys.contains(key);
+      final keys = WhittleDatabase.reviewedFileKeys(f);
+      final isApplied = keys.any(appliedKeys.contains);
       if (isApplied) appliedCount++;
-      if (isApplied || pendingKeys.contains(key)) reviewedCount++;
+      if (isApplied || keys.any(pendingKeys.contains)) reviewedCount++;
     }
 
     groups.add(

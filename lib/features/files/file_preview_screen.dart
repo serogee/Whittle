@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
@@ -124,24 +125,58 @@ class FilePreviewScreen extends StatelessWidget {
 
 /// Plain facts about a file: size, date, where it lives.
 void showFileInfoSheet(BuildContext context, FileEntry file) {
+  final state = WhittleScope.read(context);
+  final needsLazyMeta =
+      file.isAccessible &&
+      (((file.category == FileCategory.videos ||
+                  file.category == FileCategory.audio) &&
+              (file.durationMs == null || file.durationMs! <= 0)) ||
+          (file.category == FileCategory.appPackages &&
+              (file.extraMeta == null || file.extraMeta!.isEmpty)));
+  final metaFuture = needsLazyMeta
+      ? state.gateway.loadFileMetadata(file)
+      : Future.value(
+          FileMetadata(durationMs: file.durationMs, extraMeta: file.extraMeta),
+        );
+
   showWBottomSheet<void>(
     context: context,
     title: file.name,
-    builder: (ctx) => Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        WListRow(title: 'Type', value: file.category.label),
-        WListRow(title: 'Size', value: formatBytes(file.sizeBytes)),
-        WListRow(title: 'Changed', value: formatShortDate(file.modifiedAt)),
-        if (file.durationMs != null && file.durationMs! > 0)
-          WListRow(title: 'Length', value: formatDurationMs(file.durationMs!)),
-        WListRow(title: 'Folder', subtitle: file.parentPath),
-        if (!file.isAccessible)
-          const WListRow(
-            title: 'Access',
-            subtitle: "Whittle can't open this file",
-          ),
-      ],
+    builder: (ctx) => FutureBuilder<FileMetadata>(
+      future: metaFuture,
+      initialData: FileMetadata(
+        durationMs: file.durationMs,
+        extraMeta: file.extraMeta,
+      ),
+      builder: (ctx, snap) {
+        final durationMs = snap.data?.durationMs ?? file.durationMs;
+        final extraMeta = snap.data?.extraMeta ?? file.extraMeta;
+        final appLabel = extraMeta?['appLabel'];
+        final packageName = extraMeta?['packageName'];
+        final versionName = extraMeta?['versionName'];
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            WListRow(title: 'Type', value: file.category.label),
+            WListRow(title: 'Size', value: formatBytes(file.sizeBytes)),
+            WListRow(title: 'Changed', value: formatShortDate(file.modifiedAt)),
+            if (durationMs != null && durationMs > 0)
+              WListRow(title: 'Length', value: formatDurationMs(durationMs)),
+            if (appLabel != null && appLabel.isNotEmpty)
+              WListRow(title: 'App', value: appLabel),
+            if (packageName != null && packageName.isNotEmpty)
+              WListRow(title: 'Package', subtitle: packageName),
+            if (versionName != null && versionName.isNotEmpty)
+              WListRow(title: 'Version', value: versionName),
+            WListRow(title: 'Folder', subtitle: file.parentPath),
+            if (!file.isAccessible)
+              const WListRow(
+                title: 'Access',
+                subtitle: "Whittle can't open this file",
+              ),
+          ],
+        );
+      },
     ),
   );
 }

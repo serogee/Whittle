@@ -204,18 +204,27 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       confirm: 'Finish session',
     );
     if (ok != true || !mounted) return;
+    final closedReviewTab =
+        _state.settings.appWideTabs && _state.hasOpenReviewTab(s.id);
     await _state.finishSession(s.id);
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (mounted && !closedReviewTab) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    }
   }
 
   Future<void> _finishAndLeave() async {
     final s = _session;
+    var closedReviewTab = false;
     if (s != null &&
         s.items.every((i) => i.applied || !i.hasPendingDecision) &&
         _issues(s).isEmpty) {
+      closedReviewTab =
+          _state.settings.appWideTabs && _state.hasOpenReviewTab(s.id);
       await _state.finishSession(s.id);
     }
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (mounted && !closedReviewTab) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    }
   }
 
   // ------------------------------------------------------------ edits

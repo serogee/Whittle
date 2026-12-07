@@ -906,7 +906,10 @@ class _IndividualViewState extends State<_IndividualView>
                                   item: item,
                                   gateway: state.gateway,
                                   onFullscreen: () =>
-                                      Navigator.of(context).push(
+                                      Navigator.of(
+                                        context,
+                                        rootNavigator: true,
+                                      ).push(
                                         MaterialPageRoute<void>(
                                           builder: (_) =>
                                               _FullscreenPreviewPage(

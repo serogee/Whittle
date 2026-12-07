@@ -284,8 +284,9 @@ class SessionEngine {
     return current;
   }
 
-  /// Searches [folderUri] for unavailable items matching by exact filename and
-  /// byte size, refreshing their file reference back to `pending` when found.
+  /// Searches [folderUri] for unavailable items matching by exact filename,
+  /// byte size, and modified time (within 2 s filesystem granularity),
+  /// refreshing their file reference back to `pending` when found.
   Future<({CleanupSession session, int foundCount})>
   relocateUnavailableInFolder({
     required CleanupSession session,
@@ -309,8 +310,15 @@ class SessionEngine {
     for (final item in session.items) {
       if (!targetIds.contains(item.itemId) || item.applied) continue;
       final key = '${item.file.name}\u0000${item.file.sizeBytes}';
-      final matches = byKey[key];
-      if (matches != null && matches.length == 1) {
+      final expectedModMs = item.file.modifiedAt.millisecondsSinceEpoch;
+      final matches = (byKey[key] ?? const <FileEntry>[])
+          .where(
+            (c) =>
+                (c.modifiedAt.millisecondsSinceEpoch - expectedModMs).abs() <=
+                2000,
+          )
+          .toList();
+      if (matches.length == 1) {
         await _db.updateItemExecution(
           itemId: item.itemId,
           status: ExecutionStatus.pending,

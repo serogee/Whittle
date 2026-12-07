@@ -126,5 +126,36 @@ void main() {
       expect(avifAndroid12Plus.category, FileCategory.images);
       expect(avifAndroid12Plus.previewCapability, PreviewCapability.image);
     });
+
+    test('isProtectedOrHighRiskPath matches exact Android/data and Android/obb segments without hiding sibling folders', () {
+      expect(
+        FileClassifier.isProtectedOrHighRiskPath(
+          '/storage/emulated/0/Android/data/com.example/files/a.db',
+        ),
+        isTrue,
+      );
+      expect(
+        FileClassifier.isProtectedOrHighRiskPath(
+          '/storage/emulated/0/Android/obb/com.example/main.obb',
+        ),
+        isTrue,
+      );
+      expect(
+        FileClassifier.isProtectedOrHighRiskPath('/system/bin/sh'),
+        isTrue,
+      );
+      expect(
+        FileClassifier.isProtectedOrHighRiskPath(
+          '/storage/emulated/0/Android/data_backup/notes.txt',
+        ),
+        isFalse,
+      );
+      expect(
+        FileClassifier.isProtectedOrHighRiskPath(
+          'Internal Storage/Android/data_backup/notes.txt',
+        ),
+        isFalse,
+      );
+    });
   });
 }
