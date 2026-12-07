@@ -234,4 +234,121 @@ void main() {
     expect(updated.proceedInTopBar, isTrue);
     await db.close();
   });
+
+  test('v5 database upgrades to v6 creating applied_reviewed_files and keeping presets', () async {
+    final path = p.join(dir.path, 'whittle_v5.db');
+    final v5 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 5,
+        onCreate: (db, _) => WhittleDatabase.createV5SchemaForTest(db),
+      ),
+    );
+    await v5.insert('quick_move_presets', {
+      'id': 'preset_default',
+      'name': 'General',
+      'sort_order': 0,
+    });
+    await v5.insert('quick_move_folders', {
+      'id': 'folder_1',
+      'preset_id': 'preset_default',
+      'label': 'Receipts',
+      'uri': 'content://tree/receipts',
+      'display_path': 'Receipts',
+      'visible_in_review': 1,
+      'sort_order': 0,
+    });
+    await v5.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final raw = await db.database;
+    expect(await raw.getVersion(), WhittleDatabase.schemaVersion);
+    expect(await raw.query('applied_reviewed_files'), isEmpty);
+    final presets = await db.loadQuickMovePresets();
+    expect(presets, hasLength(1));
+    expect(presets.single.folders.single.id, 'folder_1');
+    await db.close();
+  });
+
+  test('reviewed progress stays drift-free across undo, item remove, session delete, and applied Keep', () async {
+    final db = WhittleDatabase(inMemory: true);
+    final f1 = FileEntry.fromJson({
+      'id': 'm1',
+      'uri': 'content://media/external/images/media/101',
+      'physicalKey': 'primary/dcim/a.jpg:100',
+      'name': 'a.jpg',
+      'sizeBytes': 100,
+      'modifiedAt': 1,
+    });
+    final f2 = FileEntry.fromJson({
+      'id': 'm2',
+      'uri': 'content://media/external/images/media/102',
+      'physicalKey': 'primary/dcim/b.jpg:200',
+      'name': 'b.jpg',
+      'sizeBytes': 200,
+      'modifiedAt': 2,
+    });
+
+    final s = await db.createSession(
+      id: 's_rev',
+      title: 'Camera',
+      subtitle: '',
+      files: [f1, f2],
+      kind: 'real',
+    );
+
+    // Pending decisions appear in pendingKeys only (not appliedKeys).
+    await db.recordDecisionAtomic(
+      sessionId: s.id,
+      previousItem: s.items[0],
+      newDecision: DecisionType.keep,
+      previousPosition: 0,
+      newPosition: 1,
+    );
+    await db.recordDecisionAtomic(
+      sessionId: s.id,
+      previousItem: s.items[1],
+      newDecision: DecisionType.discard,
+      previousPosition: 1,
+      newPosition: 1,
+    );
+    var progress = await db.loadReviewedProgressKeys(kind: 'real');
+    expect(progress.appliedKeys, isEmpty);
+    expect(
+      progress.pendingKeys,
+      containsAll([
+        WhittleDatabase.reviewedFileKey(f1),
+        WhittleDatabase.reviewedFileKey(f2),
+      ]),
+    );
+
+    // Undo immediately removes f2 from pendingKeys.
+    await db.popUndoAtomic(s.id);
+    progress = await db.loadReviewedProgressKeys(kind: 'real');
+    expect(progress.pendingKeys, [WhittleDatabase.reviewedFileKey(f1)]);
+
+    // Removing f1 from session clears it from pendingKeys too.
+    await db.removeItemFromSession(s.id, s.items[0].itemId);
+    progress = await db.loadReviewedProgressKeys(kind: 'real');
+    expect(progress.pendingKeys, isEmpty);
+
+    // Deleting an abandoned session with pending decisions never leaks into appliedKeys.
+    await db.recordDecisionAtomic(
+      sessionId: s.id,
+      previousItem: s.items[1],
+      newDecision: DecisionType.keep,
+      previousPosition: 0,
+      newPosition: 0,
+    );
+    await db.deleteSession(s.id);
+    progress = await db.loadReviewedProgressKeys(kind: 'real');
+    expect(progress.pendingKeys, isEmpty);
+    expect(progress.appliedKeys, isEmpty);
+
+    // Applied Keep persists in applied_reviewed_files even after session delete.
+    await db.markFilesAppliedReviewed([f1]);
+    progress = await db.loadReviewedProgressKeys(kind: 'real');
+    expect(progress.appliedKeys, [WhittleDatabase.reviewedFileKey(f1)]);
+    await db.close();
+  });
 }
