@@ -157,12 +157,14 @@ class FileClassifier {
     String parentPath = '',
     Uint8List? headerBytes,
     String? mimeType,
+    bool supportsAvif = false,
   }) {
     final ext = extractExtension(filename);
 
     // Special disambiguation for .ts (MPEG-TS video vs TypeScript source)
     if (ext == 'ts') {
-      final isVideo = (mimeType?.startsWith('video/') ?? false) ||
+      final isVideo =
+          (mimeType?.startsWith('video/') ?? false) ||
           isMpegTransportStream(headerBytes);
       if (isVideo) {
         return ClassificationResult(
@@ -204,7 +206,7 @@ class FileClassifier {
       category = FileCategory.temporary;
     }
 
-    final preview = _previewFor(category, ext);
+    final preview = _previewFor(category, ext, supportsAvif: supportsAvif);
     final warning = detectSafetyWarning(
       category: category,
       filename: filename,
@@ -220,9 +222,18 @@ class FileClassifier {
     );
   }
 
-  static PreviewCapability _previewFor(FileCategory category, String ext) {
+  static PreviewCapability _previewFor(
+    FileCategory category,
+    String ext, {
+    bool supportsAvif = false,
+  }) {
     switch (category) {
       case FileCategory.images:
+        if (ext == 'avif') {
+          return supportsAvif
+              ? PreviewCapability.image
+              : PreviewCapability.metadataCard;
+        }
         return _inAppImageDecodable.contains(ext)
             ? PreviewCapability.image
             : PreviewCapability.metadataCard;
