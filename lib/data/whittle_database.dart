@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/duplicate_scanner.dart' show FileHashCache;
+import '../domain/models/cleanup_history.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 
@@ -121,6 +122,7 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV4(db);
         await _upgradeToV5(db);
         await _upgradeToV6(db);
+        await _upgradeToV7(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -128,11 +130,12 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 4) await _upgradeToV4(db);
         if (oldVersion < 5) await _upgradeToV5(db);
         if (oldVersion < 6) await _upgradeToV6(db);
+        if (oldVersion < 7) await _upgradeToV7(db);
       },
     );
   }
 
-  static const int schemaVersion = 6;
+  static const int schemaVersion = 7;
 
   /// Stable primary key used to track applied Keep decisions across sessions.
   /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
@@ -415,6 +418,85 @@ class WhittleDatabase implements FileHashCache {
     ''');
   }
 
+  /// v7: applied batch audit history, per-file outcome rows, cumulative
+  /// lifetime statistics (survives history clear unless reset), and session
+  /// provenance / active review time columns.
+  Future<void> _upgradeToV7(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_kind TEXT');
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_label TEXT');
+      await txn.execute(
+        'ALTER TABLE sessions ADD COLUMN active_review_ms INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS cleanup_history_batches (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          source_kind TEXT NOT NULL,
+          source_label TEXT NOT NULL,
+          applied_at_ms INTEGER NOT NULL,
+          review_duration_ms INTEGER NOT NULL DEFAULT 0,
+          discarded_count INTEGER NOT NULL DEFAULT 0,
+          trash_count INTEGER NOT NULL DEFAULT 0,
+          permanent_count INTEGER NOT NULL DEFAULT 0,
+          moved_count INTEGER NOT NULL DEFAULT 0,
+          kept_count INTEGER NOT NULL DEFAULT 0,
+          failed_count INTEGER NOT NULL DEFAULT 0,
+          freed_bytes INTEGER NOT NULL DEFAULT 0,
+          moved_bytes INTEGER NOT NULL DEFAULT 0,
+          is_duplicate_batch INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_history_batches_applied '
+        'ON cleanup_history_batches(applied_at_ms DESC)',
+      );
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS cleanup_history_items (
+          id TEXT PRIMARY KEY,
+          batch_id TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          category TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          parent_folder TEXT NOT NULL DEFAULT '',
+          decision TEXT NOT NULL,
+          deletion_mode TEXT,
+          destination_label TEXT,
+          destination_uri TEXT,
+          outcome_status TEXT NOT NULL,
+          error_message TEXT,
+          FOREIGN KEY(batch_id) REFERENCES cleanup_history_batches(id) ON DELETE CASCADE
+        )
+      ''');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_history_items_batch '
+        'ON cleanup_history_items(batch_id)',
+      );
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS lifetime_stats_summary (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          freed_bytes INTEGER NOT NULL DEFAULT 0,
+          files_sorted INTEGER NOT NULL DEFAULT 0,
+          discarded_count INTEGER NOT NULL DEFAULT 0,
+          trash_count INTEGER NOT NULL DEFAULT 0,
+          permanent_count INTEGER NOT NULL DEFAULT 0,
+          moved_count INTEGER NOT NULL DEFAULT 0,
+          moved_bytes INTEGER NOT NULL DEFAULT 0,
+          kept_count INTEGER NOT NULL DEFAULT 0,
+          sessions_completed INTEGER NOT NULL DEFAULT 0,
+          duplicates_removed INTEGER NOT NULL DEFAULT 0,
+          duplicate_bytes_freed INTEGER NOT NULL DEFAULT 0,
+          active_review_ms INTEGER NOT NULL DEFAULT 0,
+          active_days_json TEXT NOT NULL DEFAULT '[]',
+          category_freed_json TEXT NOT NULL DEFAULT '{}',
+          folder_freed_json TEXT NOT NULL DEFAULT '{}',
+          destination_counts_json TEXT NOT NULL DEFAULT '{}'
+        )
+      ''');
+    });
+  }
+
   // ---------------- Reviewed progress (zero-drift) ----------------
 
   /// Records that [files] had a Keep decision applied in Final Review.
@@ -667,6 +749,8 @@ class WhittleDatabase implements FileHashCache {
     String? originTabId,
     bool recursive = false,
     String? kind,
+    String? sourceKind,
+    String? sourceLabel,
   }) async {
     final db = await database;
     final now = DateTime.now();
@@ -683,6 +767,9 @@ class WhittleDatabase implements FileHashCache {
         'origin_tab_id': originTabId,
         'recursive': recursive ? 1 : 0,
         'kind': kind,
+        'source_kind': sourceKind,
+        'source_label': sourceLabel,
+        'active_review_ms': 0,
       });
 
       final batch = txn.batch();
@@ -720,6 +807,9 @@ class WhittleDatabase implements FileHashCache {
       activeUndoCount: 0,
       originTabId: originTabId,
       recursive: recursive,
+      sourceKind: sourceKind,
+      sourceLabel: sourceLabel,
+      activeReviewMs: 0,
     );
   }
 
@@ -840,6 +930,18 @@ class WhittleDatabase implements FileHashCache {
       activeUndoCount: undoCount,
       originTabId: s['origin_tab_id'] as String?,
       recursive: (s['recursive'] as int? ?? 0) == 1,
+      sourceKind: s['source_kind'] as String?,
+      sourceLabel: s['source_label'] as String?,
+      activeReviewMs: (s['active_review_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<void> addSessionReviewDuration(String sessionId, int deltaMs) async {
+    if (deltaMs <= 0) return;
+    final db = await database;
+    await db.rawUpdate(
+      'UPDATE sessions SET active_review_ms = active_review_ms + ? WHERE id = ?',
+      [deltaMs, sessionId],
     );
   }
 
@@ -1263,5 +1365,268 @@ class WhittleDatabase implements FileHashCache {
       'key': key,
       'value': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  // ---------------- History & lifetime statistics ----------------
+
+  /// Atomically stores an applied cleanup batch, its per-file outcome rows,
+  /// and increments the persistent `lifetime_stats_summary` row.
+  Future<void> recordAppliedBatchAtomic(
+    HistoryBatch batch,
+    List<HistoryItem> items,
+  ) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert('cleanup_history_batches', {
+        'id': batch.id,
+        'session_id': batch.sessionId,
+        'title': batch.title,
+        'source_kind': batch.sourceKind.name,
+        'source_label': batch.sourceLabel,
+        'applied_at_ms': batch.appliedAt.millisecondsSinceEpoch,
+        'review_duration_ms': batch.reviewDurationMs,
+        'discarded_count': batch.discardedCount,
+        'trash_count': batch.trashCount,
+        'permanent_count': batch.permanentCount,
+        'moved_count': batch.movedCount,
+        'kept_count': batch.keptCount,
+        'failed_count': batch.failedCount,
+        'freed_bytes': batch.freedBytes,
+        'moved_bytes': batch.movedBytes,
+        'is_duplicate_batch': batch.isDuplicateBatch ? 1 : 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+      final itemBatch = txn.batch();
+      for (final item in items) {
+        itemBatch.insert('cleanup_history_items', {
+          'id': item.id,
+          'batch_id': batch.id,
+          'file_name': item.fileName,
+          'category': item.category,
+          'size_bytes': item.sizeBytes < 0 ? 0 : item.sizeBytes,
+          'parent_folder': item.parentFolder,
+          'decision': item.decision.name,
+          'deletion_mode': item.deletionMode?.name,
+          'destination_label': item.destinationLabel,
+          'destination_uri': item.destinationUri,
+          'outcome_status': item.succeeded ? 'succeeded' : 'failed',
+          'error_message': item.errorMessage,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      await itemBatch.commit(noResult: true);
+
+      // Update cumulative lifetime totals (only count succeeded decisions).
+      final existingRows = await txn.query(
+        'lifetime_stats_summary',
+        where: 'id = 1',
+        limit: 1,
+      );
+      final current = existingRows.isEmpty
+          ? const LifetimeStatsSnapshot()
+          : _rowToLifetimeStats(existingRows.first);
+
+      final nextDays = Set<String>.from(current.activeDays);
+      if (batch.appliedCount > 0) {
+        nextDays.add(localDayKey(batch.appliedAt));
+      }
+      final nextCategories = Map<String, int>.from(current.categoryFreedBytes);
+      final nextFolders = Map<String, int>.from(current.folderFreedBytes);
+      final nextDestinations = Map<String, int>.from(
+        current.destinationMoveCounts,
+      );
+
+      for (final item in items) {
+        if (!item.succeeded) continue;
+        if (item.decision == DecisionType.discard && item.sizeBytes > 0) {
+          nextCategories[item.category] =
+              (nextCategories[item.category] ?? 0) + item.sizeBytes;
+          final folder = folderBucketName(item.parentFolder);
+          nextFolders[folder] = (nextFolders[folder] ?? 0) + item.sizeBytes;
+        } else if (item.decision == DecisionType.move &&
+            item.destinationLabel != null &&
+            item.destinationLabel!.isNotEmpty) {
+          final dest = item.destinationLabel!;
+          nextDestinations[dest] = (nextDestinations[dest] ?? 0) + 1;
+        }
+      }
+
+      final sortedInBatch = batch.appliedCount;
+      await txn.insert('lifetime_stats_summary', {
+        'id': 1,
+        'freed_bytes': current.freedBytes + batch.freedBytes,
+        'files_sorted': current.filesSorted + sortedInBatch,
+        'discarded_count': current.discardedCount + batch.discardedCount,
+        'trash_count': current.trashCount + batch.trashCount,
+        'permanent_count': current.permanentCount + batch.permanentCount,
+        'moved_count': current.movedCount + batch.movedCount,
+        'moved_bytes': current.movedBytes + batch.movedBytes,
+        'kept_count': current.keptCount + batch.keptCount,
+        'sessions_completed':
+            current.sessionsCompleted + (sortedInBatch > 0 ? 1 : 0),
+        'duplicates_removed':
+            current.duplicatesRemoved +
+            (batch.isDuplicateBatch ? batch.discardedCount : 0),
+        'duplicate_bytes_freed':
+            current.duplicateBytesFreed +
+            (batch.isDuplicateBatch ? batch.freedBytes : 0),
+        'active_review_ms':
+            current.activeReviewMs +
+            (batch.reviewDurationMs > 0 ? batch.reviewDurationMs : 0),
+        'active_days_json': jsonEncode(nextDays.toList()..sort()),
+        'category_freed_json': jsonEncode(nextCategories),
+        'folder_freed_json': jsonEncode(nextFolders),
+        'destination_counts_json': jsonEncode(nextDestinations),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  /// Loads applied history batches newest-first along with their per-file items.
+  Future<List<HistoryBatch>> loadHistoryBatches({int? limit}) async {
+    final db = await database;
+    final batchRows = await db.query(
+      'cleanup_history_batches',
+      orderBy: 'applied_at_ms DESC',
+      limit: limit,
+    );
+    if (batchRows.isEmpty) return const [];
+
+    final ids = [for (final r in batchRows) r['id']! as String];
+    final itemsByBatch = <String, List<HistoryItem>>{};
+    for (var i = 0; i < ids.length; i += 400) {
+      final chunk = ids.sublist(i, (i + 400).clamp(0, ids.length));
+      final itemRows = await db.query(
+        'cleanup_history_items',
+        where: 'batch_id IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+      for (final row in itemRows) {
+        final item = _rowToHistoryItem(row);
+        (itemsByBatch[item.batchId] ??= []).add(item);
+      }
+    }
+
+    return [
+      for (final r in batchRows)
+        _rowToHistoryBatch(r, itemsByBatch[r['id']! as String] ?? const []),
+    ];
+  }
+
+  Future<int> countHistoryBatches() async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM cleanup_history_batches',
+    );
+    return Sqflite.firstIntValue(rows) ?? 0;
+  }
+
+  Future<LifetimeStatsSnapshot> loadLifetimeStats() async {
+    final db = await database;
+    final rows = await db.query(
+      'lifetime_stats_summary',
+      where: 'id = 1',
+      limit: 1,
+    );
+    if (rows.isEmpty) return const LifetimeStatsSnapshot();
+    return _rowToLifetimeStats(rows.first);
+  }
+
+  /// Clears the history audit log. When [resetLifetimeStats] is false,
+  /// cumulative all-time totals in `lifetime_stats_summary` are preserved.
+  Future<void> clearHistory({bool resetLifetimeStats = false}) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('cleanup_history_items');
+      await txn.delete('cleanup_history_batches');
+      if (resetLifetimeStats) {
+        await txn.delete('lifetime_stats_summary');
+      }
+    });
+  }
+
+  HistoryBatch _rowToHistoryBatch(
+    Map<String, Object?> r,
+    List<HistoryItem> items,
+  ) {
+    return HistoryBatch(
+      id: r['id'] as String,
+      sessionId: r['session_id'] as String,
+      title: r['title'] as String,
+      sourceKind: CleanupSourceKind.fromName(r['source_kind'] as String?),
+      sourceLabel: (r['source_label'] as String?) ?? 'Cleanup',
+      appliedAt: DateTime.fromMillisecondsSinceEpoch(
+        (r['applied_at_ms'] as num).toInt(),
+      ),
+      reviewDurationMs: (r['review_duration_ms'] as num?)?.toInt() ?? 0,
+      discardedCount: (r['discarded_count'] as num?)?.toInt() ?? 0,
+      trashCount: (r['trash_count'] as num?)?.toInt() ?? 0,
+      permanentCount: (r['permanent_count'] as num?)?.toInt() ?? 0,
+      movedCount: (r['moved_count'] as num?)?.toInt() ?? 0,
+      keptCount: (r['kept_count'] as num?)?.toInt() ?? 0,
+      failedCount: (r['failed_count'] as num?)?.toInt() ?? 0,
+      freedBytes: (r['freed_bytes'] as num?)?.toInt() ?? 0,
+      movedBytes: (r['moved_bytes'] as num?)?.toInt() ?? 0,
+      isDuplicateBatch: (r['is_duplicate_batch'] as int? ?? 0) == 1,
+      items: items,
+    );
+  }
+
+  HistoryItem _rowToHistoryItem(Map<String, Object?> r) {
+    return HistoryItem(
+      id: r['id'] as String,
+      batchId: r['batch_id'] as String,
+      fileName: r['file_name'] as String,
+      category: (r['category'] as String?) ?? 'other',
+      sizeBytes: (r['size_bytes'] as num?)?.toInt() ?? 0,
+      parentFolder: (r['parent_folder'] as String?) ?? '',
+      decision: DecisionType.fromName(r['decision'] as String),
+      deletionMode: DeletionMode.fromName(r['deletion_mode'] as String?),
+      destinationLabel: r['destination_label'] as String?,
+      destinationUri: r['destination_uri'] as String?,
+      succeeded: (r['outcome_status'] as String?) == 'succeeded',
+      errorMessage: r['error_message'] as String?,
+    );
+  }
+
+  LifetimeStatsSnapshot _rowToLifetimeStats(Map<String, Object?> r) {
+    Set<String> decodeDays(Object? raw) {
+      if (raw is! String || raw.isEmpty) return const {};
+      try {
+        final list = jsonDecode(raw) as List<dynamic>;
+        return {for (final v in list) v.toString()};
+      } catch (_) {
+        return const {};
+      }
+    }
+
+    Map<String, int> decodeCounts(Object? raw) {
+      if (raw is! String || raw.isEmpty) return const {};
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        return {
+          for (final e in map.entries) e.key: (e.value as num?)?.toInt() ?? 0,
+        };
+      } catch (_) {
+        return const {};
+      }
+    }
+
+    return LifetimeStatsSnapshot(
+      freedBytes: (r['freed_bytes'] as num?)?.toInt() ?? 0,
+      filesSorted: (r['files_sorted'] as num?)?.toInt() ?? 0,
+      discardedCount: (r['discarded_count'] as num?)?.toInt() ?? 0,
+      trashCount: (r['trash_count'] as num?)?.toInt() ?? 0,
+      permanentCount: (r['permanent_count'] as num?)?.toInt() ?? 0,
+      movedCount: (r['moved_count'] as num?)?.toInt() ?? 0,
+      movedBytes: (r['moved_bytes'] as num?)?.toInt() ?? 0,
+      keptCount: (r['kept_count'] as num?)?.toInt() ?? 0,
+      sessionsCompleted: (r['sessions_completed'] as num?)?.toInt() ?? 0,
+      duplicatesRemoved: (r['duplicates_removed'] as num?)?.toInt() ?? 0,
+      duplicateBytesFreed: (r['duplicate_bytes_freed'] as num?)?.toInt() ?? 0,
+      activeReviewMs: (r['active_review_ms'] as num?)?.toInt() ?? 0,
+      activeDays: decodeDays(r['active_days_json']),
+      categoryFreedBytes: decodeCounts(r['category_freed_json']),
+      folderFreedBytes: decodeCounts(r['folder_freed_json']),
+      destinationMoveCounts: decodeCounts(r['destination_counts_json']),
+    );
   }
 }

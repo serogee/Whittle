@@ -476,6 +476,9 @@ class CleanupSession {
     required this.activeUndoCount,
     this.originTabId,
     this.recursive = false,
+    this.sourceKind,
+    this.sourceLabel,
+    this.activeReviewMs = 0,
   });
 
   final String id;
@@ -488,6 +491,9 @@ class CleanupSession {
   final int activeUndoCount;
   final String? originTabId;
   final bool recursive;
+  final String? sourceKind;
+  final String? sourceLabel;
+  final int activeReviewMs;
 
   List<SessionItem> get pendingMoves => items
       .where((i) => !i.applied && i.decision == DecisionType.move)
@@ -533,6 +539,9 @@ class CleanupSession {
     int? activeUndoCount,
     String? originTabId,
     bool? recursive,
+    String? sourceKind,
+    String? sourceLabel,
+    int? activeReviewMs,
   }) {
     return CleanupSession(
       id: id ?? this.id,
@@ -545,6 +554,9 @@ class CleanupSession {
       activeUndoCount: activeUndoCount ?? this.activeUndoCount,
       originTabId: originTabId ?? this.originTabId,
       recursive: recursive ?? this.recursive,
+      sourceKind: sourceKind ?? this.sourceKind,
+      sourceLabel: sourceLabel ?? this.sourceLabel,
+      activeReviewMs: activeReviewMs ?? this.activeReviewMs,
     );
   }
 }
