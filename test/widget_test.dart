@@ -38,7 +38,7 @@ void main() {
 
     // Step 1: Welcome, with the offline promise.
     expect(
-      find.text('No account · No internet · Nothing uploaded'),
+      find.text('No account. No internet. Nothing uploaded.'),
       findsOneWidget,
     );
     await tester.tap(find.text('Get started'));

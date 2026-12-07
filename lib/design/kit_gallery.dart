@@ -136,7 +136,7 @@ class _KitGalleryState extends State<KitGallery> {
                 ),
                 const SizedBox(height: WSpace.xs),
                 Text(
-                  '142 of 380 · 1.3 GB',
+                  '142 of 380, 1.3 GB',
                   style: WType.figures(WType.body).copyWith(color: c.ink),
                 ),
               ],
@@ -274,7 +274,7 @@ class _KitGalleryState extends State<KitGallery> {
                       ),
                     ),
                     title: 'IMG_2041.jpg',
-                    subtitle: 'Camera · 12 Mar',
+                    subtitle: 'Camera, 12 Mar',
                     trailing: const WDecisionBadge(
                       decision: WDecision.move,
                       destination: 'Trips',
@@ -299,7 +299,7 @@ class _KitGalleryState extends State<KitGallery> {
                   ),
                   const SizedBox(height: WSpace.xxs),
                   Text(
-                    '142 of 380 · 1.3 GB to free',
+                    '142 of 380, 1.3 GB to free',
                     style: WType.figures(WType.label)
                         .copyWith(color: c.inkMuted),
                   ),
@@ -477,7 +477,7 @@ class _KitGalleryState extends State<KitGallery> {
         ],
       ),
       footer: (ctx) => WButton.primary(
-        label: 'Review 128 files · 1.2 GB',
+        label: 'Review 128 files (1.2 GB)',
         expand: true,
         onPressed: () => Navigator.of(ctx).pop(),
       ),

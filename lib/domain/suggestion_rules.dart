@@ -1,6 +1,6 @@
 import 'models/file_entry.dart';
 
-/// One ready-made cleanup shown on Home ("Screenshots · 212 · 340 MB").
+/// One ready-made cleanup shown on Home ("Screenshots, 212, 340 MB").
 ///
 /// Each rule is a SQL condition over the `library_files` index plus a Dart
 /// predicate with the same meaning, so counts and the files a session gets
@@ -58,13 +58,18 @@ class SuggestionRules {
     return false;
   }
 
-  static String _segmentSql(List<String> names) => '(${names.map((_) =>
-      "('/' || lower(parent_path) || '/') LIKE ?").join(' OR ')})';
+  static String _segmentSql(List<String> names) =>
+      '(${names.map((_) => "('/' || lower(parent_path) || '/') LIKE ?").join(' OR ')})';
 
-  static List<String> _segmentArgs(List<String> names) =>
-      [for (final n in names) '%/$n/%'];
+  static List<String> _segmentArgs(List<String> names) => [
+    for (final n in names) '%/$n/%',
+  ];
 
-  static const _screenshotDirs = ['screenshots', 'screenshot', 'screen recordings'];
+  static const _screenshotDirs = [
+    'screenshots',
+    'screenshot',
+    'screen recordings',
+  ];
   static const _downloadDirs = ['download', 'downloads'];
 
   static final SuggestionRule screenshots = SuggestionRule(
@@ -72,7 +77,8 @@ class SuggestionRules {
     title: 'Screenshots',
     blurb: 'Rarely needed for long',
     orderBy: 'modified_at ASC',
-    where: (_) => "category IN ('images', 'animatedImages') AND "
+    where: (_) =>
+        "category IN ('images', 'animatedImages') AND "
         '${_segmentSql(_screenshotDirs)}',
     whereArgs: (_) => _segmentArgs(_screenshotDirs),
     matches: (f, _) =>

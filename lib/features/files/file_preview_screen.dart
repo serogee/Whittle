@@ -107,11 +107,10 @@ class FilePreviewScreen extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${formatBytes(file.sizeBytes)} · '
+                    '${formatBytes(file.sizeBytes)}, '
                     '${formatShortDate(file.modifiedAt)}',
-                    style: WType.figures(WType.caption).copyWith(
-                      color: c.inkMuted,
-                    ),
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
                   ),
                 ],
               ),
