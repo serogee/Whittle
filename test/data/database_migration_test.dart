@@ -12,7 +12,9 @@ void main() {
   late Directory dir;
 
   setUpAll(sqfliteFfiInit);
-  setUp(() async => dir = await Directory.systemTemp.createTemp('whittle_mig_'));
+  setUp(
+    () async => dir = await Directory.systemTemp.createTemp('whittle_mig_'),
+  );
   tearDown(() async => dir.delete(recursive: true));
 
   test('v1 database upgrades to the latest version keeping data, backfilling sizes', () async {
@@ -25,26 +27,46 @@ void main() {
       ),
     );
     await v1.insert('sessions', {
-      'id': 's1', 'title': 'Old', 'subtitle': '', 'created_at': 1,
-      'updated_at': 2, 'current_index': 0, 'recursive': 0,
+      'id': 's1',
+      'title': 'Old',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
     });
     final fileJson = jsonEncode({
-      'id': 'f1', 'uri': 'content://x/1', 'name': 'a.jpg', 'extension': 'jpg',
-      'sizeBytes': 4096, 'modifiedAt': 1, 'parentPath': 'Pictures',
-      'fullLocation': 'Pictures/a.jpg', 'sourceType': 'mediaStore',
+      'id': 'f1',
+      'uri': 'content://x/1',
+      'name': 'a.jpg',
+      'extension': 'jpg',
+      'sizeBytes': 4096,
+      'modifiedAt': 1,
+      'parentPath': 'Pictures',
+      'fullLocation': 'Pictures/a.jpg',
+      'sourceType': 'mediaStore',
       'isDirectory': false,
     });
     await v1.insert('session_items', {
-      'item_id': 'i1', 'session_id': 's1', 'order_index': 0,
-      'file_json': fileJson, 'decision': 'discard',
+      'item_id': 'i1',
+      'session_id': 's1',
+      'order_index': 0,
+      'file_json': fileJson,
+      'decision': 'discard',
     });
     await v1.insert('undo_entries', {
-      'session_id': 's1', 'item_id': 'i1', 'previous_decision': 'unmarked',
-      'previous_position': 0, 'retired': 1,
+      'session_id': 's1',
+      'item_id': 'i1',
+      'previous_decision': 'unmarked',
+      'previous_position': 0,
+      'retired': 1,
     });
     await v1.insert('undo_entries', {
-      'session_id': 's1', 'item_id': 'i1', 'previous_decision': 'keep',
-      'previous_position': 0, 'retired': 0,
+      'session_id': 's1',
+      'item_id': 'i1',
+      'previous_decision': 'keep',
+      'previous_position': 0,
+      'retired': 0,
     });
     await v1.close();
 
@@ -72,9 +94,12 @@ void main() {
   test('summaries count decisions, sizes and previews per session', () async {
     final db = WhittleDatabase(inMemory: true);
     FileEntry f(int i, int size) => FileEntry.fromJson({
-          'id': 'f$i', 'uri': 'content://x/$i', 'name': 'f$i.jpg',
-          'sizeBytes': size, 'modifiedAt': 1,
-        });
+      'id': 'f$i',
+      'uri': 'content://x/$i',
+      'name': 'f$i.jpg',
+      'sizeBytes': size,
+      'modifiedAt': 1,
+    });
     final s = await db.createSession(
       id: 's2',
       title: 'Fresh',
@@ -82,12 +107,12 @@ void main() {
       files: [f(1, 100), f(2, 250), f(3, 50), f(4, 10)],
     );
     Future<void> mark(int i, DecisionType d) => db.recordDecisionAtomic(
-          sessionId: s.id,
-          previousItem: s.items[i],
-          newDecision: d,
-          previousPosition: 0,
-          newPosition: i,
-        );
+      sessionId: s.id,
+      previousItem: s.items[i],
+      newDecision: d,
+      previousPosition: 0,
+      newPosition: i,
+    );
     await mark(0, DecisionType.discard);
     await mark(1, DecisionType.discard);
     await mark(2, DecisionType.keep);
@@ -100,6 +125,113 @@ void main() {
     expect(sum.keepCount, 1);
     expect(sum.pendingCount, 3);
     expect(sum.previewFiles, hasLength(3));
+    await db.close();
+  });
+
+  test('v4 database upgrades to v5 preserving move_presets IDs for pending moves and undo', () async {
+    final path = p.join(dir.path, 'whittle_v4.db');
+    final v4 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 4,
+        onCreate: (db, _) => WhittleDatabase.createV4SchemaForTest(db),
+      ),
+    );
+    await v4.insert('move_presets', {
+      'id': 'legacy_receipts_id',
+      'label': 'Receipts',
+      'uri': 'content://tree/receipts',
+      'display_path': 'Internal Storage/Receipts',
+      'visible_in_review': 1,
+      'sort_order': 0,
+    });
+    await v4.insert('move_presets', {
+      'id': 'legacy_archive_id',
+      'label': 'Archive',
+      'uri': 'content://tree/archive',
+      'display_path': 'Internal Storage/Archive',
+      'visible_in_review': 1,
+      'sort_order': 1,
+    });
+    await v4.insert('sessions', {
+      'id': 's_v4',
+      'title': 'Legacy Session',
+      'subtitle': '',
+      'created_at': 10,
+      'updated_at': 20,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    final fileJson = jsonEncode({
+      'id': 'f1',
+      'uri': 'content://x/1',
+      'name': 'receipt.jpg',
+      'extension': 'jpg',
+      'sizeBytes': 2048,
+      'modifiedAt': 10,
+      'parentPath': 'Pictures',
+      'sourceType': 'mediaStore',
+      'isDirectory': false,
+    });
+    await v4.insert('session_items', {
+      'item_id': 'item_v4',
+      'session_id': 's_v4',
+      'order_index': 0,
+      'file_json': fileJson,
+      'size_bytes': 2048,
+      'decision': 'move',
+      'destination_preset_id': 'legacy_archive_id',
+      'destination_label': 'Archive',
+      'destination_uri': 'content://tree/archive',
+    });
+    await v4.insert('undo_entries', {
+      'session_id': 's_v4',
+      'item_id': 'item_v4',
+      'previous_decision': 'move',
+      'previous_dest_preset_id': 'legacy_receipts_id',
+      'previous_dest_label': 'Receipts',
+      'previous_dest_uri': 'content://tree/receipts',
+      'previous_position': 0,
+      'retired': 0,
+    });
+    await v4.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final raw = await db.database;
+    expect(await raw.getVersion(), WhittleDatabase.schemaVersion);
+
+    final presets = await db.loadQuickMovePresets();
+    expect(presets, hasLength(1));
+    expect(presets.single.id, QuickMovePreset.defaultPresetId);
+    expect(presets.single.name, 'General');
+    expect(presets.single.folders.map((f) => f.id).toList(), [
+      'legacy_receipts_id',
+      'legacy_archive_id',
+    ]);
+
+    final loaded = await db.loadSession('s_v4');
+    expect(loaded, isNotNull);
+    expect(loaded!.items.single.destinationPresetId, 'legacy_archive_id');
+
+    final popped = await db.popUndoAtomic('s_v4');
+    expect(popped, isNotNull);
+    expect(popped!.previousDestPresetId, 'legacy_receipts_id');
+
+    final afterUndo = await db.loadSession('s_v4');
+    expect(afterUndo!.items.single.decision, DecisionType.move);
+    expect(afterUndo.items.single.destinationPresetId, 'legacy_receipts_id');
+    expect(afterUndo.items.single.destinationLabel, 'Receipts');
+    await db.close();
+  });
+
+  test('proceedInTopBar defaults to false and persists in settings', () async {
+    final db = WhittleDatabase(inMemory: true);
+    final initial = await db.loadSettings();
+    expect(initial.proceedInTopBar, isFalse);
+
+    await db.saveSetting('proceed_in_top_bar', 'true');
+    final updated = await db.loadSettings();
+    expect(updated.proceedInTopBar, isTrue);
     await db.close();
   });
 }

@@ -140,10 +140,10 @@ class FilterSelection {
   }
 
   factory FilterSelection.none() => const FilterSelection(
-        selectedFormats: {},
-        includeOtherCategory: false,
-        allTypesSelected: false,
-      );
+    selectedFormats: {},
+    includeOtherCategory: false,
+    allTypesSelected: false,
+  );
 
   static String formatKey(FileCategory category, String ext) =>
       '${category.name}:${ext.toLowerCase()}';
@@ -177,14 +177,17 @@ class FilterSelection {
     return selectedFormats.contains(formatKey(category, ext));
   }
 
-  bool get isEmpty => !allTypesSelected && selectedFormats.isEmpty && !includeOtherCategory;
+  bool get isEmpty =>
+      !allTypesSelected && selectedFormats.isEmpty && !includeOtherCategory;
 
   FilterSelection selectAll() => FilterSelection.all();
 
   FilterSelection toggleCategory(FileCategory category) {
     final current = stateForCategory(category);
     final nextFormats = Set<String>.from(
-      allTypesSelected ? FilterSelection.all().selectedFormats : selectedFormats,
+      allTypesSelected
+          ? FilterSelection.all().selectedFormats
+          : selectedFormats,
     );
     var nextOther = allTypesSelected ? true : includeOtherCategory;
 
@@ -214,7 +217,9 @@ class FilterSelection {
 
   FilterSelection toggleFormat(FileCategory category, String ext) {
     final nextFormats = Set<String>.from(
-      allTypesSelected ? FilterSelection.all().selectedFormats : selectedFormats,
+      allTypesSelected
+          ? FilterSelection.all().selectedFormats
+          : selectedFormats,
     );
     final nextOther = allTypesSelected ? true : includeOtherCategory;
     final key = formatKey(category, ext);
@@ -271,10 +276,14 @@ class FilterSelection {
   }
 }
 
+/// Backward-compatible alias for a single destination folder inside a Preset.
+typedef MovePreset = QuickMoveFolder;
+
 @immutable
-class MovePreset {
-  const MovePreset({
+class QuickMoveFolder {
+  const QuickMoveFolder({
     required this.id,
+    this.presetId = QuickMovePreset.defaultPresetId,
     required this.label,
     required this.uri,
     required this.displayPath,
@@ -284,6 +293,7 @@ class MovePreset {
   });
 
   final String id;
+  final String presetId;
   final String label;
   final String uri;
   final String displayPath;
@@ -291,8 +301,9 @@ class MovePreset {
   final bool isAvailable;
   final int sortOrder;
 
-  MovePreset copyWith({
+  QuickMoveFolder copyWith({
     String? id,
+    String? presetId,
     String? label,
     String? uri,
     String? displayPath,
@@ -300,14 +311,58 @@ class MovePreset {
     bool? isAvailable,
     int? sortOrder,
   }) {
-    return MovePreset(
+    return QuickMoveFolder(
       id: id ?? this.id,
+      presetId: presetId ?? this.presetId,
       label: label ?? this.label,
       uri: uri ?? this.uri,
       displayPath: displayPath ?? this.displayPath,
       visibleInReview: visibleInReview ?? this.visibleInReview,
       isAvailable: isAvailable ?? this.isAvailable,
       sortOrder: sortOrder ?? this.sortOrder,
+    );
+  }
+}
+
+/// Named group of Quick Move folders. The first [pinnedCount] folders appear
+/// on the non-scrolling review bar; the rest unfold upward in the pull-up dock.
+@immutable
+class QuickMovePreset {
+  const QuickMovePreset({
+    required this.id,
+    required this.name,
+    this.sortOrder = 0,
+    this.folders = const [],
+  });
+
+  static const String defaultPresetId = 'preset_group_general';
+  static const int pinnedCount = 4;
+
+  final String id;
+  final String name;
+  final int sortOrder;
+  final List<QuickMoveFolder> folders;
+
+  List<QuickMoveFolder> get visibleFolders =>
+      folders.where((f) => f.visibleInReview).toList();
+
+  List<QuickMoveFolder> get pinnedFolders =>
+      visibleFolders.take(pinnedCount).toList();
+
+  List<QuickMoveFolder> get overflowFolders =>
+      visibleFolders.skip(pinnedCount).toList();
+
+  QuickMovePreset copyWith({
+    String? id,
+    String? name,
+    int? sortOrder,
+    List<QuickMoveFolder>? folders,
+  }) {
+    return QuickMovePreset(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      sortOrder: sortOrder ?? this.sortOrder,
+      folders: folders ?? this.folders,
     );
   }
 }
@@ -342,8 +397,7 @@ class SessionItem {
   final String? conflictResolution;
   final bool applied;
 
-  bool get hasPendingDecision =>
-      !applied && decision != DecisionType.unmarked;
+  bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
 
   SessionItem copyWith({
     String? itemId,
@@ -451,19 +505,19 @@ class CleanupSession {
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
 
   int get pendingDiscardBytes => pendingDiscards.fold(
-        0,
-        (sum, item) => sum + (item.file.sizeBytes > 0 ? item.file.sizeBytes : 0),
-      );
+    0,
+    (sum, item) => sum + (item.file.sizeBytes > 0 ? item.file.sizeBytes : 0),
+  );
 
   bool get hasUnresolvedFailures => items.any(
-        (i) =>
-            !i.applied &&
-            (i.executionStatus == ExecutionStatus.failed ||
-                i.executionStatus == ExecutionStatus.unavailable ||
-                i.executionStatus == ExecutionStatus.conflict ||
-                i.executionStatus == ExecutionStatus.needsInspection ||
-                i.executionStatus == ExecutionStatus.trashUnavailable),
-      );
+    (i) =>
+        !i.applied &&
+        (i.executionStatus == ExecutionStatus.failed ||
+            i.executionStatus == ExecutionStatus.unavailable ||
+            i.executionStatus == ExecutionStatus.conflict ||
+            i.executionStatus == ExecutionStatus.needsInspection ||
+            i.executionStatus == ExecutionStatus.trashUnavailable),
+  );
 
   CleanupSession copyWith({
     String? id,
