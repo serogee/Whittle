@@ -571,8 +571,37 @@ class HistoryBatchDetailScreen extends StatelessWidget {
       final uri = item.destinationUri;
       if (uri == null || uri.isEmpty) return;
       final label = item.destinationLabel ?? folderBucketName(uri);
+      String? resolvedDisplayPath = item.destinationDisplayPath;
+      if (resolvedDisplayPath == null || resolvedDisplayPath.isEmpty) {
+        for (final preset in state.movePresets) {
+          if (preset.uri == uri && preset.displayPath.isNotEmpty) {
+            resolvedDisplayPath = preset.displayPath;
+            break;
+          }
+        }
+      }
+      if (resolvedDisplayPath == null || resolvedDisplayPath.isEmpty) {
+        for (final loc in state.accessStatus.locations) {
+          if (loc.uri == uri && loc.displayPath.isNotEmpty) {
+            resolvedDisplayPath = loc.displayPath;
+            break;
+          }
+        }
+      }
+      final displayPath =
+          (resolvedDisplayPath != null && resolvedDisplayPath.isNotEmpty)
+          ? resolvedDisplayPath
+          : formatFolderDisplayPath(
+              uri,
+              fallbackLabel: label,
+              storageRoot: state.gateway.internalStorageRoot,
+            );
       if (shell != null) {
-        shell.openFolderLocation(uri: uri, title: label, displayPath: uri);
+        shell.openFolderLocation(
+          uri: uri,
+          title: label,
+          displayPath: displayPath,
+        );
       }
     }
 

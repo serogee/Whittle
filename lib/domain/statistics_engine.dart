@@ -31,7 +31,11 @@ CleanupStatistics buildCleanupStatistics({
   final todayStart = DateTime(clock.year, clock.month, clock.day);
 
   if (timeframe == StatsTimeframe.allTime) {
-    final buckets = _monthlyBuckets(batches, todayStart, count: 6);
+    final buckets =
+        (lifetimeStats.monthlyFreedBytes.isNotEmpty ||
+            lifetimeStats.monthlyFilesSorted.isNotEmpty)
+        ? _monthlyBucketsFromLifetime(lifetimeStats, todayStart, count: 6)
+        : _monthlyBuckets(batches, todayStart, count: 6);
     final totalFreed = lifetimeStats.freedBytes;
     final categories = _buildCategoryStats(
       lifetimeStats.categoryFreedBytes,
@@ -94,7 +98,7 @@ CleanupStatistics buildCleanupStatistics({
   var movedCount = 0;
   var movedBytes = 0;
   var keptCount = 0;
-  var sessionsCompleted = 0;
+  final completedSessionIds = <String>{};
   var duplicatesRemoved = 0;
   var duplicateBytesFreed = 0;
   var activeReviewMs = 0;
@@ -113,8 +117,10 @@ CleanupStatistics buildCleanupStatistics({
     movedBytes += b.movedBytes;
     keptCount += b.keptCount;
     if (b.appliedCount > 0) {
-      sessionsCompleted++;
       activeDays.add(localDayKey(b.appliedAt));
+    }
+    if (b.sessionCompleted && b.appliedCount > 0) {
+      completedSessionIds.add(b.sessionId);
     }
     if (b.isDuplicateBatch) {
       duplicatesRemoved += b.discardedCount;
@@ -140,6 +146,7 @@ CleanupStatistics buildCleanupStatistics({
     }
   }
 
+  final sessionsCompleted = completedSessionIds.length;
   final buckets = timeframe == StatsTimeframe.week
       ? _dailyBuckets(scoped, todayStart, days: 7)
       : _weeklyBuckets(scoped, todayStart, weeks: 4);
@@ -234,6 +241,26 @@ List<ActivityBucket> _weeklyBuckets(
         filesSorted: filesPerWeek[i],
       ),
   ];
+}
+
+List<ActivityBucket> _monthlyBucketsFromLifetime(
+  LifetimeStatsSnapshot stats,
+  DateTime todayStart, {
+  required int count,
+}) {
+  final buckets = <ActivityBucket>[];
+  for (var offset = count - 1; offset >= 0; offset--) {
+    final monthDate = DateTime(todayStart.year, todayStart.month - offset, 1);
+    final key = localMonthKey(monthDate);
+    buckets.add(
+      ActivityBucket(
+        label: _months[monthDate.month - 1],
+        freedBytes: stats.monthlyFreedBytes[key] ?? 0,
+        filesSorted: stats.monthlyFilesSorted[key] ?? 0,
+      ),
+    );
+  }
+  return buckets;
 }
 
 List<ActivityBucket> _monthlyBuckets(

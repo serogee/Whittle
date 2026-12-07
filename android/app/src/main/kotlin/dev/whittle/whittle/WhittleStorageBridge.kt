@@ -692,6 +692,58 @@ class WhittleStorageBridge(
         return false
     }
 
+    /**
+     * Allows plain-path destinations only inside user-visible shared storage
+     * (primary shared storage or mounted removable volumes under /storage/<vol>),
+     * rejecting app-private storage (/data/..., filesDir, Android/data, etc.).
+     */
+    private fun isAllowedSharedStoragePlainPath(file: File): Boolean {
+        val path = try {
+            file.canonicalPath
+        } catch (_: Exception) {
+            file.absolutePath
+        }.replace('\\', '/').trimEnd('/')
+        val lower = path.lowercase()
+        if (isProtectedPlainPath(path)) return false
+
+        val privateDirs = listOfNotNull(
+            activity.filesDir,
+            activity.cacheDir,
+            activity.getExternalFilesDir(null),
+            activity.externalCacheDir,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) activity.dataDir else null
+        )
+        for (priv in privateDirs) {
+            val privPath = try {
+                priv.canonicalPath
+            } catch (_: Exception) {
+                priv.absolutePath
+            }.replace('\\', '/').trimEnd('/').lowercase()
+            if (lower == privPath || lower.startsWith("$privPath/")) return false
+        }
+
+        val allowedRoots = mutableSetOf(INTERNAL_STORAGE_ROOT.trimEnd('/').lowercase())
+        try {
+            @Suppress("DEPRECATION")
+            val envRoot = Environment.getExternalStorageDirectory().canonicalPath
+                .replace('\\', '/').trimEnd('/').lowercase()
+            if (envRoot.isNotEmpty()) allowedRoots.add(envRoot)
+        } catch (_: Exception) {
+        }
+        for (root in allowedRoots) {
+            if (lower == root || lower.startsWith("$root/")) return true
+        }
+
+        if (lower.startsWith("/storage/")) {
+            val rest = lower.removePrefix("/storage/")
+            val volume = rest.substringBefore('/')
+            if (volume.isNotEmpty() && volume != "emulated" && volume != "self") {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun listPlainDirectory(dir: File, recursive: Boolean): List<Map<String, Any?>> {
         if (!dir.exists() || !dir.isDirectory) return emptyList()
         val results = mutableListOf<Map<String, Any?>>()
@@ -1434,7 +1486,8 @@ class WhittleStorageBridge(
         return try {
             if (isPlainPath(uriStr)) {
                 val dir = toPlainFile(uriStr)
-                return dir.exists() && dir.isDirectory && dir.canWrite()
+                return isAllowedSharedStoragePlainPath(dir) &&
+                    dir.exists() && dir.isDirectory && dir.canWrite()
             }
             val doc = DocumentFile.fromTreeUri(activity, Uri.parse(uriStr))
             doc != null && doc.exists() && doc.canWrite()
@@ -1446,7 +1499,9 @@ class WhittleStorageBridge(
     private fun createFolder(parentUriStr: String, name: String): Map<String, Any?> {
         if (isPlainPath(parentUriStr)) {
             val parent = toPlainFile(parentUriStr)
-            if (!parent.exists() || !parent.isDirectory || !parent.canWrite()) {
+            if (!isAllowedSharedStoragePlainPath(parent) ||
+                !parent.exists() || !parent.isDirectory || !parent.canWrite()
+            ) {
                 return mapOf("outcome" to "destinationUnavailable", "message" to "Folder is not writable.")
             }
             val target = File(parent, name)
@@ -1486,6 +1541,12 @@ class WhittleStorageBridge(
             )
         }
         val dir = toPlainFile(uriStr)
+        if (!isAllowedSharedStoragePlainPath(dir)) {
+            return mapOf(
+                "outcome" to "destinationUnavailable",
+                "message" to "Destination folder must be in shared storage."
+            )
+        }
         if (dir.exists() && dir.isDirectory) {
             return mapOf(
                 "outcome" to "succeeded",
@@ -1564,6 +1625,12 @@ class WhittleStorageBridge(
         deleteSource: Boolean,
         conflict: String
     ): Map<String, Any?> {
+        if (!isAllowedSharedStoragePlainPath(destDir)) {
+            return mapOf(
+                "outcome" to "destinationUnavailable",
+                "message" to "Destination folder must be in shared storage."
+            )
+        }
         if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
             return mapOf(
                 "outcome" to "destinationUnavailable",

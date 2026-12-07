@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +36,7 @@ class ReviewScreen extends StatefulWidget {
     required this.sessionId,
     this.initialMode = ReviewMode.grid,
     this.onIndividualModeChanged,
+    this.idleTimeout = const Duration(minutes: 2),
   });
 
   final String sessionId;
@@ -41,6 +44,10 @@ class ReviewScreen extends StatefulWidget {
 
   /// Notifies a hosting shell when Individual mode is active or exited.
   final ValueChanged<bool>? onIndividualModeChanged;
+
+  /// Inactivity cutoff after which review time stops accumulating until the
+  /// user interacts with the review screen again.
+  final Duration idleTimeout;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -51,8 +58,12 @@ class _ReviewScreenState extends State<ReviewScreen>
   ReviewController? _controller;
   final ScrollController _gridScroll = ScrollController();
   DateTime? _activeSince;
+  DateTime? _lastInteraction;
+  Timer? _idleTimer;
   bool _appResumed = true;
   bool _tabActive = true;
+  bool _routeCovered = false;
+  bool _idlePaused = false;
 
   @override
   void initState() {
@@ -60,11 +71,57 @@ class _ReviewScreenState extends State<ReviewScreen>
     WidgetsBinding.instance.addObserver(this);
   }
 
+  bool get _isRouteVisible {
+    if (_routeCovered) return false;
+    if (!mounted) return false;
+    return ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
+  void _armIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (widget.idleTimeout <= Duration.zero) return;
+    final last = _lastInteraction ?? DateTime.now();
+    final remaining = widget.idleTimeout - DateTime.now().difference(last);
+    if (remaining <= Duration.zero) {
+      _onIdleTimeout();
+      return;
+    }
+    _idleTimer = Timer(remaining, _onIdleTimeout);
+  }
+
+  void _onIdleTimeout() {
+    if (!mounted) return;
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _idlePaused = true;
+    unawaited(_flushActiveDuration());
+  }
+
+  void _onUserActivity() {
+    if (!_appResumed || !_tabActive || !_isRouteVisible) return;
+    _lastInteraction = DateTime.now();
+    if (_idlePaused) {
+      _idlePaused = false;
+    }
+    _syncActiveTimer();
+  }
+
   void _syncActiveTimer({bool forcePause = false}) {
-    final shouldRun = !forcePause && _appResumed && _tabActive;
+    final shouldRun =
+        !forcePause &&
+        _appResumed &&
+        _tabActive &&
+        _isRouteVisible &&
+        !_idlePaused;
     if (shouldRun) {
-      _activeSince ??= DateTime.now();
+      final now = DateTime.now();
+      _activeSince ??= now;
+      _lastInteraction ??= now;
+      _armIdleTimer();
     } else {
+      _idleTimer?.cancel();
+      _idleTimer = null;
       _flushActiveDuration();
     }
   }
@@ -73,7 +130,16 @@ class _ReviewScreenState extends State<ReviewScreen>
     final started = _activeSince;
     _activeSince = null;
     if (started == null) return;
-    final elapsedMs = DateTime.now().difference(started).inMilliseconds;
+    final now = DateTime.now();
+    var effectiveEnd = now;
+    final last = _lastInteraction;
+    if (last != null && widget.idleTimeout > Duration.zero) {
+      final cutoff = last.add(widget.idleTimeout);
+      if (effectiveEnd.isAfter(cutoff)) {
+        effectiveEnd = cutoff;
+      }
+    }
+    final elapsedMs = effectiveEnd.difference(started).inMilliseconds;
     if (elapsedMs <= 0) return;
     final controller = _controller;
     if (controller == null) return;
@@ -85,6 +151,10 @@ class _ReviewScreenState extends State<ReviewScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appResumed = state == AppLifecycleState.resumed;
+    if (_appResumed && _isRouteVisible && _tabActive) {
+      _lastInteraction = DateTime.now();
+      _idlePaused = false;
+    }
     _syncActiveTimer();
   }
 
@@ -93,6 +163,9 @@ class _ReviewScreenState extends State<ReviewScreen>
     super.didChangeDependencies();
     _tabActive = AppTabVisibility.isActiveOf(context);
     if (_controller != null) {
+      if (_tabActive && _isRouteVisible && _appResumed) {
+        _lastInteraction ??= DateTime.now();
+      }
       _syncActiveTimer();
       return;
     }
@@ -107,12 +180,15 @@ class _ReviewScreenState extends State<ReviewScreen>
     widget.onIndividualModeChanged?.call(
       widget.initialMode == ReviewMode.cards,
     );
+    _lastInteraction = DateTime.now();
     _syncActiveTimer();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _idleTimer?.cancel();
+    _idleTimer = null;
     _flushActiveDuration();
     widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
@@ -161,14 +237,23 @@ class _ReviewScreenState extends State<ReviewScreen>
 
   Future<void> _openFinalReview() async {
     final c = _controller!;
+    _routeCovered = true;
+    _idleTimer?.cancel();
+    _idleTimer = null;
     await _flushActiveDuration();
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FinalReviewScreen(sessionId: c.sessionId),
-      ),
-    );
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FinalReviewScreen(sessionId: c.sessionId),
+        ),
+      );
+    } finally {
+      _routeCovered = false;
+    }
     if (!mounted) return;
+    _lastInteraction = DateTime.now();
+    _idlePaused = false;
     _syncActiveTimer();
     await c.reload();
   }
@@ -198,89 +283,94 @@ class _ReviewScreenState extends State<ReviewScreen>
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop && inIndividual) controller.setMode(ReviewMode.grid);
           },
-          child: Scaffold(
-            backgroundColor: colors.paper,
-            body: SafeArea(
-              child: Column(
-                children: [
-                  _TopBar(
-                    controller: controller,
-                    session: session,
-                    proceedInTopBar: state.settings.proceedInTopBar,
-                    onProceed: _openFinalReview,
-                  ),
-                  if (!inIndividual) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        WSpace.gutter,
-                        WSpace.xxs,
-                        WSpace.gutter,
-                        0,
-                      ),
-                      child: WSegmented<ReviewMode>(
-                        expand: true,
-                        segments: const [
-                          WSegment(
-                            value: ReviewMode.grid,
-                            label: 'Grid',
-                            icon: Symbols.grid_view_rounded,
-                          ),
-                          WSegment(
-                            value: ReviewMode.cards,
-                            label: 'Individual',
-                            icon: Symbols.view_carousel_rounded,
-                          ),
-                        ],
-                        selected: controller.mode,
-                        onChanged: controller.setMode,
-                      ),
-                    ),
-                    _RunningTotal(controller: controller),
-                  ],
-                  if (controller.unavailableCount > 0)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        WSpace.gutter,
-                        WSpace.xxs,
-                        WSpace.gutter,
-                        WSpace.xs,
-                      ),
-                      child: WBanner(
-                        tone: WBannerTone.warning,
-                        icon: Symbols.warning_rounded,
-                        message:
-                            '${controller.unavailableCount} '
-                            '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
-                            'no longer available.',
-                        actionLabel: 'Remove',
-                        onAction: controller.removeUnavailableItems,
-                      ),
-                    ),
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: WMotion.duration(context, WDurations.state),
-                      switchInCurve: WCurves.standard,
-                      switchOutCurve: WCurves.standard,
-                      child: inIndividual
-                          ? _IndividualView(
-                              key: const ValueKey('individual'),
-                              controller: controller,
-                              proceedInTopBar: state.settings.proceedInTopBar,
-                              onProceed: _openFinalReview,
-                            )
-                          : _GridView(
-                              key: const ValueKey('grid'),
-                              controller: controller,
-                              scroll: _gridScroll,
-                            ),
-                    ),
-                  ),
-                  if (!inIndividual)
-                    _GridFooter(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _onUserActivity(),
+            onPointerMove: (_) => _onUserActivity(),
+            child: Scaffold(
+              backgroundColor: colors.paper,
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    _TopBar(
                       controller: controller,
-                      onReview: _openFinalReview,
+                      session: session,
+                      proceedInTopBar: state.settings.proceedInTopBar,
+                      onProceed: _openFinalReview,
                     ),
-                ],
+                    if (!inIndividual) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          WSpace.gutter,
+                          WSpace.xxs,
+                          WSpace.gutter,
+                          0,
+                        ),
+                        child: WSegmented<ReviewMode>(
+                          expand: true,
+                          segments: const [
+                            WSegment(
+                              value: ReviewMode.grid,
+                              label: 'Grid',
+                              icon: Symbols.grid_view_rounded,
+                            ),
+                            WSegment(
+                              value: ReviewMode.cards,
+                              label: 'Individual',
+                              icon: Symbols.view_carousel_rounded,
+                            ),
+                          ],
+                          selected: controller.mode,
+                          onChanged: controller.setMode,
+                        ),
+                      ),
+                      _RunningTotal(controller: controller),
+                    ],
+                    if (controller.unavailableCount > 0)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          WSpace.gutter,
+                          WSpace.xxs,
+                          WSpace.gutter,
+                          WSpace.xs,
+                        ),
+                        child: WBanner(
+                          tone: WBannerTone.warning,
+                          icon: Symbols.warning_rounded,
+                          message:
+                              '${controller.unavailableCount} '
+                              '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
+                              'no longer available.',
+                          actionLabel: 'Remove',
+                          onAction: controller.removeUnavailableItems,
+                        ),
+                      ),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: WMotion.duration(context, WDurations.state),
+                        switchInCurve: WCurves.standard,
+                        switchOutCurve: WCurves.standard,
+                        child: inIndividual
+                            ? _IndividualView(
+                                key: const ValueKey('individual'),
+                                controller: controller,
+                                proceedInTopBar: state.settings.proceedInTopBar,
+                                onProceed: _openFinalReview,
+                              )
+                            : _GridView(
+                                key: const ValueKey('grid'),
+                                controller: controller,
+                                scroll: _gridScroll,
+                              ),
+                      ),
+                    ),
+                    if (!inIndividual)
+                      _GridFooter(
+                        controller: controller,
+                        onReview: _openFinalReview,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

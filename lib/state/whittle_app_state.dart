@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../data/android_storage_gateway.dart';
 import '../data/storage_gateway.dart';
@@ -220,7 +223,29 @@ class WhittleAppState extends ChangeNotifier {
   List<QuickMoveFolder> get visibleMovePresets =>
       activeQuickMovePreset?.visibleFolders ?? const [];
 
+  /// Removes any leftover `whittle_demo_storage` directory left on disk by
+  /// installs that enabled sample mode before it was removed.
+  @visibleForTesting
+  static Future<bool> cleanupLegacyDemoStorage({
+    Directory? supportDirOverride,
+  }) async {
+    try {
+      final base = supportDirOverride ?? await getApplicationSupportDirectory();
+      final legacyDir = Directory(p.join(base.path, 'whittle_demo_storage'));
+      if (await legacyDir.exists()) {
+        await legacyDir.delete(recursive: true);
+        return true;
+      }
+    } catch (_) {
+      // Never block app startup if cleanup fails on a locked file.
+    }
+    return false;
+  }
+
   Future<void> initialize() async {
+    if (_injectedGateway == null) {
+      await cleanupLegacyDemoStorage();
+    }
     settings = await db.loadSettings();
     _gateway = _injectedGateway ?? AndroidStorageGateway();
     await _gateway.initialize();

@@ -526,6 +526,20 @@ class SessionEngine {
     final batchId = 'hist_${appliedAt.microsecondsSinceEpoch}';
     final historyItems = <HistoryItem>[];
 
+    // Look up saved Quick Move folder display paths so History can reopen
+    // SAF/direct move destinations with human-readable breadcrumbs.
+    final presetDisplayPaths = <String, String>{};
+    if (outcomes.any((o) => o.decision == DecisionType.move)) {
+      try {
+        final folders = await _db.loadMovePresets();
+        for (final f in folders) {
+          if (f.displayPath.isNotEmpty) {
+            presetDisplayPaths[f.uri] = f.displayPath;
+          }
+        }
+      } catch (_) {}
+    }
+
     for (var idx = 0; idx < outcomes.length; idx++) {
       final outcome = outcomes[idx];
       final item = itemsById[outcome.itemId];
@@ -557,6 +571,15 @@ class SessionEngine {
       }
 
       if (item != null) {
+        final destUri = item.destinationUri;
+        final destDisplayPath = (destUri != null && destUri.isNotEmpty)
+            ? (presetDisplayPaths[destUri] ??
+                  formatFolderDisplayPath(
+                    destUri,
+                    fallbackLabel: item.destinationLabel,
+                    storageRoot: _gateway.internalStorageRoot,
+                  ))
+            : null;
         historyItems.add(
           HistoryItem(
             id: '${batchId}_$idx',
@@ -570,7 +593,8 @@ class SessionEngine {
                 ? (outcome.actualDeletionMode ?? DeletionMode.permanent)
                 : null,
             destinationLabel: item.destinationLabel,
-            destinationUri: item.destinationUri,
+            destinationUri: destUri,
+            destinationDisplayPath: destDisplayPath,
             succeeded: isSuccess,
             errorMessage: isSuccess ? null : outcome.reason,
           ),
@@ -578,13 +602,23 @@ class SessionEngine {
       }
     }
 
-    final refreshed = (await _db.loadSession(session.id)) ?? session;
+    var refreshed = (await _db.loadSession(session.id)) ?? session;
     if (historyItems.isNotEmpty) {
       final sourceKind = CleanupSourceKind.fromName(refreshed.sourceKind);
       final sourceLabel =
           (refreshed.sourceLabel != null && refreshed.sourceLabel!.isNotEmpty)
           ? refreshed.sourceLabel!
           : sourceKind.defaultLabel;
+      final deltaReviewMs =
+          (refreshed.activeReviewMs - refreshed.appliedReviewMs).clamp(
+            0,
+            refreshed.activeReviewMs,
+          );
+      final finishedNow =
+          !refreshed.completedCounted &&
+          succeeded > 0 &&
+          refreshed.items.isNotEmpty &&
+          refreshed.items.every((i) => i.applied);
       final batch = HistoryBatch(
         id: batchId,
         sessionId: refreshed.id,
@@ -592,7 +626,7 @@ class SessionEngine {
         sourceKind: sourceKind,
         sourceLabel: sourceLabel,
         appliedAt: appliedAt,
-        reviewDurationMs: refreshed.activeReviewMs,
+        reviewDurationMs: deltaReviewMs,
         discardedCount: discardedCount,
         trashCount: trashCount,
         permanentCount: permanentCount,
@@ -602,10 +636,19 @@ class SessionEngine {
         freedBytes: reclaimedBytes,
         movedBytes: movedBytes,
         isDuplicateBatch: sourceKind == CleanupSourceKind.duplicates,
+        sessionCompleted: finishedNow,
         items: historyItems,
       );
       try {
-        await _db.recordAppliedBatchAtomic(batch, historyItems);
+        await _db.recordAppliedBatchAtomic(
+          batch,
+          historyItems,
+          appliedReviewMsMark: refreshed.activeReviewMs,
+        );
+        refreshed = refreshed.copyWith(
+          appliedReviewMs: refreshed.activeReviewMs,
+          completedCounted: refreshed.completedCounted || finishedNow,
+        );
       } catch (_) {
         // History logging must never break an already-applied session.
       }

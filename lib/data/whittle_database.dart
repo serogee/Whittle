@@ -124,6 +124,7 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV5(db);
         await _upgradeToV6(db);
         await _upgradeToV7(db);
+        await _upgradeToV8(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -132,11 +133,12 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 5) await _upgradeToV5(db);
         if (oldVersion < 6) await _upgradeToV6(db);
         if (oldVersion < 7) await _upgradeToV7(db);
+        if (oldVersion < 8) await _upgradeToV8(db);
       },
     );
   }
 
-  static const int schemaVersion = 7;
+  static const int schemaVersion = 8;
 
   /// Stable primary key used to track applied Keep decisions across sessions.
   /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
@@ -184,6 +186,18 @@ class WhittleDatabase implements FileHashCache {
     await helper._upgradeToV3(db);
     await helper._upgradeToV4(db);
     await helper._upgradeToV5(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV7SchemaForTest(Database db) async {
+    final helper = WhittleDatabase();
+    await helper._createV1(db);
+    await helper._upgradeToV2(db);
+    await helper._upgradeToV3(db);
+    await helper._upgradeToV4(db);
+    await helper._upgradeToV5(db);
+    await helper._upgradeToV6(db);
+    await helper._upgradeToV7(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -495,6 +509,179 @@ class WhittleDatabase implements FileHashCache {
           destination_counts_json TEXT NOT NULL DEFAULT '{}'
         )
       ''');
+    });
+  }
+
+  /// v8: remove leftover sample Quick Move destinations, Study sample preset,
+  /// and old sample sessions; track delta review duration and one-time session
+  /// completion; persist destination display paths and monthly lifetime charts.
+  Future<void> _upgradeToV8(Database db) async {
+    await db.transaction((txn) async {
+      // 1. Remove leftover sample Quick Move folders pointing at private demo
+      //    storage or seeded with preset_demo_* IDs.
+      await txn.delete(
+        'quick_move_folders',
+        where:
+            "id LIKE 'preset_demo_%' "
+            "OR LOWER(uri) LIKE '%/whittle_demo_storage%' "
+            r"OR LOWER(uri) LIKE '%\whittle_demo_storage%'",
+      );
+      await txn.delete(
+        'move_presets',
+        where:
+            "id LIKE 'preset_demo_%' "
+            "OR LOWER(uri) LIKE '%/whittle_demo_storage%' "
+            r"OR LOWER(uri) LIKE '%\whittle_demo_storage%'",
+      );
+
+      // Delete the old sample "Study" preset if it no longer has real folders.
+      final deletedStudy = await txn.rawDelete('''
+        DELETE FROM quick_move_presets
+        WHERE id = 'preset_group_study'
+          AND NOT EXISTS (
+            SELECT 1 FROM quick_move_folders WHERE preset_id = 'preset_group_study'
+          )
+      ''');
+      if (deletedStudy > 0) {
+        await txn.delete(
+          'settings',
+          where: "key = 'active_quick_move_preset_id' AND value = ?",
+          whereArgs: ['preset_group_study'],
+        );
+      }
+
+      // Delete old sample sessions (marked kind='sample' or pointing at
+      // whittle_demo_storage) along with their items and undo rows.
+      final sampleSessionRows = await txn.rawQuery('''
+        SELECT id FROM sessions
+        WHERE kind = 'sample'
+           OR EXISTS (
+             SELECT 1 FROM session_items si
+             WHERE si.session_id = sessions.id
+               AND (
+                 LOWER(si.file_json) LIKE '%whittle_demo_storage%'
+                 OR LOWER(COALESCE(si.destination_uri, '')) LIKE '%whittle_demo_storage%'
+               )
+           )
+      ''');
+      for (final row in sampleSessionRows) {
+        final sid = row['id'] as String;
+        await txn.delete(
+          'undo_entries',
+          where: 'session_id = ?',
+          whereArgs: [sid],
+        );
+        await txn.delete(
+          'session_items',
+          where: 'session_id = ?',
+          whereArgs: [sid],
+        );
+        await txn.delete('sessions', where: 'id = ?', whereArgs: [sid]);
+      }
+
+      // Remove obsolete sample-mode setting key.
+      await txn.delete('settings', where: 'key = ?', whereArgs: ['demo_mode']);
+
+      // 2. Add v8 columns for accurate review time, session completion,
+      //    human-readable destination paths, and persistent monthly charts.
+      await txn.execute(
+        'ALTER TABLE sessions ADD COLUMN applied_review_ms INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute(
+        'ALTER TABLE sessions ADD COLUMN completed_counted INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute(
+        'ALTER TABLE cleanup_history_batches ADD COLUMN session_completed INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute(
+        'ALTER TABLE cleanup_history_items ADD COLUMN destination_display_path TEXT',
+      );
+      await txn.execute(
+        "ALTER TABLE lifetime_stats_summary ADD COLUMN monthly_freed_json TEXT NOT NULL DEFAULT '{}'",
+      );
+      await txn.execute(
+        "ALTER TABLE lifetime_stats_summary ADD COLUMN monthly_files_json TEXT NOT NULL DEFAULT '{}'",
+      );
+
+      // 3. Backfill sessions that already have applied history so future
+      //    retries do not recount prior review time or completion.
+      await txn.execute('''
+        UPDATE sessions
+        SET applied_review_ms = active_review_ms
+        WHERE EXISTS (
+          SELECT 1 FROM cleanup_history_batches b
+          WHERE b.session_id = sessions.id
+        )
+      ''');
+
+      // Mark the latest applied batch per finished session as session_completed.
+      final batchRows = await txn.query(
+        'cleanup_history_batches',
+        columns: [
+          'id',
+          'session_id',
+          'applied_at_ms',
+          'discarded_count',
+          'moved_count',
+          'kept_count',
+          'freed_bytes',
+        ],
+        orderBy: 'applied_at_ms DESC',
+      );
+      final unfinishedSessionRows = await txn.rawQuery('''
+        SELECT DISTINCT session_id FROM session_items WHERE applied = 0
+      ''');
+      final unfinishedSessions = {
+        for (final r in unfinishedSessionRows) r['session_id'] as String,
+      };
+      final seenCompletedSessions = <String>{};
+      final monthlyFreed = <String, int>{};
+      final monthlyFiles = <String, int>{};
+
+      for (final b in batchRows) {
+        final bid = b['id'] as String;
+        final sid = b['session_id'] as String;
+        final appliedAtMs = (b['applied_at_ms'] as num?)?.toInt() ?? 0;
+        final appliedCount =
+            ((b['discarded_count'] as num?)?.toInt() ?? 0) +
+            ((b['moved_count'] as num?)?.toInt() ?? 0) +
+            ((b['kept_count'] as num?)?.toInt() ?? 0);
+        final freedBytes = (b['freed_bytes'] as num?)?.toInt() ?? 0;
+
+        final monthKey = localMonthKey(
+          DateTime.fromMillisecondsSinceEpoch(appliedAtMs),
+        );
+        if (freedBytes > 0) {
+          monthlyFreed[monthKey] = (monthlyFreed[monthKey] ?? 0) + freedBytes;
+        }
+        if (appliedCount > 0) {
+          monthlyFiles[monthKey] = (monthlyFiles[monthKey] ?? 0) + appliedCount;
+        }
+
+        if (appliedCount > 0 &&
+            !unfinishedSessions.contains(sid) &&
+            seenCompletedSessions.add(sid)) {
+          await txn.update(
+            'cleanup_history_batches',
+            {'session_completed': 1},
+            where: 'id = ?',
+            whereArgs: [bid],
+          );
+          await txn.update(
+            'sessions',
+            {'completed_counted': 1},
+            where: 'id = ?',
+            whereArgs: [sid],
+          );
+        }
+      }
+
+      if (monthlyFreed.isNotEmpty || monthlyFiles.isNotEmpty) {
+        await txn.update('lifetime_stats_summary', {
+          'monthly_freed_json': jsonEncode(monthlyFreed),
+          'monthly_files_json': jsonEncode(monthlyFiles),
+        }, where: 'id = 1');
+      }
     });
   }
 
@@ -1149,6 +1336,8 @@ class WhittleDatabase implements FileHashCache {
       sourceKind: s['source_kind'] as String?,
       sourceLabel: s['source_label'] as String?,
       activeReviewMs: (s['active_review_ms'] as num?)?.toInt() ?? 0,
+      appliedReviewMs: (s['applied_review_ms'] as num?)?.toInt() ?? 0,
+      completedCounted: (s['completed_counted'] as int? ?? 0) == 1,
     );
   }
 
@@ -1586,11 +1775,13 @@ class WhittleDatabase implements FileHashCache {
   // ---------------- History & lifetime statistics ----------------
 
   /// Atomically stores an applied cleanup batch, its per-file outcome rows,
+  /// updates the session's recorded review-time watermark and completion flag,
   /// and increments the persistent `lifetime_stats_summary` row.
   Future<void> recordAppliedBatchAtomic(
     HistoryBatch batch,
-    List<HistoryItem> items,
-  ) async {
+    List<HistoryItem> items, {
+    int? appliedReviewMsMark,
+  }) async {
     final db = await database;
     await db.transaction((txn) async {
       await txn.insert('cleanup_history_batches', {
@@ -1610,6 +1801,7 @@ class WhittleDatabase implements FileHashCache {
         'freed_bytes': batch.freedBytes,
         'moved_bytes': batch.movedBytes,
         'is_duplicate_batch': batch.isDuplicateBatch ? 1 : 0,
+        'session_completed': batch.sessionCompleted ? 1 : 0,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
 
       final itemBatch = txn.batch();
@@ -1625,11 +1817,38 @@ class WhittleDatabase implements FileHashCache {
           'deletion_mode': item.deletionMode?.name,
           'destination_label': item.destinationLabel,
           'destination_uri': item.destinationUri,
+          'destination_display_path': item.destinationDisplayPath,
           'outcome_status': item.succeeded ? 'succeeded' : 'failed',
           'error_message': item.errorMessage,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await itemBatch.commit(noResult: true);
+
+      // Advance the session's recorded review-time watermark and completion
+      // flag atomically so a Retry or second Apply never double-counts.
+      final watermark = appliedReviewMsMark ?? batch.reviewDurationMs;
+      if (watermark > 0 || batch.sessionCompleted) {
+        await txn.rawUpdate(
+          '''
+          UPDATE sessions
+          SET applied_review_ms = CASE
+                WHEN applied_review_ms < ? THEN ?
+                ELSE applied_review_ms
+              END,
+              completed_counted = CASE
+                WHEN ? = 1 THEN 1
+                ELSE completed_counted
+              END
+          WHERE id = ?
+          ''',
+          [
+            watermark,
+            watermark,
+            batch.sessionCompleted ? 1 : 0,
+            batch.sessionId,
+          ],
+        );
+      }
 
       // Update cumulative lifetime totals (only count succeeded decisions).
       final existingRows = await txn.query(
@@ -1650,6 +1869,20 @@ class WhittleDatabase implements FileHashCache {
       final nextDestinations = Map<String, int>.from(
         current.destinationMoveCounts,
       );
+      final nextMonthlyFreed = Map<String, int>.from(current.monthlyFreedBytes);
+      final nextMonthlyFiles = Map<String, int>.from(
+        current.monthlyFilesSorted,
+      );
+
+      final monthKey = localMonthKey(batch.appliedAt);
+      if (batch.freedBytes > 0) {
+        nextMonthlyFreed[monthKey] =
+            (nextMonthlyFreed[monthKey] ?? 0) + batch.freedBytes;
+      }
+      if (batch.appliedCount > 0) {
+        nextMonthlyFiles[monthKey] =
+            (nextMonthlyFiles[monthKey] ?? 0) + batch.appliedCount;
+      }
 
       for (final item in items) {
         if (!item.succeeded) continue;
@@ -1678,7 +1911,7 @@ class WhittleDatabase implements FileHashCache {
         'moved_bytes': current.movedBytes + batch.movedBytes,
         'kept_count': current.keptCount + batch.keptCount,
         'sessions_completed':
-            current.sessionsCompleted + (sortedInBatch > 0 ? 1 : 0),
+            current.sessionsCompleted + (batch.sessionCompleted ? 1 : 0),
         'duplicates_removed':
             current.duplicatesRemoved +
             (batch.isDuplicateBatch ? batch.discardedCount : 0),
@@ -1692,6 +1925,8 @@ class WhittleDatabase implements FileHashCache {
         'category_freed_json': jsonEncode(nextCategories),
         'folder_freed_json': jsonEncode(nextFolders),
         'destination_counts_json': jsonEncode(nextDestinations),
+        'monthly_freed_json': jsonEncode(nextMonthlyFreed),
+        'monthly_files_json': jsonEncode(nextMonthlyFiles),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
   }
@@ -1782,6 +2017,7 @@ class WhittleDatabase implements FileHashCache {
       freedBytes: (r['freed_bytes'] as num?)?.toInt() ?? 0,
       movedBytes: (r['moved_bytes'] as num?)?.toInt() ?? 0,
       isDuplicateBatch: (r['is_duplicate_batch'] as int? ?? 0) == 1,
+      sessionCompleted: (r['session_completed'] as int? ?? 0) == 1,
       items: items,
     );
   }
@@ -1798,6 +2034,7 @@ class WhittleDatabase implements FileHashCache {
       deletionMode: DeletionMode.fromName(r['deletion_mode'] as String?),
       destinationLabel: r['destination_label'] as String?,
       destinationUri: r['destination_uri'] as String?,
+      destinationDisplayPath: r['destination_display_path'] as String?,
       succeeded: (r['outcome_status'] as String?) == 'succeeded',
       errorMessage: r['error_message'] as String?,
     );
@@ -1843,6 +2080,8 @@ class WhittleDatabase implements FileHashCache {
       categoryFreedBytes: decodeCounts(r['category_freed_json']),
       folderFreedBytes: decodeCounts(r['folder_freed_json']),
       destinationMoveCounts: decodeCounts(r['destination_counts_json']),
+      monthlyFreedBytes: decodeCounts(r['monthly_freed_json']),
+      monthlyFilesSorted: decodeCounts(r['monthly_files_json']),
     );
   }
 }
