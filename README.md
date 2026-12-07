@@ -34,15 +34,13 @@ dart run :release 1.0.0 --offline   # Build a signed release APK locally (build/
 dart run :release 1.0.0             # Verify notes in releases/v1.0.0.md, tag v1.0.0, and publish on GitHub
 ```
 
-> Tip: You can toggle **Demo Sandbox Mode** in onboarding or Settings to test every workflow safely with sample files before granting access to real folders.
-
 ## Project Structure
 
 ```text
 bin/           # Thin Dart CLI forwarders (`dart run :check`, `:build`, `:release`)
 lib/
   domain/      # File classifier, filter engine, duplicate scanner, session engine
-  data/        # SQLite persistence (sqflite), Android & Demo storage gateways
+  data/        # SQLite persistence (sqflite) and Android storage gateway
   features/    # Onboarding, Files, Fast Cleanup, Duplicates, Sessions, Review, Settings
   theme/       # Adaptive Light/Dark design tokens and motion curves
   widgets/     # Reusable UI primitives, previews, and Rive animation wrappers

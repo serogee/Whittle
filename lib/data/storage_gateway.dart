@@ -9,17 +9,15 @@ class AccessStatus {
   const AccessStatus({
     required this.hasMediaAccess,
     required this.locations,
-    required this.isDemoMode,
     this.hasAllFilesAccess = false,
   });
 
   final bool hasMediaAccess;
   final List<StorageLocation> locations;
-  final bool isDemoMode;
   final bool hasAllFilesAccess;
 
   bool get hasAnyAccess =>
-      hasMediaAccess || hasAllFilesAccess || locations.isNotEmpty || isDemoMode;
+      hasMediaAccess || hasAllFilesAccess || locations.isNotEmpty;
 }
 
 class TextExcerptPage {
@@ -102,9 +100,7 @@ class FileOperationResult {
 }
 
 abstract class StorageGateway {
-  bool get isDemoMode;
-
-  /// Android API level (`Build.VERSION.SDK_INT`), or 33 in demo/host mode.
+  /// Android API level (`Build.VERSION.SDK_INT`), or 33 on host tests.
   int get sdkInt => 33;
 
   /// Root storage path for full Internal Storage browsing when available.
@@ -261,11 +257,4 @@ abstract class StorageGateway {
   Future<FileOperationResult> deleteEntryPermanently(FileEntry entry);
 
   Future<bool> openWith(FileEntry entry);
-
-  Future<List<FileEntry>> listTrashItems();
-
-  Future<bool> restoreFromTrash(FileEntry entry);
-
-  /// Optional writable default folders used to seed presets in Demo mode.
-  Future<List<StorageLocation>> defaultPresetCandidates();
 }

@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
+
+import '../../support/local_storage_gateway.dart';
+
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/cleanup_grouping.dart';
@@ -20,7 +22,7 @@ void main() {
       await tester.runAsync(() async {
         tempDir = await Directory.systemTemp.createTemp('whittle_group_ui_');
         await tempDir.delete(recursive: true);
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         db = WhittleDatabase(inMemory: true);
         appState = WhittleAppState(database: db, gatewayOverride: gateway);
         await appState.initialize();

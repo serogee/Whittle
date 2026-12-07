@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
+
+import '../support/local_storage_gateway.dart';
+
 import 'package:whittle/domain/duplicate_scanner.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 
@@ -11,7 +13,7 @@ void main() {
     await tempDir.delete(recursive: true);
 
     try {
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       await gateway.initialize();
       final allFiles = await gateway.listAllAccessibleFiles();
 
@@ -87,7 +89,7 @@ void main() {
     final tempDir = await Directory.systemTemp.createTemp('whittle_dup_stop_');
     await tempDir.delete(recursive: true);
     try {
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       await gateway.initialize();
       final token = DuplicateScanToken()..cancel();
       final groups = await DuplicateScanner(gateway).scan(
@@ -108,7 +110,7 @@ void main() {
       );
       await tempDir.delete(recursive: true);
       try {
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         await gateway.initialize();
         final sub = await Directory('${tempDir.path}/custom_types').create();
         await File('${sub.path}/notes_a.pdf')
@@ -218,7 +220,7 @@ void main() {
     );
     await tempDir.delete(recursive: true);
     try {
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       await gateway.initialize();
       final sub = await Directory('${tempDir.path}/custom_last').create();
       final orig = File('${sub.path}/orig.jpg');
@@ -263,7 +265,7 @@ void main() {
   });
 }
 
-class _CountingGateway extends DemoStorageGateway {
+class _CountingGateway extends LocalTestStorageGateway {
   _CountingGateway({super.customRoot});
   int hashed = 0;
 

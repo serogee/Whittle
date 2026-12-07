@@ -12,8 +12,6 @@ android
 
 People with an Android phone that has filled up with screenshots, downloads, duplicate photos, videos and old installers. They want space back without the fear of deleting something they need. They use Whittle in short sittings, one-handed, often in a spare minute, and come back later to finish a batch.
 
-The project is also a class demo: a reviewer will install it on an emulator, run it in sample-file mode and judge whether it feels like a finished, trustworthy app.
-
 ## Product Purpose
 
 Whittle helps someone review a batch of files and decide, file by file or in a grid, whether to Discard, Keep or Move each one, then apply every decision at once. Success is "I got 1.2 GB back and I know exactly what happened to each file."
@@ -28,14 +26,13 @@ Every decision is safe until Final Review. Whittle queues Discard, Keep and Move
 - Sessions persist; the user resumes a half-finished batch later.
 - Quick Move presets organize user-saved destination folders into named groups, with 4 pinned slots per preset for one-tap Move.
 - Duplicate scanning supports Photos (default), Videos, Documents, Archives, and All files with head-and-tail pre-hashing and byte-for-byte verification.
-- Files come from Android MediaStore (photos, videos) and Storage Access Framework folders the user grants.
-- Sample-file (demo) mode runs every flow on bundled files without touching real storage.
+- Files come from Android MediaStore (photos, videos), full Internal Storage access when granted, and Storage Access Framework folders the user picks.
 
 ## Capabilities and Constraints
 
 - Offline only. The app has no `INTERNET` permission, so every font, icon and asset is bundled.
 - Flutter + Kotlin, Android 7.0+ (API 24). Material 3 is the structural rulebook; system dynamic colour is off so the brand stays consistent.
-- Terminology: **Discard**, **Keep**, **Move** (the three decisions), **session** (a saved batch), **Final Review**, **Quick Move folders**, **sample files** (demo mode). "Apply" is what Final Review does.
+- Terminology: **Discard**, **Keep**, **Move** (the three decisions), **session** (a saved batch), **Final Review**, **Quick Move folders**. "Apply" is what Final Review does.
 - Spec capabilities that must stay reachable: folder tabs in the file browser, simple/advanced type filters, exact duplicate-image detection, undo, per-file failure resolution.
 - The Rive bird mascot appears only in empty states, scanning and success, never in routine controls.
 - Open: final names for suggested-cleanup categories; whether tablets are a target *(inferred: phone only)*.
@@ -51,7 +48,7 @@ Every decision is safe until Final Review. Whittle queues Discard, Keep and Move
 
 - Spec: `Whittle.pdf` (10 pages).
 - Rive animations: `assets/rive/*.riv`, sources in `rive_src/`.
-- No real user testimonials, usage numbers or benchmarks exist. Do not invent any. Sizes shown in demo mode come from the sample files and are labelled as sample files.
+- No real user testimonials, usage numbers or benchmarks exist. Do not invent any.
 
 ## Product Principles
 

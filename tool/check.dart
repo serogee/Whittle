@@ -80,7 +80,7 @@ Future<void> runChecks({
     writeStep('Running integration test on connected device');
     await runStreaming('flutter', [
       'test',
-      'integration_test/demo_flow_test.dart',
+      'integration_test/cleanup_flow_test.dart',
     ], failureMessage: 'Integration test failed.');
   }
 
@@ -99,7 +99,7 @@ void _printUsage() {
     '  --check-format  Verify Dart formatting without modifying files.',
   );
   stdout.writeln(
-    '  --integration   Also run integration_test/demo_flow_test.dart on a device.',
+    '  --integration   Also run integration_test/cleanup_flow_test.dart on a device.',
   );
   stdout.writeln('  -h, --help      Show this help message.');
 }

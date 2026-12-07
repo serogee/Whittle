@@ -5,9 +5,9 @@ import '../../design/design.dart';
 import '../../state/whittle_app_state.dart';
 
 /// How Whittle asks for access: what it needs and why, then one main
-/// action. Choosing a folder and sample files are the two ways around it.
+/// action, with choosing a folder as the alternative.
 ///
-/// [onGranted] runs once any of the three paths worked.
+/// [onGranted] runs once access is granted.
 class AccessPrimer extends StatefulWidget {
   const AccessPrimer({super.key, required this.onGranted});
 
@@ -17,7 +17,7 @@ class AccessPrimer extends StatefulWidget {
   State<AccessPrimer> createState() => _AccessPrimerState();
 }
 
-enum _Busy { none, media, folder, sample }
+enum _Busy { none, media, folder }
 
 class _AccessPrimerState extends State<AccessPrimer> {
   _Busy _busy = _Busy.none;
@@ -40,8 +40,7 @@ class _AccessPrimerState extends State<AccessPrimer> {
       _busy = _Busy.none;
       if (!ok && which == _Busy.media) {
         _message =
-            "Android didn't allow access. You can choose a folder or "
-            'try sample files instead.';
+            "Android didn't allow access. You can choose a folder instead.";
       }
     });
     if (ok) widget.onGranted();
@@ -127,15 +126,6 @@ class _AccessPrimerState extends State<AccessPrimer> {
                   _Busy.folder,
                   () async => await state.addLocalFolder() != null,
                 ),
-              ),
-              WButton.text(
-                label: 'Try with sample files',
-                expand: true,
-                loading: _busy == _Busy.sample,
-                onPressed: () => _run(_Busy.sample, () async {
-                  await state.setDemoMode(true);
-                  return true;
-                }),
               ),
             ],
           ),

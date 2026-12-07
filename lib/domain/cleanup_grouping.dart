@@ -279,8 +279,7 @@ _BucketMeta _folderBucket(FileEntry file, bool includeSubfolders) {
     var start = 0;
     if (segments.length > 1 &&
         (segments.first.toLowerCase() == 'internal storage' ||
-            segments.first.toLowerCase() == 'shared media' ||
-            segments.first.toLowerCase() == 'sample files')) {
+            segments.first.toLowerCase() == 'shared media')) {
       start = 1;
     }
     final rootFolder = segments[start];
