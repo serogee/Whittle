@@ -393,12 +393,29 @@ void main() {
       );
       expect(exactHits.first.name, equals('target.pdf'));
 
-      // Paged regex finds old match past page 1 and page 2 (2,000+ rows).
+      // Paged regex finds old match past page 1 (2,000+ rows) and reports progress.
+      final progressLog = <({int scanned, int matches})>[];
       final regexHits = await largeDb.searchLibraryFiles(
         matcher: SearchMatcher.parse(r'^target\.pdf$', useRegex: true),
         limit: 20,
+        onProgress: (scanned, matches) =>
+            progressLog.add((scanned: scanned, matches: matches)),
       );
       expect(regexHits.map((e) => e.name), equals(['target.pdf']));
+      expect(progressLog.length, greaterThanOrEqualTo(2));
+      expect(progressLog.last.scanned, equals(2151));
+      expect(progressLog.last.matches, equals(1));
+
+      // Cancellation aborts paged regex early without scanning remaining pages.
+      var pagesSeen = 0;
+      final cancelled = await largeDb.searchLibraryFiles(
+        matcher: SearchMatcher.parse(r'^target\.pdf$', useRegex: true),
+        limit: 20,
+        isCancelled: () => pagesSeen >= 1,
+        onProgress: (_, _) => pagesSeen++,
+      );
+      expect(cancelled, isEmpty);
+      expect(pagesSeen, equals(1));
     });
 
     test('loadChildFolderMetrics rolls up recursive bytes, counts, and newest media preview', () async {

@@ -1087,9 +1087,9 @@ class WhittleDatabase implements FileHashCache {
   /// - Filters `Subfolders` scope with an exact `parent_rel` prefix query in
   ///   SQLite rather than substring matching.
   /// - Ranks exact/prefix matches in SQLite before applying `LIMIT`.
-  /// - Pages through the table and runs regex matching off the UI thread in an
-  ///   isolate with a safety time budget so regex searches never drop older
-  ///   matches or freeze the UI.
+  /// - Pages through the full table and runs regex matching off the UI thread
+  ///   in an isolate with cancellation and progress reporting, never stopping
+  ///   early silently.
   Future<List<FileEntry>> searchLibraryFiles({
     required SearchMatcher matcher,
     String? scopeFolderPath,
@@ -1097,6 +1097,8 @@ class WhittleDatabase implements FileHashCache {
     Set<FileCategory>? categories,
     int minBytes = 0,
     int limit = 250,
+    bool Function()? isCancelled,
+    void Function(int scannedCount, int matchCount)? onProgress,
   }) async {
     if (matcher.hasError) return const [];
     final db = await database;
@@ -1134,17 +1136,17 @@ class WhittleDatabase implements FileHashCache {
 
     final whereSql = whereClauses.isEmpty ? null : whereClauses.join(' AND ');
 
-    // Regex path: page through `(uri, name)` rows and run matching in an
-    // isolate so older files are searched without blocking the UI thread.
+    // Regex path: page through all `(uri, name)` rows off the UI thread in an
+    // isolate until [limit] matches are found, all rows are scanned, or
+    // [isCancelled] returns true. Reports progress after every page.
     if (matcher.useRegex && !matcher.isEmpty) {
-      const pageSize = 1000;
-      const maxScanMs = 500;
+      const pageSize = 2000;
       final pattern = matcher.rawQuery;
       final matchedUris = <String>[];
-      final sw = Stopwatch()..start();
       var offset = 0;
 
-      while (matchedUris.length < limit && sw.elapsedMilliseconds < maxScanMs) {
+      while (matchedUris.length < limit) {
+        if (isCancelled?.call() == true) return const [];
         final page = await db.query(
           'library_files',
           columns: ['uri', 'name'],
@@ -1173,7 +1175,9 @@ class WhittleDatabase implements FileHashCache {
           }
           return out;
         });
+        if (isCancelled?.call() == true) return const [];
         matchedUris.addAll(hits);
+        onProgress?.call(offset, matchedUris.length);
         if (page.length < pageSize) break;
       }
 
