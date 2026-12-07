@@ -151,6 +151,10 @@ abstract class StorageGateway {
     List<String> folderPaths,
   ) async => const {};
 
+  /// Cancels any in-flight native recursive folder size walk (e.g. when the
+  /// user navigates away from a folder or leaves Detailed view).
+  Future<void> cancelFolderSizeMeasurement() async {}
+
   Future<StorageLocation?> pickFolderTree();
 
   Future<void> releaseFolderTree(String uri);

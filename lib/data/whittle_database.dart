@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -125,6 +126,7 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV6(db);
         await _upgradeToV7(db);
         await _upgradeToV8(db);
+        await _upgradeToV9(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -134,11 +136,12 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 6) await _upgradeToV6(db);
         if (oldVersion < 7) await _upgradeToV7(db);
         if (oldVersion < 8) await _upgradeToV8(db);
+        if (oldVersion < 9) await _upgradeToV9(db);
       },
     );
   }
 
-  static const int schemaVersion = 8;
+  static const int schemaVersion = 9;
 
   /// Stable primary key used to track applied Keep decisions across sessions.
   /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
@@ -198,6 +201,19 @@ class WhittleDatabase implements FileHashCache {
     await helper._upgradeToV5(db);
     await helper._upgradeToV6(db);
     await helper._upgradeToV7(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV8SchemaForTest(Database db) async {
+    final helper = WhittleDatabase();
+    await helper._createV1(db);
+    await helper._upgradeToV2(db);
+    await helper._upgradeToV3(db);
+    await helper._upgradeToV4(db);
+    await helper._upgradeToV5(db);
+    await helper._upgradeToV6(db);
+    await helper._upgradeToV7(db);
+    await helper._upgradeToV8(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -685,6 +701,95 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
+  /// v9: deduplicate existing `library_files` entries per physical file
+  /// (preferring MediaStore so Trash keeps working) and add indexed
+  /// `parent_rel` + `physical_key` columns for exact subfolder search prefixes.
+  Future<void> _upgradeToV9(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute(
+        "ALTER TABLE library_files ADD COLUMN parent_rel TEXT NOT NULL DEFAULT ''",
+      );
+      await txn.execute(
+        "ALTER TABLE library_files ADD COLUMN physical_key TEXT NOT NULL DEFAULT ''",
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_parent_rel ON library_files(parent_rel)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_library_physical_key ON library_files(physical_key)',
+      );
+
+      final rows = await txn.query(
+        'library_files',
+        columns: ['uri', 'parent_path', 'file_json'],
+      );
+      if (rows.isEmpty) return;
+
+      final bestByKey = <String, ({String uri, int rank, String parentRel})>{};
+      final urisToDelete = <String>[];
+
+      int sourceRank(FileSourceType type) => switch (type) {
+        FileSourceType.mediaStore => 3,
+        FileSourceType.directFile => 2,
+        FileSourceType.saf => 1,
+      };
+
+      for (final row in rows) {
+        final uri = row['uri'] as String;
+        final parentPath = (row['parent_path'] as String?) ?? '';
+        var key = uri.toLowerCase();
+        var rank = 1;
+        try {
+          final parsed = FileEntry.fromJson(
+            jsonDecode(row['file_json'] as String) as Map<String, dynamic>,
+          );
+          if (parsed.physicalKey.isNotEmpty) {
+            key = parsed.physicalKey.toLowerCase();
+          }
+          rank = sourceRank(parsed.sourceType);
+        } catch (_) {}
+
+        final rel = normalizeFolderRelPath(parentPath, '/storage/emulated/0');
+        final existing = bestByKey[key];
+        if (existing == null) {
+          bestByKey[key] = (uri: uri, rank: rank, parentRel: rel);
+        } else if (rank > existing.rank) {
+          urisToDelete.add(existing.uri);
+          bestByKey[key] = (uri: uri, rank: rank, parentRel: rel);
+        } else {
+          urisToDelete.add(uri);
+        }
+      }
+
+      var batch = txn.batch();
+      var pending = 0;
+      for (final uri in urisToDelete) {
+        batch.delete('library_files', where: 'uri = ?', whereArgs: [uri]);
+        if (++pending == 500) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      for (final entry in bestByKey.entries) {
+        batch.update(
+          'library_files',
+          {'parent_rel': entry.value.parentRel, 'physical_key': entry.key},
+          where: 'uri = ?',
+          whereArgs: [entry.value.uri],
+        );
+        if (++pending == 500) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      if (pending > 0) {
+        await batch.commit(noResult: true);
+      }
+    });
+  }
+
   // ---------------- Reviewed progress (zero-drift) ----------------
 
   /// Records that [files] had a Keep decision applied in Final Review.
@@ -805,20 +910,54 @@ class WhittleDatabase implements FileHashCache {
 
   // ---------------- Library index ----------------
 
-  /// Replaces the whole index in one transaction.
-  Future<void> replaceLibrary(List<FileEntry> files, DateTime indexedAt) async {
+  /// Keeps one entry per physical file (`physicalKey`), preferring MediaStore
+  /// over direct file paths over SAF so Trash and MediaStore batching continue
+  /// to work while Group Cleanup, Home suggestions, and Search never duplicate
+  /// the same photo/video/audio file.
+  static List<FileEntry> deduplicateLibraryFiles(List<FileEntry> files) {
+    int rank(FileSourceType type) => switch (type) {
+      FileSourceType.mediaStore => 3,
+      FileSourceType.directFile => 2,
+      FileSourceType.saf => 1,
+    };
+
+    final byKey = <String, FileEntry>{};
+    for (final f in files) {
+      if (f.isDirectory) continue;
+      final key = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
+          .toLowerCase();
+      final existing = byKey[key];
+      if (existing == null || rank(f.sourceType) > rank(existing.sourceType)) {
+        byKey[key] = f;
+      }
+    }
+    return byKey.values.toList();
+  }
+
+  /// Replaces the whole index in one transaction, deduplicating by physical
+  /// file and storing normalized `parent_rel` for exact subfolder queries.
+  Future<void> replaceLibrary(
+    List<FileEntry> files,
+    DateTime indexedAt, {
+    String storageRoot = '/storage/emulated/0',
+  }) async {
+    final deduped = deduplicateLibraryFiles(files);
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('library_files');
       var batch = txn.batch();
       var pending = 0;
-      for (final f in files) {
-        if (f.isDirectory) continue;
+      for (final f in deduped) {
+        final parentRel = normalizeFolderRelPath(f.parentPath, storageRoot);
+        final physKey = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
+            .toLowerCase();
         batch.insert('library_files', {
           'uri': f.uri,
           'name': f.name,
           'ext': f.extension.toLowerCase(),
           'parent_path': f.parentPath,
+          'parent_rel': parentRel,
+          'physical_key': physKey,
           'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
           'modified_at': f.modifiedAt.millisecondsSinceEpoch,
           'category': f.category.name,
@@ -941,9 +1080,16 @@ class WhittleDatabase implements FileHashCache {
     return s.toLowerCase();
   }
 
-  /// Fast indexed search over `library_files` using parameterized SQLite
-  /// pushdown for literal tokens, optional folder-subtree scoping, category
-  /// and minimum-size filters, wildcard/regex refinement, and relevance sort.
+  /// Fast indexed search over `library_files`:
+  /// - Translates plain literals AND glob wildcards (`*`, `?`) into exact
+  ///   parameterized SQLite `LIKE` predicates so older matching files are never
+  ///   cut by a pre-filter cap.
+  /// - Filters `Subfolders` scope with an exact `parent_rel` prefix query in
+  ///   SQLite rather than substring matching.
+  /// - Ranks exact/prefix matches in SQLite before applying `LIMIT`.
+  /// - Pages through the table and runs regex matching off the UI thread in an
+  ///   isolate with a safety time budget so regex searches never drop older
+  ///   matches or freeze the UI.
   Future<List<FileEntry>> searchLibraryFiles({
     required SearchMatcher matcher,
     String? scopeFolderPath,
@@ -958,13 +1104,9 @@ class WhittleDatabase implements FileHashCache {
     final whereClauses = <String>[];
     final args = <Object?>[];
 
-    for (final token in matcher.sqlLiteralTokens) {
-      final escaped = token
-          .replaceAll(r'\', r'\\')
-          .replaceAll('%', r'\%')
-          .replaceAll('_', r'\_');
+    for (final pattern in matcher.sqlLikePatterns) {
       whereClauses.add(r"LOWER(name) LIKE ? ESCAPE '\'");
-      args.add('%$escaped%');
+      args.add(pattern);
     }
     if (categories != null && categories.isNotEmpty) {
       whereClauses.add(
@@ -985,32 +1127,131 @@ class WhittleDatabase implements FileHashCache {
           .replaceAll(r'\', r'\\')
           .replaceAll('%', r'\%')
           .replaceAll('_', r'\_');
-      whereClauses.add(
-        r"LOWER(REPLACE(parent_path, '\', '/')) LIKE ? ESCAPE '\'",
-      );
-      args.add('%$escapedScope%');
+      whereClauses.add(r"(parent_rel = ? OR parent_rel LIKE ? ESCAPE '\')");
+      args.add(scopeRel);
+      args.add('$escapedScope/%');
     }
 
-    final rows = await db.query(
-      'library_files',
-      columns: ['file_json', 'parent_path'],
-      where: whereClauses.isEmpty ? null : whereClauses.join(' AND '),
-      whereArgs: args.isEmpty ? null : args,
-      orderBy: 'modified_at DESC',
-      limit: matcher.useRegex || matcher.sqlLiteralTokens.isEmpty
-          ? 2000
-          : limit * 2,
-    );
+    final whereSql = whereClauses.isEmpty ? null : whereClauses.join(' AND ');
+
+    // Regex path: page through `(uri, name)` rows and run matching in an
+    // isolate so older files are searched without blocking the UI thread.
+    if (matcher.useRegex && !matcher.isEmpty) {
+      const pageSize = 1000;
+      const maxScanMs = 500;
+      final pattern = matcher.rawQuery;
+      final matchedUris = <String>[];
+      final sw = Stopwatch()..start();
+      var offset = 0;
+
+      while (matchedUris.length < limit && sw.elapsedMilliseconds < maxScanMs) {
+        final page = await db.query(
+          'library_files',
+          columns: ['uri', 'name'],
+          where: whereSql,
+          whereArgs: args.isEmpty ? null : args,
+          orderBy: 'modified_at DESC',
+          limit: pageSize,
+          offset: offset,
+        );
+        if (page.isEmpty) break;
+        offset += page.length;
+
+        final pairs = [
+          for (final r in page)
+            (r['uri'] as String, (r['name'] as String?) ?? ''),
+        ];
+        final remaining = limit - matchedUris.length;
+        final hits = await Isolate.run(() {
+          final re = RegExp(pattern, caseSensitive: false);
+          final out = <String>[];
+          for (final (uri, name) in pairs) {
+            if (re.hasMatch(name)) {
+              out.add(uri);
+              if (out.length >= remaining) break;
+            }
+          }
+          return out;
+        });
+        matchedUris.addAll(hits);
+        if (page.length < pageSize) break;
+      }
+
+      if (matchedUris.isEmpty) return const [];
+      final byUri = <String, FileEntry>{};
+      for (var i = 0; i < matchedUris.length; i += 400) {
+        final chunk = matchedUris.sublist(
+          i,
+          (i + 400).clamp(0, matchedUris.length),
+        );
+        final rows = await db.query(
+          'library_files',
+          columns: ['uri', 'file_json'],
+          where: 'uri IN (${List.filled(chunk.length, '?').join(',')})',
+          whereArgs: chunk,
+        );
+        for (final r in rows) {
+          try {
+            byUri[r['uri'] as String] = FileEntry.fromJson(
+              jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+            );
+          } catch (_) {}
+        }
+      }
+      final results = [
+        for (final u in matchedUris)
+          if (byUri[u] != null) byUri[u]!,
+      ];
+      results.sort((a, b) {
+        final scoreCmp = matcher
+            .relevanceScore(b.name)
+            .compareTo(matcher.relevanceScore(a.name));
+        if (scoreCmp != 0) return scoreCmp;
+        return b.modifiedAt.compareTo(a.modifiedAt);
+      });
+      return results;
+    }
+
+    // Plain-word / wildcard / filter-only path: SQLite already filters every
+    // token and exact folder prefix. Rank exact and prefix matches in SQLite
+    // before LIMIT so older exact matches are never cut off.
+    final List<Map<String, Object?>> rows;
+    if (!matcher.isEmpty && matcher.tokens.isNotEmpty) {
+      final rawLower = matcher.rawQuery.toLowerCase();
+      final firstToken = matcher.tokens.first;
+      final firstPrefix = firstToken.contains('*') || firstToken.contains('?')
+          ? matcher.sqlLikePatterns.first
+          : '${firstToken.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
+      final whereClause = whereSql == null ? '' : 'WHERE $whereSql';
+      rows = await db.rawQuery(
+        '''
+        SELECT file_json
+        FROM library_files
+        $whereClause
+        ORDER BY
+          CASE
+            WHEN LOWER(name) = ? THEN 0
+            WHEN LOWER(name) LIKE ? ESCAPE '\\' THEN 1
+            ELSE 2
+          END ASC,
+          modified_at DESC
+        LIMIT ?
+        ''',
+        [...args, rawLower, firstPrefix, limit * 2],
+      );
+    } else {
+      rows = await db.query(
+        'library_files',
+        columns: ['file_json'],
+        where: whereSql,
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'modified_at DESC',
+        limit: limit,
+      );
+    }
 
     final matches = <FileEntry>[];
     for (final r in rows) {
-      if (scopeRel != null && scopeRel.isNotEmpty) {
-        final rowRel = normalizeFolderRelPath(
-          (r['parent_path'] as String?) ?? '',
-          storageRoot,
-        );
-        if (rowRel != scopeRel && !rowRel.startsWith('$scopeRel/')) continue;
-      }
       try {
         final file = FileEntry.fromJson(
           jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
@@ -1058,21 +1299,21 @@ class WhittleDatabase implements FileHashCache {
     }
     if (childByRel.isEmpty) return const {};
 
+    final escapedParent = parentRel
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
     final rows = await db.query(
       'library_files',
       columns: [
-        'parent_path',
+        'parent_rel',
         'size_bytes',
         'modified_at',
         'category',
         'file_json',
       ],
-      where: parentRel.isEmpty
-          ? null
-          : r"LOWER(REPLACE(parent_path, '\', '/')) LIKE ? ESCAPE '\'",
-      whereArgs: parentRel.isEmpty
-          ? null
-          : ['%${parentRel.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_')}%'],
+      where: parentRel.isEmpty ? null : r"parent_rel LIKE ? ESCAPE '\'",
+      whereArgs: parentRel.isEmpty ? null : ['$escapedParent/%'],
     );
 
     final totals = <String, int>{};
@@ -1081,10 +1322,7 @@ class WhittleDatabase implements FileHashCache {
     final previewJson = <String, String>{};
 
     for (final r in rows) {
-      final rowRel = normalizeFolderRelPath(
-        (r['parent_path'] as String?) ?? '',
-        storageRoot,
-      );
+      final rowRel = (r['parent_rel'] as String?) ?? '';
       String? bucketRel;
       if (parentRel.isEmpty) {
         if (rowRel.isEmpty) continue;

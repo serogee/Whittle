@@ -121,6 +121,13 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<void> cancelFolderSizeMeasurement() async {
+    try {
+      await _channel.invokeMethod<void>('cancelFolderSizes');
+    } catch (_) {}
+  }
+
+  @override
   Future<StorageLocation?> pickFolderTree() async {
     final map = await _channel.invokeMapMethod<String, dynamic>(
       'pickFolderTree',

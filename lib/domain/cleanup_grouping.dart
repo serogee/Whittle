@@ -168,26 +168,25 @@ List<CleanupGroup> buildCleanupGroups({
   }
 
   // 3. Build immutable CleanupGroup models and apply search query.
+  // Search filters which groups are shown without mutating a group's files,
+  // total size, reviewed count, or completion strikethrough state.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
-    var groupFiles = acc.files;
     if (!matcher.isEmpty) {
       final matchesHeader = matcher.matchesAny([acc.title, acc.subtitle]);
-      if (!matchesHeader) {
-        final matchedFiles = [
-          for (final f in acc.files)
-            if (matcher.matchesAny([f.name, acc.title, acc.subtitle])) f,
-        ];
-        if (matchedFiles.isEmpty) continue;
-        groupFiles = matchedFiles;
-      }
+      final matchesAnyFile =
+          matchesHeader ||
+          acc.files.any(
+            (f) => matcher.matchesAny([f.name, acc.title, acc.subtitle]),
+          );
+      if (!matchesAnyFile) continue;
     }
 
-    groupFiles.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    acc.files.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
     var totalBytes = 0;
     var reviewedCount = 0;
     var appliedCount = 0;
-    for (final f in groupFiles) {
+    for (final f in acc.files) {
       if (f.sizeBytes > 0) totalBytes += f.sizeBytes;
       final keys = WhittleDatabase.reviewedFileKeys(f);
       final isApplied = keys.any(appliedKeys.contains);
@@ -200,13 +199,13 @@ List<CleanupGroup> buildCleanupGroups({
         id: acc.id,
         title: acc.title,
         subtitle: acc.subtitle,
-        files: List<FileEntry>.unmodifiable(groupFiles),
+        files: List<FileEntry>.unmodifiable(acc.files),
         totalBytes: totalBytes,
         reviewedCount: reviewedCount,
         appliedCount: appliedCount,
-        newestModifiedAt: groupFiles.first.modifiedAt,
-        oldestModifiedAt: groupFiles.last.modifiedAt,
-        representativeFile: groupFiles.first,
+        newestModifiedAt: acc.files.first.modifiedAt,
+        oldestModifiedAt: acc.files.last.modifiedAt,
+        representativeFile: acc.files.first,
         category: acc.category,
       ),
     );

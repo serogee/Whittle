@@ -122,9 +122,10 @@ class LibraryIndex extends ChangeNotifier {
     if (status != LibraryStatus.ready) status = LibraryStatus.scanning;
     _notify();
     try {
-      final files = await gateway().listAllAccessibleFiles();
+      final gw = gateway();
+      final files = await gw.listAllAccessibleFiles();
       final now = _clock();
-      await db.replaceLibrary(files, now);
+      await db.replaceLibrary(files, now, storageRoot: gw.internalStorageRoot);
       indexedAt = now;
       await _computeSuggestions();
       status = LibraryStatus.ready;
