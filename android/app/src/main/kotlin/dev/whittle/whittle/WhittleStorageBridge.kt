@@ -31,6 +31,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class WhittleStorageBridge(
     private val activity: Activity,
@@ -54,6 +55,8 @@ class WhittleStorageBridge(
 
     private val channel = MethodChannel(messenger, CHANNEL)
     private val executor = Executors.newCachedThreadPool()
+    private val metricsExecutor = Executors.newSingleThreadExecutor()
+    private val metricsRequestSeq = AtomicLong(0)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var pendingTreeResult: MethodChannel.Result? = null
@@ -77,6 +80,8 @@ class WhittleStorageBridge(
 
     fun dispose() {
         channel.setMethodCallHandler(null)
+        metricsRequestSeq.incrementAndGet()
+        metricsExecutor.shutdownNow()
         executor.shutdownNow()
     }
 
@@ -170,7 +175,21 @@ class WhittleStorageBridge(
                 @Suppress("UNCHECKED_CAST")
                 val paths = (call.argument<List<Any?>>("paths") ?: emptyList())
                     .mapNotNull { it as? String }
-                runAsync(result) { measureFolderSizes(paths) }
+                val seq = metricsRequestSeq.incrementAndGet()
+                metricsExecutor.execute {
+                    try {
+                        val value = measureFolderSizes(paths, seq)
+                        mainHandler.post { result.success(value) }
+                    } catch (e: Exception) {
+                        mainHandler.post {
+                            result.error("WHITTLE_IO", e.message ?: "Storage error", null)
+                        }
+                    }
+                }
+            }
+            "cancelFolderSizes" -> {
+                metricsRequestSeq.incrementAndGet()
+                result.success(true)
             }
             "renameEntry" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -220,21 +239,28 @@ class WhittleStorageBridge(
     }
 
     /**
-     * Stat-only recursive folder sizing on background executor. Skips symlinks
-     * and protected Android directories, never opening file contents.
+     * Stat-only recursive folder sizing on a single serialized background
+     * worker. Aborts promptly whenever [metricsRequestSeq] advances due to
+     * navigation or cancellation so walks never overlap or outlive the folder.
      */
-    private fun measureFolderSizes(paths: List<String>): Map<String, Map<String, Long>> {
+    private fun measureFolderSizes(
+        paths: List<String>,
+        seq: Long
+    ): Map<String, Map<String, Long>> {
         val out = HashMap<String, Map<String, Long>>()
         for (path in paths) {
+            if (metricsRequestSeq.get() != seq) return emptyMap()
             if (!path.startsWith("/") || isProtectedPlainPath(path)) continue
             val root = File(path)
             if (!root.exists() || !root.isDirectory) continue
             var totalBytes = 0L
             var itemCount = 0L
+            var checked = 0
             val visited = HashSet<String>()
             val stack = ArrayDeque<File>()
             stack.add(root)
             while (stack.isNotEmpty()) {
+                if (metricsRequestSeq.get() != seq) return emptyMap()
                 val dir = stack.removeLast()
                 val canonical = try {
                     dir.canonicalPath
@@ -244,6 +270,9 @@ class WhittleStorageBridge(
                 if (!visited.add(canonical)) continue
                 val children = dir.listFiles() ?: continue
                 for (child in children) {
+                    if ((++checked and 63) == 0 && metricsRequestSeq.get() != seq) {
+                        return emptyMap()
+                    }
                     val abs = child.absolutePath
                     if (isProtectedPlainPath(abs)) continue
                     if (child.isDirectory) {
@@ -872,19 +901,35 @@ class WhittleStorageBridge(
 
     private fun listAllAccessibleFiles(): List<Map<String, Any?>> {
         val result = mutableListOf<Map<String, Any?>>()
+        val seenKeys = HashSet<String>()
+
+        fun addUnique(entries: List<Map<String, Any?>>) {
+            for (entry in entries) {
+                val rawKey = (entry["physicalKey"] as? String)?.lowercase().orEmpty()
+                val fallback = (entry["uri"] as? String)?.lowercase().orEmpty()
+                val key = if (rawKey.isNotEmpty()) rawKey else fallback
+                if (key.isEmpty() || seenKeys.add(key)) {
+                    result.add(entry)
+                }
+            }
+        }
+
+        // MediaStore runs first so media files keep their content://media/ URIs
+        // (preserving Trash and batched system consent) when All Files Access or
+        // SAF folder grants also walk the same physical files.
         if (hasMediaPermission()) {
-            result.addAll(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images"))
-            result.addAll(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos"))
-            result.addAll(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio"))
+            addUnique(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images"))
+            addUnique(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos"))
+            addUnique(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio"))
         }
         if (hasAllFilesAccess()) {
             val root = File(INTERNAL_STORAGE_ROOT)
             if (root.exists() && root.isDirectory) {
-                result.addAll(listPlainDirectory(root, recursive = true))
+                addUnique(listPlainDirectory(root, recursive = true))
             }
         }
         for (perm in activity.contentResolver.persistedUriPermissions) {
-            result.addAll(listSafDirectory(perm.uri, recursive = true))
+            addUnique(listSafDirectory(perm.uri, recursive = true))
         }
         return result
     }

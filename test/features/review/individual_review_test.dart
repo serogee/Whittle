@@ -42,22 +42,34 @@ void main() {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
         );
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 250));
       }
 
+      Future<void> pumpUntilFound(Finder finder) async {
+        for (var i = 0; i < 40 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+        }
+        expect(finder, findsOneWidget);
+      }
+
       await tester.pumpWidget(
-        MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
-          child: WhittleScope(
-            state: appState,
-            child: MaterialApp(
-              theme: WTheme.light(),
-              home: ReviewScreen(sessionId: sessionId),
+        WhittleScope(
+          state: appState,
+          child: MaterialApp(
+            theme: WTheme.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
             ),
+            home: ReviewScreen(sessionId: sessionId),
           ),
         ),
       );
-      await settle();
+      await pumpUntilFound(find.text('Individual'));
 
       // Switch to Individual mode.
       await tester.tap(find.text('Individual'));

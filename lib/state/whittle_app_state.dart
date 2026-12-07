@@ -185,9 +185,19 @@ class WhittleAppState extends ChangeNotifier {
   );
 
   String? _accessSignature;
+  DateTime? _lastLibraryIndexedAt;
+
+  void _onLibraryIndexChanged() {
+    final next = libraryIndex.indexedAt;
+    if (next != null && next != _lastLibraryIndexedAt) {
+      _lastLibraryIndexedAt = next;
+      invalidateFolderMetrics();
+    }
+  }
 
   @override
   void dispose() {
+    libraryIndex.removeListener(_onLibraryIndexChanged);
     libraryIndex.dispose();
     themeModeListenable.dispose();
     super.dispose();
@@ -254,12 +264,16 @@ class WhittleAppState extends ChangeNotifier {
     await refreshAccessAndData();
     lifetimeStats = await db.loadLifetimeStats();
     historyBatchCount = await db.countHistoryBatches();
+    libraryIndex.addListener(_onLibraryIndexChanged);
     isInitialized = true;
     notifyListeners();
     unawaited(libraryIndex.load());
   }
 
   Future<void> refreshAccessAndData() async {
+    // Drop cached folder sizes on resume/refresh so deep subfolder changes
+    // made outside Whittle (e.g. a new photo in DCIM/Camera) are picked up.
+    invalidateFolderMetrics();
     accessStatus = await _gateway.getAccessStatus();
     final signature = [
       accessStatus.hasMediaAccess,
@@ -841,6 +855,8 @@ class WhittleAppState extends ChangeNotifier {
     if (folderTabs.length <= 1 || index < 0 || index >= folderTabs.length) {
       return;
     }
+    folderTabs[index].metricsGeneration++;
+    unawaited(_gateway.cancelFolderSizeMeasurement());
     final removed = folderTabs.removeAt(index);
     workspaceTabs.removeWhere((w) => w.folderTabId == removed.id);
     if (index < activeTabIndex) {
@@ -859,6 +875,8 @@ class WhittleAppState extends ChangeNotifier {
     required String displayPath,
   }) async {
     final tab = folderTabs[tabIndex];
+    tab.metricsGeneration++;
+    unawaited(_gateway.cancelFolderSizeMeasurement());
     tab.history.add((
       uri: tab.currentUri,
       title: tab.title,
@@ -878,6 +896,8 @@ class WhittleAppState extends ChangeNotifier {
   Future<bool> navigateTabBack(int tabIndex) async {
     final tab = folderTabs[tabIndex];
     if (tab.history.isEmpty) return false;
+    tab.metricsGeneration++;
+    unawaited(_gateway.cancelFolderSizeMeasurement());
     final prev = tab.history.removeLast();
     tab.currentUri = prev.uri;
     tab.title = prev.title;
@@ -896,6 +916,8 @@ class WhittleAppState extends ChangeNotifier {
     if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
     final tab = folderTabs[tabIndex];
     if (historyIndex < 0 || historyIndex >= tab.history.length) return;
+    tab.metricsGeneration++;
+    unawaited(_gateway.cancelFolderSizeMeasurement());
     final target = tab.history[historyIndex];
     tab.history.removeRange(historyIndex, tab.history.length);
     tab.currentUri = target.uri;
@@ -909,15 +931,23 @@ class WhittleAppState extends ChangeNotifier {
     await loadTabEntries(tabIndex);
   }
 
-  final Map<String, ({int modifiedAtMs, FolderSummaryMetrics metrics})>
+  final Map<
+    String,
+    ({int modifiedAtMs, DateTime cachedAt, FolderSummaryMetrics metrics})
+  >
   _folderMetricsCache = {};
   static const int _maxFolderMetricsCacheEntries = 400;
+  static const Duration folderMetricsTtl = Duration(seconds: 60);
 
-  /// Returns cached recursive size/count/preview for [folder] when fresh.
+  /// Returns cached recursive size/count/preview for [folder] when fresh
+  /// (matching both direct mtime and TTL so deep subfolder edits expire).
   FolderSummaryMetrics? cachedFolderMetrics(FileEntry folder) {
     final entry = _folderMetricsCache[folder.uri];
     if (entry == null) return null;
     if (entry.modifiedAtMs != folder.modifiedAt.millisecondsSinceEpoch) {
+      return null;
+    }
+    if (DateTime.now().difference(entry.cachedAt) > folderMetricsTtl) {
       return null;
     }
     return entry.metrics;
@@ -946,12 +976,19 @@ class WhittleAppState extends ChangeNotifier {
         !_folderMetricsCache.containsKey(uri)) {
       _folderMetricsCache.remove(_folderMetricsCache.keys.first);
     }
-    _folderMetricsCache[uri] = (modifiedAtMs: modifiedAtMs, metrics: metrics);
+    _folderMetricsCache[uri] = (
+      modifiedAtMs: modifiedAtMs,
+      cachedAt: DateTime.now(),
+      metrics: metrics,
+    );
   }
 
   /// Two-tier background folder sizing for [tabIndex]:
   /// 1) Instant SQLite rollup from `library_files` (sizes + media preview).
-  /// 2) Lazy stat-only native walk for plain-path folders not yet exact in cache.
+  /// 2) Lazy, cancellable stat-only native walk for plain-path folders not yet
+  ///    exact in cache. At Internal Storage root when the library index is ready
+  ///    and [forceRefresh] is false, uses the SQLite rollup for indexed folders
+  ///    so opening Detailed view at root never walks the entire phone.
   Future<void> loadFolderMetricsForTab(
     int tabIndex, {
     bool forceRefresh = false,
@@ -963,13 +1000,18 @@ class WhittleAppState extends ChangeNotifier {
 
     final gen = ++tab.metricsGeneration;
     final currentUri = tab.currentUri;
+    final isStorageRoot = WhittleDatabase.normalizeFolderRelPath(
+      currentUri,
+      _gateway.internalStorageRoot,
+    ).isEmpty;
 
     // Tier 1: fast SQLite rollup (also populates representative media previews).
     final needRollup =
         forceRefresh || folders.any((f) => cachedFolderMetrics(f) == null);
+    Map<String, FolderSummaryMetrics> rolled = const {};
     if (needRollup) {
       try {
-        final rolled = await db.loadChildFolderMetrics(
+        rolled = await db.loadChildFolderMetrics(
           parentPath: currentUri,
           storageRoot: _gateway.internalStorageRoot,
           childFolders: folders,
@@ -1010,6 +1052,12 @@ class WhittleAppState extends ChangeNotifier {
     }
 
     // Tier 2: lazy stat-only native walk for plain-path folders not yet exact.
+    // Avoid walking the whole phone at Internal Storage root when the library
+    // index already supplied folder totals (explicit Refresh still measures).
+    final skipIndexedRootWalk =
+        isStorageRoot &&
+        !forceRefresh &&
+        libraryIndex.status == LibraryStatus.ready;
     final pathsToMeasure = <String>[];
     final folderByPath = <String, FileEntry>{};
     for (final f in folders) {
@@ -1017,6 +1065,13 @@ class WhittleAppState extends ChangeNotifier {
       if (path == null || path.isEmpty) continue;
       final cached = forceRefresh ? null : cachedFolderMetrics(f);
       if (cached != null && cached.isExact) continue;
+      if (skipIndexedRootWalk) {
+        final rolledItemCount =
+            rolled[f.uri]?.recursiveItemCount ??
+            cached?.recursiveItemCount ??
+            0;
+        if (rolledItemCount > 0 || (f.childCount ?? 0) == 0) continue;
+      }
       pathsToMeasure.add(path);
       folderByPath[path] = f;
     }
@@ -1111,6 +1166,9 @@ class WhittleAppState extends ChangeNotifier {
     unawaited(_persistWorkspaceTabs());
     if (mode == FolderViewMode.detailed) {
       unawaited(loadFolderMetricsForTab(tabIndex));
+    } else if (tab.sortField != SortField.size) {
+      tab.metricsGeneration++;
+      unawaited(_gateway.cancelFolderSizeMeasurement());
     }
   }
 
