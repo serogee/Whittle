@@ -11,7 +11,7 @@ import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../home/start_session.dart';
 
-/// Sponge-style Group Cleanup screen: browse files grouped by Folder, File type,
+/// Group Cleanup screen: browse files grouped by Folder, File type,
 /// or Date range with search, shared Simple/Advanced filters, item count limits,
 /// 9-option sorting, and zero-drift reviewed progress.
 class GroupCleanupScreen extends StatefulWidget {
