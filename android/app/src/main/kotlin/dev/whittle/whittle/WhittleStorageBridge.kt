@@ -8,12 +8,15 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.app.ActivityCompat
@@ -40,8 +43,10 @@ class WhittleStorageBridge(
         private const val REQ_MEDIA_PERMS = 4102
         private const val REQ_TRASH_MEDIA = 4103
         private const val REQ_MEDIA_BATCH = 4104
+        private const val REQ_ALL_FILES_LEGACY = 4105
         private const val HASH_BUFFER = 256 * 1024
 
+        private const val INTERNAL_STORAGE_ROOT = "/storage/emulated/0"
         private const val MEDIASTORE_IMAGES_URI = "whittle://mediastore/images"
         private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
         private const val MEDIASTORE_AUDIO_URI = "whittle://mediastore/audio"
@@ -53,11 +58,15 @@ class WhittleStorageBridge(
 
     private var pendingTreeResult: MethodChannel.Result? = null
     private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingAllFilesResult: MethodChannel.Result? = null
     private var pendingTrashResult: MethodChannel.Result? = null
+    private var pendingTrashPlainPath: String? = null
 
     private class PendingBatch(
         val op: String,
         val uris: List<String>,
+        val resolvedUris: Map<String, Uri>,
+        val preSettled: Map<String, Map<String, Any?>>,
         val result: MethodChannel.Result
     )
     private var pendingBatch: PendingBatch? = null
@@ -81,6 +90,7 @@ class WhittleStorageBridge(
                 mediaBatch(op, uris, result)
             }
             "requestMediaPermissions" -> requestMediaPermissions(result)
+            "requestAllFilesAccess" -> requestAllFilesAccess(result)
             "pickFolderTree" -> launchFolderPicker(result)
             "releaseFolderTree" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -145,6 +155,10 @@ class WhittleStorageBridge(
                 val parentUri = call.argument<String>("parentUri") ?: ""
                 val name = call.argument<String>("name") ?: ""
                 runAsync(result) { createFolder(parentUri, name) }
+            }
+            "recreateFolder" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                runAsync(result) { recreateFolder(uriStr) }
             }
             "renameEntry" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -211,6 +225,55 @@ class WhittleStorageBridge(
         }
     }
 
+    private fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val readOk = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            val writeOk = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            readOk && writeOk
+        }
+    }
+
+    private fun requestAllFilesAccess(result: MethodChannel.Result) {
+        if (hasAllFilesAccess()) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:${activity.packageName}")
+                }
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                try {
+                    activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (_: Exception) {
+                }
+            }
+            // Flutter re-checks hasAllFilesAccess on lifecycle resume.
+            result.success(hasAllFilesAccess())
+            return
+        }
+        pendingAllFilesResult?.success(false)
+        pendingAllFilesResult = result
+        ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ),
+            REQ_ALL_FILES_LEGACY
+        )
+    }
+
     private fun requestMediaPermissions(result: MethodChannel.Result) {
         if (hasMediaPermission()) {
             result.success(true)
@@ -226,6 +289,12 @@ class WhittleStorageBridge(
         permissions: Array<out String>,
         grantResults: IntArray
     ): Boolean {
+        if (requestCode == REQ_ALL_FILES_LEGACY) {
+            val granted = hasAllFilesAccess()
+            pendingAllFilesResult?.success(granted)
+            pendingAllFilesResult = null
+            return true
+        }
         if (requestCode != REQ_MEDIA_PERMS) return false
         val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
         pendingPermResult?.success(granted)
@@ -291,9 +360,24 @@ class WhittleStorageBridge(
                 if (batch != null) {
                     val consent = resultCode == Activity.RESULT_OK
                     runAsync(batch.result) {
+                        val outcomes = mutableMapOf<String, Map<String, Any?>>()
+                        outcomes.putAll(batch.preSettled)
+                        for (orig in batch.uris) {
+                            if (outcomes.containsKey(orig)) continue
+                            val resolved = batch.resolvedUris[orig]
+                            val settled = if (resolved != null) {
+                                settleBatchItem(batch.op, resolved)
+                            } else {
+                                mapOf("outcome" to "failed", "message" to "Item could not be resolved.")
+                            }
+                            if (settled["outcome"] == "succeeded" && isPlainPath(orig)) {
+                                rescanPaths(toPlainFile(orig).absolutePath)
+                            }
+                            outcomes[orig] = settled
+                        }
                         mapOf(
                             "consent" to consent,
-                            "outcomes" to batch.uris.associateWith { settleBatchItem(batch.op, it) }
+                            "outcomes" to outcomes
                         )
                     }
                 }
@@ -301,8 +385,11 @@ class WhittleStorageBridge(
             }
             REQ_TRASH_MEDIA -> {
                 val res = pendingTrashResult
+                val plainPath = pendingTrashPlainPath
                 pendingTrashResult = null
+                pendingTrashPlainPath = null
                 if (resultCode == Activity.RESULT_OK) {
+                    if (plainPath != null) rescanPaths(plainPath)
                     res?.success(mapOf("outcome" to "succeeded"))
                 } else {
                     res?.success(
@@ -331,7 +418,22 @@ class WhittleStorageBridge(
 
     private fun buildAccessStatus(): Map<String, Any> {
         val mediaGranted = hasMediaPermission()
+        val allFilesGranted = hasAllFilesAccess()
         val locations = mutableListOf<Map<String, Any?>>()
+        if (allFilesGranted) {
+            val root = File(INTERNAL_STORAGE_ROOT)
+            locations.add(
+                mapOf(
+                    "id" to INTERNAL_STORAGE_ROOT,
+                    "label" to "Internal Storage",
+                    "uri" to INTERNAL_STORAGE_ROOT,
+                    "displayPath" to "Internal Storage",
+                    "sourceType" to "directFile",
+                    "isConnected" to root.exists(),
+                    "isWritable" to root.canWrite()
+                )
+            )
+        }
         if (mediaGranted) {
             locations.add(
                 mapOf(
@@ -385,6 +487,7 @@ class WhittleStorageBridge(
         }
         return mapOf(
             "hasMediaAccess" to mediaGranted,
+            "hasAllFilesAccess" to allFilesGranted,
             "locations" to locations
         )
     }
@@ -422,11 +525,214 @@ class WhittleStorageBridge(
         }
     }
 
+    private fun isPlainPath(uriStr: String): Boolean =
+        uriStr.startsWith("/") || uriStr.startsWith("file://")
+
+    private fun toPlainFile(uriStr: String): File =
+        if (uriStr.startsWith("file://")) {
+            File(Uri.parse(uriStr).path ?: uriStr.removePrefix("file://"))
+        } else {
+            File(uriStr)
+        }
+
+    private fun openAnyInputStream(uriStr: String): java.io.InputStream? {
+        return if (isPlainPath(uriStr)) {
+            val f = toPlainFile(uriStr)
+            if (f.exists() && f.isFile && f.canRead()) FileInputStream(f) else null
+        } else {
+            activity.contentResolver.openInputStream(Uri.parse(uriStr))
+        }
+    }
+
+    private fun rescanPaths(vararg paths: String) {
+        val clean = paths.filter { it.isNotBlank() }.toTypedArray()
+        if (clean.isEmpty()) return
+        try {
+            MediaScannerConnection.scanFile(activity.applicationContext, clean, null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveMediaStoreUriForPlainPath(file: File): Uri? {
+        val absPath = file.absolutePath
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        )
+        for (collection in collections) {
+            try {
+                activity.contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(absPath),
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val id = c.getLong(0)
+                        return ContentUris.withAppendedId(collection, id)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun readablePlainPath(file: File): String {
+        val abs = file.absolutePath.trimEnd('/')
+        return when {
+            abs == INTERNAL_STORAGE_ROOT -> "Internal Storage"
+            abs.startsWith("$INTERNAL_STORAGE_ROOT/") ->
+                "Internal Storage/" + abs.removePrefix("$INTERNAL_STORAGE_ROOT/")
+            else -> abs
+        }
+    }
+
+    private fun plainCanonicalKey(file: File, size: Long): String {
+        val abs = file.absolutePath.trimEnd('/')
+        return if (abs.startsWith("$INTERNAL_STORAGE_ROOT/")) {
+            canonicalKey("primary", abs.removePrefix("$INTERNAL_STORAGE_ROOT/"), size)
+        } else {
+            canonicalKey("primary", abs.trimStart('/'), size)
+        }
+    }
+
+    private fun isProtectedPlainPath(absPath: String): Boolean {
+        val lower = absPath.lowercase()
+        return lower.contains("/android/data") ||
+            lower.contains("/android/obb") ||
+            lower.startsWith("/system") ||
+            lower.startsWith("/proc") ||
+            lower.startsWith("/data/")
+    }
+
+    private fun listPlainDirectory(dir: File, recursive: Boolean): List<Map<String, Any?>> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        val results = mutableListOf<Map<String, Any?>>()
+        walkPlain(dir, recursive, results, depth = 0)
+        return results
+    }
+
+    private fun walkPlain(
+        dir: File,
+        recursive: Boolean,
+        out: MutableList<Map<String, Any?>>,
+        depth: Int
+    ) {
+        if (depth > 14) return
+        val currentPath = readablePlainPath(dir)
+        val parentName = currentPath.substringAfterLast('/').ifEmpty { "Internal Storage" }
+        val children = try {
+            dir.listFiles() ?: emptyArray()
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        for (child in children) {
+            val name = child.name
+            if (name.startsWith(".whittle-")) continue
+            val abs = child.absolutePath
+            if (isProtectedPlainPath(abs)) continue
+            if (child.isDirectory) {
+                if (!recursive) {
+                    val count = try {
+                        child.listFiles()?.count { !it.name.startsWith(".whittle-") } ?: 0
+                    } catch (_: Exception) {
+                        0
+                    }
+                    out.add(
+                        mapOf(
+                            "id" to abs,
+                            "uri" to abs,
+                            "physicalKey" to abs.lowercase(),
+                            "name" to name,
+                            "parentPath" to currentPath,
+                            "parentName" to parentName,
+                            "sizeBytes" to 0L,
+                            "modifiedAt" to child.lastModified(),
+                            "durationMs" to null,
+                            "mimeType" to null,
+                            "isDirectory" to true,
+                            "isAccessible" to child.canRead(),
+                            "sourceType" to "directFile",
+                            "localPath" to abs,
+                            "childCount" to count
+                        )
+                    )
+                } else {
+                    if (name.startsWith(".")) continue
+                    walkPlain(child, true, out, depth + 1)
+                }
+            } else if (child.isFile) {
+                val size = child.length()
+                val ext = name.substringAfterLast('.', "").lowercase()
+                val mime = if (ext.isNotEmpty()) {
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                } else null
+                val duration = maybeReadPlainDuration(name, mime, child)
+                val extraMeta = if (name.lowercase().endsWith(".apk")) readApkMetaFromFile(child) else null
+                out.add(
+                    mapOf(
+                        "id" to abs,
+                        "uri" to abs,
+                        "physicalKey" to plainCanonicalKey(child, size),
+                        "name" to name,
+                        "parentPath" to currentPath,
+                        "parentName" to parentName,
+                        "sizeBytes" to size,
+                        "modifiedAt" to child.lastModified(),
+                        "durationMs" to duration,
+                        "mimeType" to mime,
+                        "isDirectory" to false,
+                        "isAccessible" to child.canRead(),
+                        "sourceType" to "directFile",
+                        "localPath" to abs,
+                        "headerBytes" to maybeReadHeaderPlain(name, abs),
+                        "extraMeta" to extraMeta
+                    )
+                )
+            }
+        }
+    }
+
+    private fun maybeReadHeaderPlain(name: String, absPath: String): ByteArray? {
+        val lower = name.lowercase()
+        if (!lower.endsWith(".ts") && !lower.endsWith(".webp")) return null
+        return readByteRange(absPath, 0L, 400)
+    }
+
+    private fun maybeReadPlainDuration(name: String, mime: String?, file: File): Long? {
+        val lower = name.lowercase()
+        val isMedia = mime?.startsWith("video/") == true ||
+            mime?.startsWith("audio/") == true ||
+            lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") ||
+            lower.endsWith(".mov") || lower.endsWith(".3gp") || lower.endsWith(".m4v") ||
+            lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".wav") ||
+            lower.endsWith(".ogg") || lower.endsWith(".flac") || lower.endsWith(".aac") ||
+            lower.endsWith(".opus")
+        if (!isMedia) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun listDirectory(uriStr: String, recursive: Boolean): List<Map<String, Any?>> {
-        return when (uriStr) {
-            MEDIASTORE_IMAGES_URI -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images")
-            MEDIASTORE_VIDEOS_URI -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos")
-            MEDIASTORE_AUDIO_URI -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio")
+        return when {
+            uriStr == MEDIASTORE_IMAGES_URI -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images")
+            uriStr == MEDIASTORE_VIDEOS_URI -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos")
+            uriStr == MEDIASTORE_AUDIO_URI -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio")
+            isPlainPath(uriStr) -> listPlainDirectory(toPlainFile(uriStr), recursive)
             else -> listSafDirectory(Uri.parse(uriStr), recursive)
         }
     }
@@ -437,6 +743,12 @@ class WhittleStorageBridge(
             result.addAll(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images"))
             result.addAll(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos"))
             result.addAll(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio"))
+        }
+        if (hasAllFilesAccess()) {
+            val root = File(INTERNAL_STORAGE_ROOT)
+            if (root.exists() && root.isDirectory) {
+                result.addAll(listPlainDirectory(root, recursive = true))
+            }
         }
         for (perm in activity.contentResolver.persistedUriPermissions) {
             result.addAll(listSafDirectory(perm.uri, recursive = true))
@@ -543,6 +855,11 @@ class WhittleStorageBridge(
             val fullPath = "$currentPath/$name"
             if (isDir) {
                 if (!recursive) {
+                    val count = try {
+                        child.listFiles().size
+                    } catch (_: Exception) {
+                        0
+                    }
                     out.add(
                         mapOf(
                             "id" to child.uri.toString(),
@@ -557,7 +874,8 @@ class WhittleStorageBridge(
                             "mimeType" to null,
                             "isDirectory" to true,
                             "isAccessible" to child.canRead(),
-                            "sourceType" to "saf"
+                            "sourceType" to "saf",
+                            "childCount" to count
                         )
                     )
                 } else {
@@ -685,8 +1003,35 @@ class WhittleStorageBridge(
     }
 
     private fun loadThumbnail(uriStr: String, isVideo: Boolean, maxW: Int, maxH: Int): ByteArray? {
-        val uri = Uri.parse(uriStr)
         return try {
+            if (isPlainPath(uriStr)) {
+                val file = toPlainFile(uriStr)
+                if (!file.exists() || !file.isFile) return null
+                if (isVideo) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        val frame = retriever.getFrameAtTime(0)
+                        if (frame != null) {
+                            return compressBitmap(scaleBitmap(frame, maxW, maxH))
+                        }
+                    } finally {
+                        retriever.release()
+                    }
+                    return null
+                }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / sample > maxW * 2 || bounds.outHeight / sample > maxH * 2) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+                return compressBitmap(bmp)
+            }
+            val uri = Uri.parse(uriStr)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.startsWith("content://media/")) {
                 val bmp = activity.contentResolver.loadThumbnail(uri, Size(maxW, maxH), null)
                 return compressBitmap(bmp)
@@ -745,7 +1090,7 @@ class WhittleStorageBridge(
     private fun sha256Of(uriStr: String): String? {
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
-            activity.contentResolver.openInputStream(Uri.parse(uriStr))?.use { input ->
+            openAnyInputStream(uriStr)?.use { input ->
                 val buffer = ByteArray(HASH_BUFFER)
                 while (true) {
                     val read = input.read(buffer)
@@ -762,10 +1107,9 @@ class WhittleStorageBridge(
     /** True only when both files read fully and every byte matches. */
     private fun sameBytes(a: String, b: String): Boolean {
         return try {
-            val resolver = activity.contentResolver
-            val inA = resolver.openInputStream(Uri.parse(a)) ?: return false
+            val inA = openAnyInputStream(a) ?: return false
             inA.use {
-                val inB = resolver.openInputStream(Uri.parse(b)) ?: return false
+                val inB = openAnyInputStream(b) ?: return false
                 inB.use { streamsEqual(inA, inB) }
             }
         } catch (_: Exception) {
@@ -798,9 +1142,8 @@ class WhittleStorageBridge(
     }
 
     private fun readByteRange(uriStr: String, offset: Long, length: Int): ByteArray? {
-        val uri = Uri.parse(uriStr)
         return try {
-            activity.contentResolver.openInputStream(uri)?.use { input ->
+            openAnyInputStream(uriStr)?.use { input ->
                 var skipped = 0L
                 while (skipped < offset) {
                     val s = input.skip(offset - skipped)
@@ -822,9 +1165,8 @@ class WhittleStorageBridge(
     }
 
     private fun readFullBytesCapped(uriStr: String, capBytes: Int): ByteArray? {
-        val uri = Uri.parse(uriStr)
         return try {
-            activity.contentResolver.openInputStream(uri)?.use { input ->
+            openAnyInputStream(uriStr)?.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(32768)
                 var total = 0
@@ -849,8 +1191,24 @@ class WhittleStorageBridge(
         expectedName: String? = null,
         expectedParentPath: String? = null
     ): Map<String, Any?> {
-        val uri = Uri.parse(uriStr)
         return try {
+            if (isPlainPath(uriStr)) {
+                val file = toPlainFile(uriStr)
+                if (!file.exists()) {
+                    return mapOf("state" to "unavailable", "reason" to "File no longer exists.")
+                }
+                if (!file.canRead()) {
+                    return mapOf("state" to "accessLost", "reason" to "Storage access was lost.")
+                }
+                if (expectedSize >= 0 && file.length() != expectedSize) {
+                    return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
+                }
+                if (expectedModified > 0 && kotlin.math.abs(file.lastModified() - expectedModified) > 2000L) {
+                    return mapOf("state" to "unavailable", "reason" to "File was modified externally.")
+                }
+                return mapOf("state" to "verified")
+            }
+            val uri = Uri.parse(uriStr)
             if (uriStr.startsWith("content://media/")) {
                 val projection = mutableListOf(
                     MediaStore.MediaColumns.SIZE,
@@ -917,6 +1275,10 @@ class WhittleStorageBridge(
 
     private fun isDestinationWritable(uriStr: String): Boolean {
         return try {
+            if (isPlainPath(uriStr)) {
+                val dir = toPlainFile(uriStr)
+                return dir.exists() && dir.isDirectory && dir.canWrite()
+            }
             val doc = DocumentFile.fromTreeUri(activity, Uri.parse(uriStr))
             doc != null && doc.exists() && doc.canWrite()
         } catch (_: Exception) {
@@ -925,6 +1287,26 @@ class WhittleStorageBridge(
     }
 
     private fun createFolder(parentUriStr: String, name: String): Map<String, Any?> {
+        if (isPlainPath(parentUriStr)) {
+            val parent = toPlainFile(parentUriStr)
+            if (!parent.exists() || !parent.isDirectory || !parent.canWrite()) {
+                return mapOf("outcome" to "destinationUnavailable", "message" to "Folder is not writable.")
+            }
+            val target = File(parent, name)
+            if (target.exists()) {
+                return mapOf("outcome" to "nameConflict", "message" to "A folder named $name already exists.")
+            }
+            val ok = target.mkdirs()
+            if (!ok) {
+                return mapOf("outcome" to "failed", "message" to "Could not create folder.")
+            }
+            rescanPaths(target.absolutePath)
+            return mapOf(
+                "outcome" to "succeeded",
+                "resultUri" to target.absolutePath,
+                "resultName" to target.name
+            )
+        }
         val parent = DocumentFile.fromTreeUri(activity, Uri.parse(parentUriStr))
             ?: return mapOf("outcome" to "destinationUnavailable", "message" to "Folder is not writable.")
         if (parent.findFile(name) != null) {
@@ -939,7 +1321,63 @@ class WhittleStorageBridge(
         )
     }
 
+    private fun recreateFolder(uriStr: String): Map<String, Any?> {
+        if (!isPlainPath(uriStr)) {
+            return mapOf(
+                "outcome" to "failed",
+                "message" to "Only direct storage folders can be recreated automatically."
+            )
+        }
+        val dir = toPlainFile(uriStr)
+        if (dir.exists() && dir.isDirectory) {
+            return mapOf(
+                "outcome" to "succeeded",
+                "resultUri" to dir.absolutePath,
+                "resultName" to dir.name
+            )
+        }
+        val ok = try {
+            dir.mkdirs()
+        } catch (_: Exception) {
+            false
+        }
+        return if (ok || (dir.exists() && dir.isDirectory)) {
+            rescanPaths(dir.absolutePath)
+            mapOf(
+                "outcome" to "succeeded",
+                "resultUri" to dir.absolutePath,
+                "resultName" to dir.name
+            )
+        } else {
+            mapOf("outcome" to "failed", "message" to "Could not recreate folder.")
+        }
+    }
+
     private fun renameEntry(uriStr: String, newName: String): Map<String, Any?> {
+        if (isPlainPath(uriStr)) {
+            val file = toPlainFile(uriStr)
+            if (!file.exists()) {
+                return mapOf("outcome" to "failed", "message" to "File no longer exists.")
+            }
+            val parent = file.parentFile
+                ?: return mapOf("outcome" to "failed", "message" to "Parent folder unavailable.")
+            val target = File(parent, newName)
+            if (target.exists()) {
+                return mapOf("outcome" to "nameConflict", "message" to "$newName already exists.")
+            }
+            val oldPath = file.absolutePath
+            val ok = file.renameTo(target)
+            return if (ok) {
+                rescanPaths(oldPath, target.absolutePath)
+                mapOf(
+                    "outcome" to "succeeded",
+                    "resultName" to target.name,
+                    "resultUri" to target.absolutePath
+                )
+            } else {
+                mapOf("outcome" to "failed", "message" to "Could not rename this file.")
+            }
+        }
         val doc = DocumentFile.fromSingleUri(activity, Uri.parse(uriStr))
             ?: return mapOf("outcome" to "failed", "message" to "File cannot be renamed here.")
         val ok = doc.renameTo(newName)
@@ -950,29 +1388,192 @@ class WhittleStorageBridge(
         }
     }
 
+    private fun uniquePlainName(dir: File, original: String): String {
+        val dot = original.lastIndexOf('.')
+        val stem = if (dot > 0) original.substring(0, dot) else original
+        val ext = if (dot > 0) original.substring(dot) else ""
+        var counter = 1
+        while (counter < 1000) {
+            val candidate = "$stem ($counter)$ext"
+            if (!File(dir, candidate).exists()) return candidate
+            counter++
+        }
+        return "${stem}_${System.currentTimeMillis()}$ext"
+    }
+
+    private fun copyOrMoveToPlainDest(
+        sourceUriStr: String,
+        destDir: File,
+        deleteSource: Boolean,
+        conflict: String
+    ): Map<String, Any?> {
+        if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
+            return mapOf(
+                "outcome" to "destinationUnavailable",
+                "message" to "Destination folder is no longer writable."
+            )
+        }
+        val sourceIsPlain = isPlainPath(sourceUriStr)
+        val sourceFile = if (sourceIsPlain) toPlainFile(sourceUriStr) else null
+        val sourceUri = if (sourceIsPlain) null else Uri.parse(sourceUriStr)
+        val originalName = sourceFile?.name
+            ?: DocumentFile.fromSingleUri(activity, sourceUri!!)?.name
+            ?: queryDisplayName(sourceUri)
+            ?: "file"
+
+        var targetName = originalName
+        var targetFile = File(destDir, targetName)
+        if (targetFile.exists()) {
+            if (sourceFile != null && sourceFile.canonicalPath == targetFile.canonicalPath) {
+                return mapOf("outcome" to "failed", "message" to "$originalName is already in this folder.")
+            }
+            when (conflict) {
+                "ask" -> return mapOf("outcome" to "nameConflict", "message" to "$originalName already exists in destination.")
+                "skip" -> return mapOf("outcome" to "succeeded", "resultName" to originalName, "resultUri" to targetFile.absolutePath)
+                "keepBoth" -> {
+                    targetName = uniquePlainName(destDir, originalName)
+                    targetFile = File(destDir, targetName)
+                }
+            }
+        }
+
+        val tempFile = File(destDir, ".whittle-partial-${System.currentTimeMillis()}-$targetName")
+        var promoted = false
+        try {
+            val sourceDigest = MessageDigest.getInstance("SHA-256")
+            var copiedBytes = 0L
+            val input = openAnyInputStream(sourceUriStr)
+                ?: return mapOf("outcome" to "accessLost", "message" to "Cannot open source file.")
+            input.use { inp ->
+                tempFile.outputStream().use { out ->
+                    val buf = ByteArray(262144)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        sourceDigest.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                        copiedBytes += n
+                    }
+                    out.flush()
+                }
+            }
+
+            val destDigest = MessageDigest.getInstance("SHA-256")
+            var verifiedBytes = 0L
+            tempFile.inputStream().use { vin ->
+                val buf = ByteArray(262144)
+                while (true) {
+                    val n = vin.read(buf)
+                    if (n <= 0) break
+                    destDigest.update(buf, 0, n)
+                    verifiedBytes += n
+                }
+            }
+            if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
+                return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
+            }
+
+            if (conflict == "replace" && targetFile.exists()) {
+                val parked = File(destDir, ".whittle-old-${System.currentTimeMillis()}-$targetName")
+                if (!targetFile.renameTo(parked)) {
+                    return mapOf("outcome" to "failed", "message" to "Could not replace existing $targetName.")
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    parked.renameTo(targetFile)
+                    return mapOf("outcome" to "failed", "message" to "Could not replace existing $targetName.")
+                }
+                parked.delete()
+            } else if (!tempFile.renameTo(targetFile)) {
+                return mapOf("outcome" to "failed", "message" to "Could not name copied file $targetName.")
+            }
+            promoted = true
+        } catch (e: SecurityException) {
+            return mapOf("outcome" to "accessLost", "message" to (e.message ?: "Source access lost."))
+        } catch (e: Exception) {
+            return mapOf("outcome" to "failed", "message" to (e.message ?: "Copy failed; source kept intact."))
+        } finally {
+            if (!promoted && tempFile.exists()) {
+                try { tempFile.delete() } catch (_: Exception) {}
+            }
+        }
+
+        val finalPath = targetFile.absolutePath
+        if (deleteSource && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            sourceUriStr.startsWith("content://media/")
+        ) {
+            rescanPaths(finalPath)
+            return mapOf(
+                "outcome" to "copiedPendingSourceRemoval",
+                "resultUri" to finalPath,
+                "resultName" to targetName
+            )
+        }
+        if (deleteSource) {
+            val removed = try {
+                if (sourceFile != null) {
+                    sourceFile.delete()
+                } else {
+                    deleteUriQuietly(sourceUri!!)
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (!removed) {
+                rescanPaths(finalPath)
+                return mapOf(
+                    "outcome" to "needsInspection",
+                    "message" to "Copied to the destination, but Android did not let Whittle remove the original.",
+                    "resultUri" to finalPath,
+                    "resultName" to targetName
+                )
+            }
+            if (sourceFile != null) {
+                rescanPaths(sourceFile.absolutePath, finalPath)
+            } else {
+                rescanPaths(finalPath)
+            }
+        } else {
+            rescanPaths(finalPath)
+        }
+        return mapOf(
+            "outcome" to "succeeded",
+            "resultUri" to finalPath,
+            "resultName" to targetName
+        )
+    }
+
     private fun copyOrMoveEntry(
         sourceUriStr: String,
         destUriStr: String,
         deleteSource: Boolean,
         conflict: String
     ): Map<String, Any?> {
-        val sourceUri = Uri.parse(sourceUriStr)
+        if (isPlainPath(destUriStr)) {
+            return copyOrMoveToPlainDest(sourceUriStr, toPlainFile(destUriStr), deleteSource, conflict)
+        }
+        val sourceIsPlain = isPlainPath(sourceUriStr)
+        val sourcePlainFile = if (sourceIsPlain) toPlainFile(sourceUriStr) else null
+        val sourceUri = if (sourceIsPlain) Uri.fromFile(sourcePlainFile!!) else Uri.parse(sourceUriStr)
         val destDir = DocumentFile.fromTreeUri(activity, Uri.parse(destUriStr))
             ?: return mapOf("outcome" to "destinationUnavailable", "message" to "Destination folder is unavailable.")
         if (!destDir.exists() || !destDir.canWrite()) {
             return mapOf("outcome" to "destinationUnavailable", "message" to "Destination folder is no longer writable.")
         }
 
-        val sourceDoc = DocumentFile.fromSingleUri(activity, sourceUri)
-        val originalName = sourceDoc?.name ?: queryDisplayName(sourceUri) ?: "file"
-        val mime = sourceDoc?.type ?: activity.contentResolver.getType(sourceUri) ?: "application/octet-stream"
+        val sourceDoc = if (sourceIsPlain) null else DocumentFile.fromSingleUri(activity, sourceUri)
+        val originalName = sourcePlainFile?.name ?: sourceDoc?.name ?: queryDisplayName(sourceUri) ?: "file"
+        val ext = originalName.substringAfterLast('.', "").lowercase()
+        val mime = sourceDoc?.type
+            ?: (if (!sourceIsPlain) activity.contentResolver.getType(sourceUri) else null)
+            ?: (if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null)
+            ?: "application/octet-stream"
 
         var targetName = originalName
         var replaceExisting: DocumentFile? = null
         val existing = destDir.findFile(targetName)
         if (existing != null) {
             // Moving or copying a file onto itself must never touch it.
-            if (isSamePhysicalFile(sourceUri, existing.uri)) {
+            if (!sourceIsPlain && isSamePhysicalFile(sourceUri, existing.uri)) {
                 return mapOf("outcome" to "failed", "message" to "$originalName is already in this folder.")
             }
             when (conflict) {
@@ -993,7 +1594,7 @@ class WhittleStorageBridge(
         try {
             val sourceDigest = MessageDigest.getInstance("SHA-256")
             var copiedBytes = 0L
-            val input = activity.contentResolver.openInputStream(sourceUri)
+            val input = openAnyInputStream(sourceUriStr)
                 ?: return mapOf("outcome" to "accessLost", "message" to "Cannot open source file.")
             input.use { inp ->
                 val output = activity.contentResolver.openOutputStream(tempFile.uri)
@@ -1067,7 +1668,13 @@ class WhittleStorageBridge(
         }
         if (deleteSource) {
             val removed = try {
-                deleteUriQuietly(sourceUri)
+                if (sourcePlainFile != null) {
+                    val ok = sourcePlainFile.delete()
+                    if (ok) rescanPaths(sourcePlainFile.absolutePath)
+                    ok
+                } else {
+                    deleteUriQuietly(sourceUri)
+                }
             } catch (_: Exception) {
                 // RecoverableSecurityException (Android 10+ media the app does not own)
                 // and any other refusal: the verified copy stays, the source stays.
@@ -1148,39 +1755,48 @@ class WhittleStorageBridge(
     }
 
     private fun trashEntry(uriStr: String, result: MethodChannel.Result) {
-        val uri = Uri.parse(uriStr)
         if (pendingTrashResult != null) {
             result.success(mapOf("outcome" to "failed", "message" to "Another Trash request is still open."))
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uriStr.startsWith("content://media/")) {
-            try {
-                val pi = MediaStore.createTrashRequest(activity.contentResolver, listOf(uri), true)
-                pendingTrashResult = result
-                activity.startIntentSenderForResult(pi.intentSender, REQ_TRASH_MEDIA, null, 0, 0, 0)
-                return
-            } catch (_: Exception) {
-                result.success(
-                    mapOf(
-                        "outcome" to "trashUnavailable",
-                        "message" to "Trash is unavailable for this item."
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val resolvedUri: Uri? = when {
+                uriStr.startsWith("content://media/") -> Uri.parse(uriStr)
+                isPlainPath(uriStr) -> resolveMediaStoreUriForPlainPath(toPlainFile(uriStr))
+                else -> null
+            }
+            if (resolvedUri != null) {
+                try {
+                    val pi = MediaStore.createTrashRequest(activity.contentResolver, listOf(resolvedUri), true)
+                    pendingTrashResult = result
+                    pendingTrashPlainPath = if (isPlainPath(uriStr)) toPlainFile(uriStr).absolutePath else null
+                    activity.startIntentSenderForResult(pi.intentSender, REQ_TRASH_MEDIA, null, 0, 0, 0)
+                    return
+                } catch (_: Exception) {
+                    pendingTrashResult = null
+                    pendingTrashPlainPath = null
+                    result.success(
+                        mapOf(
+                            "outcome" to "trashUnavailable",
+                            "message" to "Trash is unavailable for this item."
+                        )
                     )
-                )
-                return
+                    return
+                }
             }
         }
         result.success(
             mapOf(
                 "outcome" to "trashUnavailable",
-                "message" to "Move to Trash is not supported for this folder."
+                "message" to "Move to Trash is not supported for this item."
             )
         )
     }
 
     /**
-     * Trashes or deletes many MediaStore items behind one system consent dialog
-     * (Android 11+). Below Android 11 there is no system Trash and deletes go
-     * straight through, one by one.
+     * Trashes or deletes many MediaStore (and plain-path media) items behind one
+     * system consent dialog on Android 11+. Below Android 11 there is no system
+     * Trash and deletes go straight through, one by one.
      */
     private fun mediaBatch(op: String, uriStrs: List<String>, result: MethodChannel.Result) {
         if (pendingBatch != null || pendingTrashResult != null) {
@@ -1199,25 +1815,55 @@ class WhittleStorageBridge(
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val resolvedMap = linkedMapOf<String, Uri>()
+            val preSettled = linkedMapOf<String, Map<String, Any?>>()
+            for (raw in uriStrs) {
+                if (raw.startsWith("content://media/")) {
+                    resolvedMap[raw] = Uri.parse(raw)
+                } else if (isPlainPath(raw)) {
+                    val resolved = resolveMediaStoreUriForPlainPath(toPlainFile(raw))
+                    if (resolved != null) {
+                        resolvedMap[raw] = resolved
+                    } else if (op == "trash") {
+                        preSettled[raw] = mapOf(
+                            "outcome" to "trashUnavailable",
+                            "message" to "Move to Trash is not supported for this file."
+                        )
+                    } else {
+                        preSettled[raw] = deletePermanently(raw)
+                    }
+                } else {
+                    preSettled[raw] = if (op == "trash") {
+                        mapOf("outcome" to "trashUnavailable", "message" to "Trash is unavailable for this item.")
+                    } else {
+                        deletePermanently(raw)
+                    }
+                }
+            }
+            if (resolvedMap.isEmpty()) {
+                result.success(mapOf("consent" to true, "outcomes" to preSettled))
+                return
+            }
             try {
-                val uris = uriStrs.map { Uri.parse(it) }
+                val uris = resolvedMap.values.toList()
                 val pi = if (op == "trash") {
                     MediaStore.createTrashRequest(activity.contentResolver, uris, true)
                 } else {
                     MediaStore.createDeleteRequest(activity.contentResolver, uris)
                 }
-                pendingBatch = PendingBatch(op, uriStrs, result)
+                pendingBatch = PendingBatch(op, uriStrs, resolvedMap, preSettled, result)
                 activity.startIntentSenderForResult(pi.intentSender, REQ_MEDIA_BATCH, null, 0, 0, 0)
             } catch (e: Exception) {
                 pendingBatch = null
-                result.success(
-                    mapOf(
-                        "consent" to false,
-                        "outcomes" to uriStrs.associateWith {
-                            mapOf("outcome" to "failed", "message" to (e.message ?: "Android rejected the request."))
-                        }
+                val outcomes = linkedMapOf<String, Map<String, Any?>>()
+                outcomes.putAll(preSettled)
+                for (orig in resolvedMap.keys) {
+                    outcomes[orig] = mapOf(
+                        "outcome" to "failed",
+                        "message" to (e.message ?: "Android rejected the request.")
                     )
-                )
+                }
+                result.success(mapOf("consent" to false, "outcomes" to outcomes))
             }
             return
         }
@@ -1236,8 +1882,8 @@ class WhittleStorageBridge(
     }
 
     /** Checks what actually happened to one item after the consent dialog closed. */
-    private fun settleBatchItem(op: String, uriStr: String): Map<String, Any?> {
-        val state = mediaItemState(Uri.parse(uriStr))
+    private fun settleBatchItem(op: String, uri: Uri): Map<String, Any?> {
+        val state = mediaItemState(uri)
         val done = when (op) {
             "trash" -> state == "trashed" || state == "gone"
             else -> state == "gone"
@@ -1276,6 +1922,23 @@ class WhittleStorageBridge(
     }
 
     private fun deletePermanently(uriStr: String): Map<String, Any?> {
+        if (isPlainPath(uriStr)) {
+            val file = toPlainFile(uriStr)
+            return try {
+                val absPath = file.absolutePath
+                val deleted = if (!file.exists()) true else file.delete()
+                if (deleted) {
+                    rescanPaths(absPath)
+                    mapOf("outcome" to "succeeded")
+                } else {
+                    mapOf("outcome" to "failed", "message" to "Could not delete this file.")
+                }
+            } catch (e: SecurityException) {
+                mapOf("outcome" to "accessLost", "message" to (e.message ?: "Permission denied."))
+            } catch (e: Exception) {
+                mapOf("outcome" to "failed", "message" to (e.message ?: "Could not delete this file."))
+            }
+        }
         val uri = Uri.parse(uriStr)
         return try {
             val deleted = deleteUriQuietly(uri)

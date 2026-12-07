@@ -15,6 +15,9 @@ class AndroidStorageGateway extends StorageGateway {
   int _sdkInt = 0;
 
   @override
+  int get sdkInt => _sdkInt;
+
+  @override
   Future<void> initialize() async {
     try {
       _sdkInt = await _channel.invokeMethod<int>('sdkInt') ?? 0;
@@ -23,10 +26,14 @@ class AndroidStorageGateway extends StorageGateway {
     }
   }
 
-  /// Android 11+ can trash/delete many media files behind one consent dialog.
+  /// Android 11+ can trash/delete many media files behind one consent dialog,
+  /// including plain-path media files resolved through MediaStore.
   @override
   bool usesMediaBatch(FileEntry file) =>
-      _sdkInt >= 30 && file.uri.startsWith('content://media/');
+      _sdkInt >= 30 &&
+      (file.uri.startsWith('content://media/') ||
+          (file.sourceType == FileSourceType.directFile &&
+              file.isTrashSupported));
 
   @override
   Future<MediaBatchResult> mediaBatch(
@@ -57,6 +64,7 @@ class AndroidStorageGateway extends StorageGateway {
       'getAccessStatus',
     );
     final hasMedia = (map?['hasMediaAccess'] as bool?) ?? false;
+    final hasAllFiles = (map?['hasAllFilesAccess'] as bool?) ?? false;
     final rawLocs = (map?['locations'] as List<dynamic>?) ?? const [];
     final locations = rawLocs
         .whereType<Map>()
@@ -64,6 +72,7 @@ class AndroidStorageGateway extends StorageGateway {
         .toList();
     return AccessStatus(
       hasMediaAccess: hasMedia,
+      hasAllFilesAccess: hasAllFiles,
       locations: locations,
       isDemoMode: false,
     );
@@ -73,6 +82,21 @@ class AndroidStorageGateway extends StorageGateway {
   Future<bool> requestMediaPermissions() async {
     final ok = await _channel.invokeMethod<bool>('requestMediaPermissions');
     return ok ?? false;
+  }
+
+  @override
+  Future<bool> requestAllFilesAccess() async {
+    final ok = await _channel.invokeMethod<bool>('requestAllFilesAccess');
+    return ok ?? false;
+  }
+
+  @override
+  Future<FileOperationResult> recreateFolder(String pathOrUri) async {
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'recreateFolder',
+      {'uri': pathOrUri},
+    );
+    return _parseOp(map);
   }
 
   @override
@@ -188,7 +212,9 @@ class AndroidStorageGateway extends StorageGateway {
           safetyWarning: classification.safetyWarning,
           durationMs: (m['durationMs'] as num?)?.toInt(),
           mimeType: mime,
+          localPath: m['localPath'] as String?,
           extraMeta: extraMeta,
+          childCount: (m['childCount'] as num?)?.toInt(),
         ),
       );
     }
