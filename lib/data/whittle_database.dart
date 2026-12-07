@@ -20,6 +20,8 @@ class WhittleSettingsData {
     this.themeMode = 'system',
     this.demoModeEnabled,
     this.onboardingCompleted = false,
+    this.proceedInTopBar = false,
+    this.activeQuickMovePresetId,
   });
 
   final SortField sortField;
@@ -29,6 +31,8 @@ class WhittleSettingsData {
   final String themeMode;
   final bool? demoModeEnabled;
   final bool onboardingCompleted;
+  final bool proceedInTopBar;
+  final String? activeQuickMovePresetId;
 
   WhittleSettingsData copyWith({
     SortField? sortField,
@@ -38,6 +42,8 @@ class WhittleSettingsData {
     String? themeMode,
     bool? demoModeEnabled,
     bool? onboardingCompleted,
+    bool? proceedInTopBar,
+    String? activeQuickMovePresetId,
   }) {
     return WhittleSettingsData(
       sortField: sortField ?? this.sortField,
@@ -47,6 +53,9 @@ class WhittleSettingsData {
       themeMode: themeMode ?? this.themeMode,
       demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
+      proceedInTopBar: proceedInTopBar ?? this.proceedInTopBar,
+      activeQuickMovePresetId:
+          activeQuickMovePresetId ?? this.activeQuickMovePresetId,
     );
   }
 }
@@ -82,7 +91,7 @@ class WhittleDatabase implements FileHashCache {
     final dbPath = inMemory
         ? inMemoryDatabasePath
         : pathOverride != null
-            ? pathOverride!
+        ? pathOverride!
         : p.join((await getApplicationDocumentsDirectory()).path, 'whittle.db');
 
     return openDatabase(
@@ -96,24 +105,35 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV2(db);
         await _upgradeToV3(db);
         await _upgradeToV4(db);
+        await _upgradeToV5(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
         if (oldVersion < 3) await _upgradeToV3(db);
         if (oldVersion < 4) await _upgradeToV4(db);
+        if (oldVersion < 5) await _upgradeToV5(db);
       },
     );
   }
 
-  static const int schemaVersion = 4;
+  static const int schemaVersion = 5;
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
       WhittleDatabase()._createV1(db);
 
+  @visibleForTesting
+  static Future<void> createV4SchemaForTest(Database db) async {
+    final helper = WhittleDatabase();
+    await helper._createV1(db);
+    await helper._upgradeToV2(db);
+    await helper._upgradeToV3(db);
+    await helper._upgradeToV4(db);
+  }
+
   Future<void> _createV1(Database db) async {
     {
-        await db.execute('''
+      await db.execute('''
           CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -126,7 +146,7 @@ class WhittleDatabase implements FileHashCache {
           )
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE TABLE session_items (
             item_id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,
@@ -144,12 +164,12 @@ class WhittleDatabase implements FileHashCache {
           )
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE INDEX idx_session_items_session
           ON session_items(session_id, order_index)
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE TABLE undo_entries (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id TEXT NOT NULL,
@@ -164,12 +184,12 @@ class WhittleDatabase implements FileHashCache {
           )
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE INDEX idx_undo_session
           ON undo_entries(session_id, retired, seq DESC)
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE TABLE move_presets (
             id TEXT PRIMARY KEY,
             label TEXT NOT NULL,
@@ -180,7 +200,7 @@ class WhittleDatabase implements FileHashCache {
           )
         ''');
 
-        await db.execute('''
+      await db.execute('''
           CREATE TABLE settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -215,12 +235,16 @@ class WhittleDatabase implements FileHashCache {
       );
 
       // Backfill sizes from the stored file snapshots.
-      final rows = await txn.query('session_items', columns: ['item_id', 'file_json']);
+      final rows = await txn.query(
+        'session_items',
+        columns: ['item_id', 'file_json'],
+      );
       final batch = txn.batch();
       for (final row in rows) {
         var size = 0;
         try {
-          final map = jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
+          final map =
+              jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
           size = (map['sizeBytes'] as num?)?.toInt() ?? 0;
         } catch (_) {}
         batch.update(
@@ -276,6 +300,57 @@ class WhittleDatabase implements FileHashCache {
         sha256 TEXT NOT NULL
       )
     ''');
+  }
+
+  /// v5: two-level Quick Move presets (named groups of folders). Existing
+  /// `move_presets` rows migrate into the default "General" preset reusing
+  /// their exact IDs so pending moves and undo entries stay valid.
+  Future<void> _upgradeToV5(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS quick_move_presets (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS quick_move_folders (
+          id TEXT PRIMARY KEY,
+          preset_id TEXT NOT NULL,
+          label TEXT NOT NULL,
+          uri TEXT NOT NULL,
+          display_path TEXT NOT NULL,
+          visible_in_review INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY(preset_id) REFERENCES quick_move_presets(id) ON DELETE CASCADE
+        )
+      ''');
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_quick_move_folders_preset '
+        'ON quick_move_folders(preset_id, sort_order)',
+      );
+
+      final legacy = await txn.query('move_presets', orderBy: 'sort_order ASC');
+      if (legacy.isNotEmpty) {
+        await txn.insert('quick_move_presets', {
+          'id': QuickMovePreset.defaultPresetId,
+          'name': 'General',
+          'sort_order': 0,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        for (final row in legacy) {
+          await txn.insert('quick_move_folders', {
+            'id': row['id'],
+            'preset_id': QuickMovePreset.defaultPresetId,
+            'label': row['label'],
+            'uri': row['uri'],
+            'display_path': row['display_path'],
+            'visible_in_review': row['visible_in_review'],
+            'sort_order': row['sort_order'],
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+    });
   }
 
   // ---------------- File hashes ----------------
@@ -335,20 +410,16 @@ class WhittleDatabase implements FileHashCache {
       var pending = 0;
       for (final f in files) {
         if (f.isDirectory) continue;
-        batch.insert(
-          'library_files',
-          {
-            'uri': f.uri,
-            'name': f.name,
-            'ext': f.extension.toLowerCase(),
-            'parent_path': f.parentPath,
-            'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
-            'modified_at': f.modifiedAt.millisecondsSinceEpoch,
-            'category': f.category.name,
-            'file_json': jsonEncode(f.toJson()),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        batch.insert('library_files', {
+          'uri': f.uri,
+          'name': f.name,
+          'ext': f.extension.toLowerCase(),
+          'parent_path': f.parentPath,
+          'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
+          'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+          'category': f.category.name,
+          'file_json': jsonEncode(f.toJson()),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
         if (++pending == 500) {
           await batch.commit(noResult: true);
           batch = txn.batch();
@@ -356,18 +427,21 @@ class WhittleDatabase implements FileHashCache {
         }
       }
       await batch.commit(noResult: true);
-      await txn.insert(
-        'library_meta',
-        {'key': 'indexed_at', 'value': '${indexedAt.millisecondsSinceEpoch}'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await txn.insert('library_meta', {
+        'key': 'indexed_at',
+        'value': '${indexedAt.millisecondsSinceEpoch}',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
   }
 
   Future<DateTime?> libraryIndexedAt() async {
     final db = await database;
-    final rows = await db.query('library_meta',
-        where: 'key = ?', whereArgs: ['indexed_at'], limit: 1);
+    final rows = await db.query(
+      'library_meta',
+      where: 'key = ?',
+      whereArgs: ['indexed_at'],
+      limit: 1,
+    );
     if (rows.isEmpty) return null;
     final ms = int.tryParse((rows.first['value'] as String?) ?? '');
     return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
@@ -377,7 +451,11 @@ class WhittleDatabase implements FileHashCache {
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('library_files');
-      await txn.delete('library_meta', where: 'key = ?', whereArgs: ['indexed_at']);
+      await txn.delete(
+        'library_meta',
+        where: 'key = ?',
+        whereArgs: ['indexed_at'],
+      );
     });
   }
 
@@ -428,8 +506,11 @@ class WhittleDatabase implements FileHashCache {
     final out = <FileEntry>[];
     for (final r in rows) {
       try {
-        out.add(FileEntry.fromJson(
-            jsonDecode(r['file_json'] as String) as Map<String, dynamic>));
+        out.add(
+          FileEntry.fromJson(
+            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+          ),
+        );
       } catch (_) {
         // A corrupt row is skipped; the next index refresh replaces it.
       }
@@ -560,9 +641,11 @@ class WhittleDatabase implements FileHashCache {
       final list = previews.putIfAbsent(r['session_id'] as String, () => []);
       if (list.length >= 3) continue;
       try {
-        list.add(FileEntry.fromJson(
-          jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
-        ));
+        list.add(
+          FileEntry.fromJson(
+            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+          ),
+        );
       } catch (_) {}
     }
 
@@ -642,8 +725,9 @@ class WhittleDatabase implements FileHashCache {
       destinationPresetId: row['destination_preset_id'] as String?,
       destinationLabel: row['destination_label'] as String?,
       destinationUri: row['destination_uri'] as String?,
-      executionStatus:
-          ExecutionStatus.fromName(row['execution_status'] as String),
+      executionStatus: ExecutionStatus.fromName(
+        row['execution_status'] as String,
+      ),
       lastError: row['last_error'] as String?,
       conflictResolution: row['conflict_resolution'] as String?,
       applied: (row['applied'] as int) == 1,
@@ -695,12 +779,15 @@ class WhittleDatabase implements FileHashCache {
         'session_items',
         {
           'decision': newDecision.name,
-          'destination_preset_id':
-              newDecision == DecisionType.move ? destinationPresetId : null,
-          'destination_label':
-              newDecision == DecisionType.move ? destinationLabel : null,
-          'destination_uri':
-              newDecision == DecisionType.move ? destinationUri : null,
+          'destination_preset_id': newDecision == DecisionType.move
+              ? destinationPresetId
+              : null,
+          'destination_label': newDecision == DecisionType.move
+              ? destinationLabel
+              : null,
+          'destination_uri': newDecision == DecisionType.move
+              ? destinationUri
+              : null,
           ...await _resetExecutionFields(txn, previousItem.itemId),
         },
         where: 'item_id = ?',
@@ -722,10 +809,7 @@ class WhittleDatabase implements FileHashCache {
 
       await txn.update(
         'sessions',
-        {
-          'current_index': newPosition,
-          'updated_at': nowMs,
-        },
+        {'current_index': newPosition, 'updated_at': nowMs},
         where: 'id = ?',
         whereArgs: [sessionId],
       );
@@ -754,8 +838,9 @@ class WhittleDatabase implements FileHashCache {
         seq: u['seq'] as int,
         sessionId: u['session_id'] as String,
         itemId: u['item_id'] as String,
-        previousDecision:
-            DecisionType.fromName(u['previous_decision'] as String),
+        previousDecision: DecisionType.fromName(
+          u['previous_decision'] as String,
+        ),
         previousDestPresetId: u['previous_dest_preset_id'] as String?,
         previousDestLabel: u['previous_dest_label'] as String?,
         previousDestUri: u['previous_dest_uri'] as String?,
@@ -783,10 +868,7 @@ class WhittleDatabase implements FileHashCache {
 
       await txn.update(
         'sessions',
-        {
-          'current_index': entry.previousPosition,
-          'updated_at': nowMs,
-        },
+        {'current_index': entry.previousPosition, 'updated_at': nowMs},
         where: 'id = ?',
         whereArgs: [sessionId],
       );
@@ -830,8 +912,9 @@ class WhittleDatabase implements FileHashCache {
       if (applied != null) values['applied'] = applied ? 1 : 0;
       if (refreshedFile != null) {
         values['file_json'] = jsonEncode(refreshedFile.toJson());
-        values['size_bytes'] =
-            refreshedFile.sizeBytes < 0 ? 0 : refreshedFile.sizeBytes;
+        values['size_bytes'] = refreshedFile.sizeBytes < 0
+            ? 0
+            : refreshedFile.sizeBytes;
       }
       if (newDestinationUri != null) {
         values['destination_uri'] = newDestinationUri;
@@ -885,53 +968,120 @@ class WhittleDatabase implements FileHashCache {
   Future<void> deleteSession(String sessionId) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete('undo_entries',
-          where: 'session_id = ?', whereArgs: [sessionId]);
-      await txn.delete('session_items',
-          where: 'session_id = ?', whereArgs: [sessionId]);
+      await txn.delete(
+        'undo_entries',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+      );
+      await txn.delete(
+        'session_items',
+        where: 'session_id = ?',
+        whereArgs: [sessionId],
+      );
       await txn.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
     });
   }
 
-  // ---------------- Move Presets ----------------
+  // ---------------- Quick Move Presets & Folders ----------------
 
-  Future<List<MovePreset>> loadMovePresets() async {
+  Future<List<QuickMovePreset>> loadQuickMovePresets() async {
     final db = await database;
-    final rows = await db.query('move_presets', orderBy: 'sort_order ASC');
-    return rows
+    final presetRows = await db.query(
+      'quick_move_presets',
+      orderBy: 'sort_order ASC',
+    );
+    final folderRows = await db.query(
+      'quick_move_folders',
+      orderBy: 'sort_order ASC',
+    );
+    final byPreset = <String, List<QuickMoveFolder>>{};
+    for (final r in folderRows) {
+      final presetId = r['preset_id'] as String;
+      byPreset
+          .putIfAbsent(presetId, () => [])
+          .add(
+            QuickMoveFolder(
+              id: r['id'] as String,
+              presetId: presetId,
+              label: r['label'] as String,
+              uri: r['uri'] as String,
+              displayPath: r['display_path'] as String,
+              visibleInReview: (r['visible_in_review'] as int) == 1,
+              sortOrder: r['sort_order'] as int,
+            ),
+          );
+    }
+    return presetRows
         .map(
-          (r) => MovePreset(
+          (r) => QuickMovePreset(
             id: r['id'] as String,
-            label: r['label'] as String,
-            uri: r['uri'] as String,
-            displayPath: r['display_path'] as String,
-            visibleInReview: (r['visible_in_review'] as int) == 1,
+            name: r['name'] as String,
             sortOrder: r['sort_order'] as int,
+            folders: byPreset[r['id'] as String] ?? const [],
           ),
         )
         .toList();
   }
 
-  Future<void> upsertMovePreset(MovePreset preset) async {
+  Future<void> upsertQuickMovePreset(QuickMovePreset preset) async {
     final db = await database;
-    await db.insert(
-      'move_presets',
-      {
-        'id': preset.id,
-        'label': preset.label,
-        'uri': preset.uri,
-        'display_path': preset.displayPath,
-        'visible_in_review': preset.visibleInReview ? 1 : 0,
-        'sort_order': preset.sortOrder,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
+    await db.insert('quick_move_presets', {
+      'id': preset.id,
+      'name': preset.name,
+      'sort_order': preset.sortOrder,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteQuickMovePreset(String presetId) async {
+    final db = await database;
+    await db.delete(
+      'quick_move_presets',
+      where: 'id = ?',
+      whereArgs: [presetId],
     );
   }
 
-  Future<void> deleteMovePreset(String presetId) async {
+  Future<void> upsertQuickMoveFolder(QuickMoveFolder folder) async {
     final db = await database;
-    await db.delete('move_presets', where: 'id = ?', whereArgs: [presetId]);
+    await db.transaction((txn) async {
+      await txn.insert('quick_move_presets', {
+        'id': folder.presetId,
+        'name': folder.presetId == QuickMovePreset.defaultPresetId
+            ? 'General'
+            : 'Preset',
+        'sort_order': 0,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      await txn.insert('quick_move_folders', {
+        'id': folder.id,
+        'preset_id': folder.presetId,
+        'label': folder.label,
+        'uri': folder.uri,
+        'display_path': folder.displayPath,
+        'visible_in_review': folder.visibleInReview ? 1 : 0,
+        'sort_order': folder.sortOrder,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
   }
+
+  Future<void> deleteQuickMoveFolder(String folderId) async {
+    final db = await database;
+    await db.delete(
+      'quick_move_folders',
+      where: 'id = ?',
+      whereArgs: [folderId],
+    );
+  }
+
+  Future<List<MovePreset>> loadMovePresets() async {
+    final presets = await loadQuickMovePresets();
+    return [for (final p in presets) ...p.folders];
+  }
+
+  Future<void> upsertMovePreset(MovePreset preset) =>
+      upsertQuickMoveFolder(preset);
+
+  Future<void> deleteMovePreset(String presetId) =>
+      deleteQuickMoveFolder(presetId);
 
   // ---------------- Settings ----------------
 
@@ -942,34 +1092,44 @@ class WhittleDatabase implements FileHashCache {
       for (final r in rows) r['key'] as String: r['value'] as String,
     };
     return WhittleSettingsData(
-      sortField: SortField.fromName(map['sort_field'] ?? SortField.dateModified.name),
+      sortField: SortField.fromName(
+        map['sort_field'] ?? SortField.dateModified.name,
+      ),
       sortAscending: map['sort_ascending'] == 'true',
-      galleryDensity:
-          GalleryDensity.fromName(map['gallery_density'] ?? GalleryDensity.standard.name),
+      galleryDensity: GalleryDensity.fromName(
+        map['gallery_density'] ?? GalleryDensity.standard.name,
+      ),
       deletionPreference: DeletionPreference.fromName(
-        map['deletion_preference'] ?? DeletionPreference.trashWhenAvailable.name,
+        map['deletion_preference'] ??
+            DeletionPreference.trashWhenAvailable.name,
       ),
       themeMode: map['theme_mode'] ?? 'system',
       demoModeEnabled: map.containsKey('demo_mode')
           ? map['demo_mode'] == 'true'
           : null,
       onboardingCompleted: map['onboarding_completed'] == 'true',
+      proceedInTopBar: map['proceed_in_top_bar'] == 'true',
+      activeQuickMovePresetId: map['active_quick_move_preset_id'],
     );
   }
 
   Future<String?> loadSetting(String key) async {
     final db = await database;
-    final rows = await db.query('settings',
-        columns: ['value'], where: 'key = ?', whereArgs: [key], limit: 1);
+    final rows = await db.query(
+      'settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
     return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
   Future<void> saveSetting(String key, String value) async {
     final db = await database;
-    await db.insert(
-      'settings',
-      {'key': key, 'value': value},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('settings', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 }
