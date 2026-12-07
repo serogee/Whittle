@@ -155,10 +155,20 @@ class _AppShellState extends State<AppShell> {
     WhittleAppState state,
   ) async {
     final activeTab = state.activeWorkspaceTab;
-    final isFolder = activeTab.kind == WorkspaceTabKind.folder;
-    final hasOtherClosable = state.workspaceTabs.any(
-      (t) => t.closable && t.id != activeTab.id,
+    final activeIdx = state.workspaceTabs.indexWhere(
+      (t) => t.id == activeTab.id,
     );
+    final isFolder = activeTab.kind == WorkspaceTabKind.folder;
+    var leftCount = 0;
+    var rightCount = 0;
+    for (var i = 0; i < state.workspaceTabs.length; i++) {
+      final t = state.workspaceTabs[i];
+      if (!t.closable) continue;
+      if (i < activeIdx) leftCount++;
+      if (i > activeIdx) rightCount++;
+    }
+    final hasOtherClosable = leftCount + rightCount > 0;
+
     await showWBottomSheet<void>(
       context: context,
       title: 'Tabs',
@@ -188,11 +198,39 @@ class _AppShellState extends State<AppShell> {
                 state.cloneFolderWorkspaceTab(activeTab.id);
               },
             ),
+          if (leftCount > 0)
+            WListRow(
+              leading: const WRowIcon(
+                Symbols.keyboard_double_arrow_left_rounded,
+              ),
+              title: 'Close left tabs',
+              subtitle:
+                  'Close $leftCount ${leftCount == 1 ? 'tab' : 'tabs'} to the left',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                state.closeLeftWorkspaceTabs(activeTab.id);
+              },
+            ),
+          if (rightCount > 0)
+            WListRow(
+              leading: const WRowIcon(
+                Symbols.keyboard_double_arrow_right_rounded,
+              ),
+              title: 'Close right tabs',
+              subtitle:
+                  'Close $rightCount ${rightCount == 1 ? 'tab' : 'tabs'} to the right',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                state.closeRightWorkspaceTabs(activeTab.id);
+              },
+            ),
           if (hasOtherClosable)
             WListRow(
               leading: const WRowIcon(Symbols.close_rounded),
               title: 'Close other tabs',
-              subtitle: 'Keep Home and ${activeTab.title}',
+              subtitle: activeTab.kind == WorkspaceTabKind.home
+                  ? 'Close all open tabs'
+                  : 'Keep Home and ${activeTab.title}',
               onTap: () {
                 Navigator.of(ctx).pop();
                 state.closeOtherWorkspaceTabs(activeTab.id);
@@ -305,10 +343,6 @@ class _AppShellState extends State<AppShell> {
                     onSelect: state.selectWorkspaceTab,
                     onClose: state.closeWorkspaceTab,
                     onOpenMenu: () => _openTabActionsSheet(context, state),
-                    onNewFolderTab: () => state.openWorkspaceTab(
-                      WorkspaceTabKind.folder,
-                      forceNewFolder: true,
-                    ),
                   ),
                 Expanded(
                   child: IndexedStack(
@@ -632,7 +666,6 @@ class _WorkspaceTabBar extends StatefulWidget {
     required this.onSelect,
     required this.onClose,
     required this.onOpenMenu,
-    required this.onNewFolderTab,
   });
 
   final List<WorkspaceTab> tabs;
@@ -640,7 +673,6 @@ class _WorkspaceTabBar extends StatefulWidget {
   final ValueChanged<String> onSelect;
   final ValueChanged<String> onClose;
   final VoidCallback onOpenMenu;
-  final VoidCallback onNewFolderTab;
 
   @override
   State<_WorkspaceTabBar> createState() => _WorkspaceTabBarState();
@@ -683,6 +715,12 @@ class _WorkspaceTabBarState extends State<_WorkspaceTabBar> {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final isHomeActive = widget.activeTabId == WorkspaceTab.homeId;
+    final closableTabs = [
+      for (final tab in widget.tabs)
+        if (tab.kind != WorkspaceTabKind.home) tab,
+    ];
+
     return Container(
       height: 49,
       decoration: BoxDecoration(
@@ -692,18 +730,44 @@ class _WorkspaceTabBarState extends State<_WorkspaceTabBar> {
       child: Row(
         children: [
           Semantics(
-            key: const ValueKey('workspace_tab_menu'),
+            key: const ValueKey('workspace_tab_${WorkspaceTab.homeId}'),
+            container: true,
             button: true,
-            label: 'Tab menu',
+            selected: isHomeActive,
+            label: 'Home tab',
+            onTap: () => widget.onSelect(WorkspaceTab.homeId),
+            excludeSemantics: true,
             child: InkWell(
-              onTap: widget.onOpenMenu,
+              onTap: () => widget.onSelect(WorkspaceTab.homeId),
               child: SizedBox(
                 width: 48,
                 height: 48,
-                child: Icon(
-                  Symbols.keyboard_arrow_down_rounded,
-                  size: 20,
-                  color: c.inkMuted,
+                child: Stack(
+                  children: [
+                    Center(
+                      child: Icon(
+                        Symbols.home_rounded,
+                        size: 21,
+                        fill: isHomeActive ? 1 : 0,
+                        color: isHomeActive ? c.ink : c.inkMuted,
+                      ),
+                    ),
+                    if (isHomeActive)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 0,
+                        child: Container(
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: c.ink,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -714,7 +778,7 @@ class _WorkspaceTabBarState extends State<_WorkspaceTabBar> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final tab in widget.tabs)
+                  for (final tab in closableTabs)
                     _WorkspaceTabItem(
                       key: _itemKeys.putIfAbsent(tab.id, GlobalKey.new),
                       tab: tab,
@@ -730,14 +794,19 @@ class _WorkspaceTabBarState extends State<_WorkspaceTabBar> {
           ),
           Container(width: 1, height: 22, color: c.hairline),
           Semantics(
+            key: const ValueKey('workspace_tab_menu'),
             button: true,
-            label: 'New folder tab',
+            label: 'Tab menu',
             child: InkWell(
-              onTap: widget.onNewFolderTab,
+              onTap: widget.onOpenMenu,
               child: SizedBox(
                 width: 48,
                 height: 48,
-                child: Icon(Symbols.add_rounded, size: 20, color: c.ink),
+                child: Icon(
+                  Symbols.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: c.ink,
+                ),
               ),
             ),
           ),

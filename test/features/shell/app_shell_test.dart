@@ -221,9 +221,15 @@ void main() {
       await settle();
       expect(appState.activeWorkspaceTabId, WorkspaceTab.homeId);
 
-      // Left tab menu button has 48dp touch target and clones / closes folder tabs.
+      // Pinned Home icon is on the far left (no duplicate "Home" text tab),
+      // and the dropdown tab menu sits on the far right with 48dp targets.
       final menuFinder = find.byKey(const ValueKey('workspace_tab_menu'));
       expect(menuFinder, findsOneWidget);
+      expect(find.text('Home'), findsNothing);
+      expect(
+        tester.getTopLeft(find.byKey(homeTabKey)).dx,
+        lessThan(tester.getTopLeft(menuFinder).dx),
+      );
       expect(tester.getSize(menuFinder).width, greaterThanOrEqualTo(48));
       expect(tester.getSize(menuFinder).height, greaterThanOrEqualTo(48));
       await tester.tap(menuFinder);
@@ -242,7 +248,7 @@ void main() {
         1,
       );
 
-      // Clone current folder tab from the left tab menu.
+      // Clone current folder tab from the right tab menu.
       await tester.tap(menuFinder);
       await settle();
       expect(find.text('Clone current folder tab'), findsOneWidget);
@@ -259,7 +265,50 @@ void main() {
         2,
       );
 
-      // Close other tabs keeps Home + the active folder tab.
+      // Open two more tabs so we can test Close left tabs and Close right tabs.
+      final statsTab = appState.openWorkspaceTab(WorkspaceTabKind.statistics);
+      appState.openWorkspaceTab(WorkspaceTabKind.history);
+      // Workspace order: [Home, Folder1, Folder2, Statistics, History]
+      // Select Statistics -> left has Folder1 & Folder2, right has History.
+      appState.selectWorkspaceTab(statsTab.id);
+      await settle();
+
+      await tester.tap(menuFinder);
+      await settle();
+      expect(find.text('Close left tabs'), findsOneWidget);
+      expect(find.text('Close right tabs'), findsOneWidget);
+      final closeRightRow = find.ancestor(
+        of: find.text('Close right tabs'),
+        matching: find.byType(WListRow),
+      );
+      tester.widget<WListRow>(closeRightRow.first).onTap?.call();
+      await settle();
+      expect(appState.workspaceTabs.map((t) => t.kind).toList(), [
+        WorkspaceTabKind.home,
+        WorkspaceTabKind.folder,
+        WorkspaceTabKind.folder,
+        WorkspaceTabKind.statistics,
+      ]);
+
+      // Close left tabs removes Folder1 and Folder2, keeping Home + Statistics.
+      await tester.tap(menuFinder);
+      await settle();
+      expect(find.text('Close left tabs'), findsOneWidget);
+      expect(find.text('Close right tabs'), findsNothing);
+      final closeLeftRow = find.ancestor(
+        of: find.text('Close left tabs'),
+        matching: find.byType(WListRow),
+      );
+      tester.widget<WListRow>(closeLeftRow.first).onTap?.call();
+      await settle();
+      expect(appState.workspaceTabs.map((t) => t.kind).toList(), [
+        WorkspaceTabKind.home,
+        WorkspaceTabKind.statistics,
+      ]);
+
+      // Re-open another tab and test Close other tabs.
+      appState.openWorkspaceTab(WorkspaceTabKind.sessions);
+      await settle();
       await tester.tap(menuFinder);
       await settle();
       final closeOthersRow = find.ancestor(

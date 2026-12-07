@@ -692,12 +692,37 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   void closeOtherWorkspaceTabs(String keepId) {
-    final removedFolderIds = <String>{
-      for (final t in workspaceTabs)
-        if (t.closable && t.id != keepId && t.folderTabId != null)
-          t.folderTabId!,
-    };
-    workspaceTabs.removeWhere((t) => t.closable && t.id != keepId);
+    _closeWorkspaceTabsWhere((_, t) => t.closable && t.id != keepId);
+  }
+
+  void closeLeftWorkspaceTabs(String anchorId) {
+    final anchorIdx = workspaceTabs.indexWhere((t) => t.id == anchorId);
+    if (anchorIdx <= 1) return;
+    _closeWorkspaceTabsWhere((i, t) => t.closable && i < anchorIdx);
+  }
+
+  void closeRightWorkspaceTabs(String anchorId) {
+    final anchorIdx = workspaceTabs.indexWhere((t) => t.id == anchorId);
+    if (anchorIdx < 0 || anchorIdx >= workspaceTabs.length - 1) return;
+    _closeWorkspaceTabsWhere((i, t) => t.closable && i > anchorIdx);
+  }
+
+  void _closeWorkspaceTabsWhere(
+    bool Function(int index, WorkspaceTab tab) shouldClose,
+  ) {
+    final toRemoveIds = <String>{};
+    final removedFolderIds = <String>{};
+    for (var i = 0; i < workspaceTabs.length; i++) {
+      final t = workspaceTabs[i];
+      if (shouldClose(i, t)) {
+        toRemoveIds.add(t.id);
+        if (t.folderTabId != null) {
+          removedFolderIds.add(t.folderTabId!);
+        }
+      }
+    }
+    if (toRemoveIds.isEmpty) return;
+    workspaceTabs.removeWhere((t) => toRemoveIds.contains(t.id));
     if (removedFolderIds.isNotEmpty) {
       for (final fId in removedFolderIds) {
         if (folderTabs.length > 1) {
@@ -710,6 +735,12 @@ class WhittleAppState extends ChangeNotifier {
     }
     if (!workspaceTabs.any((t) => t.id == activeWorkspaceTabId)) {
       activeWorkspaceTabId = workspaceTabs.last.id;
+    }
+    final activeWs = activeWorkspaceTab;
+    if (activeWs.kind == WorkspaceTabKind.folder &&
+        activeWs.folderTabId != null) {
+      final fIdx = folderTabs.indexWhere((f) => f.id == activeWs.folderTabId);
+      if (fIdx >= 0) activeTabIndex = fIdx;
     }
     notifyListeners();
     unawaited(_persistWorkspaceTabs());
