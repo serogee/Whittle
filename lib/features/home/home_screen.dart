@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../design/design.dart';
+import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/suggestion_rules.dart';
@@ -10,9 +11,11 @@ import '../../state/whittle_app_state.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
+import '../history/history_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../settings/settings_screen.dart';
 import '../shell/app_shell.dart';
+import '../statistics/statistics_screen.dart';
 import 'start_session.dart';
 
 /// The one place the app starts from: what's in progress, what is worth
@@ -141,6 +144,39 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
+                  const WSectionHeader(title: 'Activity'),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: WSpace.gutter,
+                    ),
+                    child: WCard(
+                      padding: EdgeInsets.zero,
+                      child: Column(
+                        children: [
+                          WListRow(
+                            leading: const WRowIcon(Symbols.bar_chart_rounded),
+                            title: 'Statistics',
+                            subtitle: 'Space freed and cleanup pace',
+                            value: state.lifetimeStats.freedBytes > 0
+                                ? formatBytes(state.lifetimeStats.freedBytes)
+                                : null,
+                            chevron: true,
+                            onTap: () => _openStatistics(context),
+                          ),
+                          WListRow(
+                            leading: const WRowIcon(Symbols.history_rounded),
+                            title: 'History',
+                            subtitle: 'Applied batches and file log',
+                            value: state.historyBatchCount > 0
+                                ? '${state.historyBatchCount}'
+                                : null,
+                            chevron: true,
+                            onTap: () => _openHistory(context),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               );
             },
@@ -214,7 +250,13 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final files = await index.filesFor(s.rule);
       if (!context.mounted) return;
-      await startCleanupSession(context, title: s.rule.title, files: files);
+      await startCleanupSession(
+        context,
+        title: s.rule.title,
+        files: files,
+        sourceKind: CleanupSourceKind.suggested,
+        sourceLabel: 'Suggested cleanup',
+      );
     } finally {
       if (mounted) setState(() => _startingRuleId = null);
     }
@@ -247,6 +289,27 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           WListRow(
+            leading: const WRowIcon(Symbols.bar_chart_rounded),
+            title: 'Statistics',
+            chevron: true,
+            onTap: () {
+              Navigator.of(ctx).pop();
+              _openStatistics(context);
+            },
+          ),
+          WListRow(
+            leading: const WRowIcon(Symbols.history_rounded),
+            title: 'History',
+            value: state.historyBatchCount == 0
+                ? null
+                : '${state.historyBatchCount}',
+            chevron: true,
+            onTap: () {
+              Navigator.of(ctx).pop();
+              _openHistory(context);
+            },
+          ),
+          WListRow(
             leading: const WRowIcon(Symbols.settings_rounded),
             title: 'Settings',
             chevron: true,
@@ -266,6 +329,24 @@ class _HomeScreenState extends State<HomeScreen> {
       shell.openSessions();
     } else {
       _push(context, const SessionsScreen());
+    }
+  }
+
+  void _openStatistics(BuildContext context) {
+    final shell = AppShellScope.maybeOf(context);
+    if (shell != null) {
+      shell.openStatistics();
+    } else {
+      _push(context, const StatisticsScreen());
+    }
+  }
+
+  void _openHistory(BuildContext context) {
+    final shell = AppShellScope.maybeOf(context);
+    if (shell != null) {
+      shell.openHistory();
+    } else {
+      _push(context, const HistoryScreen());
     }
   }
 

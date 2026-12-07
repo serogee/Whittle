@@ -3,6 +3,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
+import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
@@ -630,6 +631,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       files: files,
       originTabId: tab.id,
       recursive: recursive,
+      sourceKind: CleanupSourceKind.files,
+      sourceLabel: 'Files browser',
     );
     if (!context.mounted) return;
     await Navigator.of(context).push(

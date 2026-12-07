@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../design/design.dart';
+import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/review_controller.dart';
 import '../../state/whittle_app_state.dart';
@@ -16,6 +17,8 @@ Future<void> startCleanupSession(
   required List<FileEntry> files,
   String? subtitle,
   bool startInIndividual = false,
+  CleanupSourceKind? sourceKind,
+  String? sourceLabel,
 }) async {
   final state = WhittleScope.read(context);
   if (files.isEmpty) {
@@ -30,6 +33,8 @@ Future<void> startCleanupSession(
     title: title,
     subtitle: subtitle ?? '${files.length} files, ${formatBytes(bytes)}',
     files: files,
+    sourceKind: sourceKind,
+    sourceLabel: sourceLabel,
   );
   if (!context.mounted) return;
   final shell = AppShellScope.maybeOf(context);

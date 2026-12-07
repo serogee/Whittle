@@ -192,6 +192,7 @@ class _SegmentButton<T> extends StatelessWidget {
         inkColor: selected ? c.onInk : c.ink,
         child: Center(
           child: AnimatedDefaultTextStyle(
+            key: ValueKey(c.brightness),
             duration: duration,
             curve: WCurves.standard,
             style: WType.label.copyWith(color: fg),

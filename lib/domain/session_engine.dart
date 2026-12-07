@@ -1,5 +1,6 @@
 import '../data/storage_gateway.dart';
 import '../data/whittle_database.dart';
+import 'models/cleanup_history.dart';
 import 'models/cleanup_session.dart';
 import 'models/file_entry.dart';
 
@@ -13,6 +14,7 @@ class ItemApplyOutcome {
     this.reason,
     this.nextStepHint,
     this.destinationLabel,
+    this.actualDeletionMode,
   });
 
   final String itemId;
@@ -23,6 +25,7 @@ class ItemApplyOutcome {
   final String? reason;
   final String? nextStepHint;
   final String? destinationLabel;
+  final DeletionMode? actualDeletionMode;
 }
 
 class ApplyBatchSummary {
@@ -512,22 +515,103 @@ class SessionEngine {
     int succeeded = 0;
     int failed = 0;
     int reclaimedBytes = 0;
-    for (final outcome in outcomes) {
-      if (outcome.status == ExecutionStatus.succeeded) {
+    int discardedCount = 0;
+    int trashCount = 0;
+    int permanentCount = 0;
+    int movedCount = 0;
+    int movedBytes = 0;
+    int keptCount = 0;
+
+    final appliedAt = DateTime.now();
+    final batchId = 'hist_${appliedAt.microsecondsSinceEpoch}';
+    final historyItems = <HistoryItem>[];
+
+    for (var idx = 0; idx < outcomes.length; idx++) {
+      final outcome = outcomes[idx];
+      final item = itemsById[outcome.itemId];
+      final sizeBytes = (item != null && item.file.sizeBytes > 0)
+          ? item.file.sizeBytes
+          : 0;
+      final isSuccess = outcome.status == ExecutionStatus.succeeded;
+      if (isSuccess) {
         succeeded++;
-        final item = itemsById[outcome.itemId];
-        if (item != null &&
-            item.decision == DecisionType.discard &&
-            item.file.sizeBytes > 0) {
-          reclaimedBytes += item.file.sizeBytes;
+        switch (outcome.decision) {
+          case DecisionType.discard:
+            discardedCount++;
+            reclaimedBytes += sizeBytes;
+            if (outcome.actualDeletionMode == DeletionMode.trash) {
+              trashCount++;
+            } else {
+              permanentCount++;
+            }
+          case DecisionType.move:
+            movedCount++;
+            movedBytes += sizeBytes;
+          case DecisionType.keep:
+            keptCount++;
+          case DecisionType.unmarked:
+            break;
         }
       } else {
         failed++;
       }
+
+      if (item != null) {
+        historyItems.add(
+          HistoryItem(
+            id: '${batchId}_$idx',
+            batchId: batchId,
+            fileName: item.file.name,
+            category: statsCategoryKeyForFile(item.file),
+            sizeBytes: sizeBytes,
+            parentFolder: item.file.parentPath,
+            decision: outcome.decision,
+            deletionMode: isSuccess && outcome.decision == DecisionType.discard
+                ? (outcome.actualDeletionMode ?? DeletionMode.permanent)
+                : null,
+            destinationLabel: item.destinationLabel,
+            destinationUri: item.destinationUri,
+            succeeded: isSuccess,
+            errorMessage: isSuccess ? null : outcome.reason,
+          ),
+        );
+      }
+    }
+
+    final refreshed = (await _db.loadSession(session.id)) ?? session;
+    if (historyItems.isNotEmpty) {
+      final sourceKind = CleanupSourceKind.fromName(refreshed.sourceKind);
+      final sourceLabel =
+          (refreshed.sourceLabel != null && refreshed.sourceLabel!.isNotEmpty)
+          ? refreshed.sourceLabel!
+          : sourceKind.defaultLabel;
+      final batch = HistoryBatch(
+        id: batchId,
+        sessionId: refreshed.id,
+        title: refreshed.title,
+        sourceKind: sourceKind,
+        sourceLabel: sourceLabel,
+        appliedAt: appliedAt,
+        reviewDurationMs: refreshed.activeReviewMs,
+        discardedCount: discardedCount,
+        trashCount: trashCount,
+        permanentCount: permanentCount,
+        movedCount: movedCount,
+        keptCount: keptCount,
+        failedCount: failed,
+        freedBytes: reclaimedBytes,
+        movedBytes: movedBytes,
+        isDuplicateBatch: sourceKind == CleanupSourceKind.duplicates,
+        items: historyItems,
+      );
+      try {
+        await _db.recordAppliedBatchAtomic(batch, historyItems);
+      } catch (_) {
+        // History logging must never break an already-applied session.
+      }
     }
 
     onProgress?.call(pending.length, pending.length, '');
-    final refreshed = (await _db.loadSession(session.id)) ?? session;
     return (
       session: refreshed,
       summary: ApplyBatchSummary(
@@ -580,6 +664,7 @@ class SessionEngine {
               item: d.item,
               op: op,
               reclaimOnSuccess: true,
+              deletionMode: DeletionMode.trash,
             ),
           );
         }
@@ -597,6 +682,7 @@ class SessionEngine {
                   item: d.item,
                   op: op,
                   reclaimOnSuccess: true,
+                  deletionMode: DeletionMode.permanent,
                 ),
         );
       }
@@ -862,17 +948,26 @@ class SessionEngine {
         confirmedPermanentFallbackIds.contains(item.itemId);
 
     FileOperationResult op;
+    var usedMode = DeletionMode.permanent;
     if (deletionPreference == DeletionPreference.trashWhenAvailable &&
         !confirmedPermanentFallbackIds.contains(item.itemId)) {
+      usedMode = DeletionMode.trash;
       op = await _gateway.trashEntry(workingFile);
       if (op.outcome == FileOpOutcome.trashUnavailable &&
           allowPermanentFallback) {
+        usedMode = DeletionMode.permanent;
         op = await _gateway.deleteEntryPermanently(workingFile);
       }
     } else {
+      usedMode = DeletionMode.permanent;
       op = await _gateway.deleteEntryPermanently(workingFile);
     }
-    return _recordOperationResult(item: item, op: op, reclaimOnSuccess: true);
+    return _recordOperationResult(
+      item: item,
+      op: op,
+      reclaimOnSuccess: true,
+      deletionMode: usedMode,
+    );
   }
 
   /// Settles an item whose operation threw. If the source is provably intact
@@ -934,6 +1029,7 @@ class SessionEngine {
     required SessionItem item,
     required FileOperationResult op,
     required bool reclaimOnSuccess,
+    DeletionMode? deletionMode,
   }) async {
     switch (op.outcome) {
       case FileOpOutcome.succeeded:
@@ -950,6 +1046,7 @@ class SessionEngine {
           decision: item.decision,
           destinationLabel: item.destinationLabel,
           status: ExecutionStatus.succeeded,
+          actualDeletionMode: deletionMode,
         );
       case FileOpOutcome.accessLost:
         await _db.updateItemExecution(

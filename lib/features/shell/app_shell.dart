@@ -9,10 +9,12 @@ import '../../widgets/tab_visibility.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
+import '../history/history_screen.dart';
 import '../home/home_screen.dart';
 import '../review/review_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../settings/settings_screen.dart';
+import '../statistics/statistics_screen.dart';
 
 /// Descendant access to app-wide workspace tab navigation and drawer when enabled.
 class AppShellController {
@@ -20,8 +22,11 @@ class AppShellController {
     required this.openDrawer,
     required this.openGroupCleanup,
     required this.openFiles,
+    required this.openFolderLocation,
     required this.openDuplicates,
     required this.openSessions,
+    required this.openStatistics,
+    required this.openHistory,
     required this.openReview,
     required this.setIndividualReviewActive,
   });
@@ -29,8 +34,16 @@ class AppShellController {
   final VoidCallback openDrawer;
   final VoidCallback openGroupCleanup;
   final VoidCallback openFiles;
+  final void Function({
+    required String uri,
+    required String title,
+    required String displayPath,
+  })
+  openFolderLocation;
   final VoidCallback openDuplicates;
   final VoidCallback openSessions;
+  final VoidCallback openStatistics;
+  final VoidCallback openHistory;
   final void Function(String sessionId, String title, {bool startInIndividual})
   openReview;
   final ValueChanged<bool> setIndividualReviewActive;
@@ -228,8 +241,21 @@ class _AppShellState extends State<AppShell> {
       openGroupCleanup: () =>
           state.openWorkspaceTab(WorkspaceTabKind.groupCleanup),
       openFiles: () => state.openWorkspaceTab(WorkspaceTabKind.folder),
+      openFolderLocation:
+          ({
+            required String uri,
+            required String title,
+            required String displayPath,
+          }) => state.openWorkspaceTab(
+            WorkspaceTabKind.folder,
+            folderUri: uri,
+            folderTitle: title,
+            folderDisplayPath: displayPath,
+          ),
       openDuplicates: () => state.openWorkspaceTab(WorkspaceTabKind.duplicates),
       openSessions: () => state.openWorkspaceTab(WorkspaceTabKind.sessions),
+      openStatistics: () => state.openWorkspaceTab(WorkspaceTabKind.statistics),
+      openHistory: () => state.openWorkspaceTab(WorkspaceTabKind.history),
       openReview: (sessionId, title, {bool startInIndividual = false}) =>
           state.openWorkspaceTab(
             WorkspaceTabKind.review,
@@ -258,6 +284,8 @@ class _AppShellState extends State<AppShell> {
             onSelectGroupCleanup: controller.openGroupCleanup,
             onSelectSessions: controller.openSessions,
             onSelectDuplicates: controller.openDuplicates,
+            onSelectStatistics: controller.openStatistics,
+            onSelectHistory: controller.openHistory,
             onOpenInternalStorage: () =>
                 state.openWorkspaceTab(WorkspaceTabKind.folder),
             onOpenNewFolderTab: () => state.openWorkspaceTab(
@@ -320,6 +348,10 @@ class _AppShellState extends State<AppShell> {
       WorkspaceTabKind.duplicates => const DuplicateImagesScreen(
         showBackButton: false,
       ),
+      WorkspaceTabKind.statistics => const StatisticsScreen(
+        showBackButton: false,
+      ),
+      WorkspaceTabKind.history => const HistoryScreen(showBackButton: false),
       WorkspaceTabKind.review => ReviewScreen(
         sessionId: tab.sessionId ?? '',
         initialMode: tab.startInIndividual ? ReviewMode.cards : ReviewMode.grid,
@@ -340,6 +372,8 @@ class _AppShellDrawer extends StatelessWidget {
     required this.onSelectGroupCleanup,
     required this.onSelectSessions,
     required this.onSelectDuplicates,
+    required this.onSelectStatistics,
+    required this.onSelectHistory,
     required this.onOpenInternalStorage,
     required this.onOpenNewFolderTab,
     required this.onOpenSettings,
@@ -350,6 +384,8 @@ class _AppShellDrawer extends StatelessWidget {
   final VoidCallback onSelectGroupCleanup;
   final VoidCallback onSelectSessions;
   final VoidCallback onSelectDuplicates;
+  final VoidCallback onSelectStatistics;
+  final VoidCallback onSelectHistory;
   final VoidCallback onOpenInternalStorage;
   final VoidCallback onOpenNewFolderTab;
   final VoidCallback onOpenSettings;
@@ -421,6 +457,21 @@ class _AppShellDrawer extends StatelessWidget {
                     label: 'Duplicate files',
                     selected: activeKind == WorkspaceTabKind.duplicates,
                     onTap: () => pick(onSelectDuplicates),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.bar_chart_rounded,
+                    label: 'Statistics',
+                    selected: activeKind == WorkspaceTabKind.statistics,
+                    onTap: () => pick(onSelectStatistics),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.history_rounded,
+                    label: 'History',
+                    trailing: state.historyBatchCount == 0
+                        ? null
+                        : '${state.historyBatchCount}',
+                    selected: activeKind == WorkspaceTabKind.history,
+                    onTap: () => pick(onSelectHistory),
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(

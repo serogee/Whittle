@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:whittle/data/whittle_database.dart';
+import 'package:whittle/domain/models/cleanup_history.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 
@@ -349,6 +350,168 @@ void main() {
     await db.markFilesAppliedReviewed([f1]);
     progress = await db.loadReviewedProgressKeys(kind: 'real');
     expect(progress.appliedKeys, WhittleDatabase.reviewedFileKeys(f1));
+    await db.close();
+  });
+
+  test('v6 database upgrades to v7 and supports history persistence with optional lifetime reset', () async {
+    final path = p.join(dir.path, 'whittle_v6.db');
+    final v6 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 6,
+        onCreate: (db, _) async {
+          await WhittleDatabase.createV1SchemaForTest(db);
+          await db.execute(
+            'ALTER TABLE session_items ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0',
+          );
+          await db.execute('ALTER TABLE sessions ADD COLUMN kind TEXT');
+          await db.execute('ALTER TABLE sessions ADD COLUMN query_json TEXT');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS library_files (
+                uri TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                parent_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                modified_at INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                file_json TEXT NOT NULL
+              )
+            ''');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS library_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT
+              )
+            ''');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS file_hashes (
+                uri TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                modified_at INTEGER NOT NULL,
+                sha256 TEXT NOT NULL
+              )
+            ''');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS quick_move_presets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS quick_move_folders (
+                id TEXT PRIMARY KEY,
+                preset_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                uri TEXT NOT NULL,
+                display_path TEXT NOT NULL,
+                visible_in_review INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+          await db.execute('''
+              CREATE TABLE IF NOT EXISTS applied_reviewed_files (
+                file_key TEXT PRIMARY KEY,
+                applied_at INTEGER NOT NULL
+              )
+            ''');
+        },
+      ),
+    );
+    await v6.insert('applied_reviewed_files', {
+      'file_key': 'content://media/external/images/media/42',
+      'applied_at': 1000,
+    });
+    await v6.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final progress = await db.loadReviewedProgressKeys();
+    expect(
+      progress.appliedKeys,
+      contains('content://media/external/images/media/42'),
+    );
+
+    final batch = HistoryBatch(
+      id: 'hist_1',
+      sessionId: 'sess_1',
+      title: 'Screenshots',
+      sourceKind: CleanupSourceKind.groupCleanup,
+      sourceLabel: 'Group cleanup',
+      appliedAt: DateTime(2026, 12, 7, 21, 0),
+      reviewDurationMs: 60000,
+      discardedCount: 2,
+      trashCount: 1,
+      permanentCount: 1,
+      movedCount: 1,
+      keptCount: 1,
+      failedCount: 0,
+      freedBytes: 5000,
+      movedBytes: 1200,
+      isDuplicateBatch: false,
+    );
+    final items = [
+      const HistoryItem(
+        id: 'hist_1_0',
+        batchId: 'hist_1',
+        fileName: 'Screenshot_01.png',
+        category: 'screenshots',
+        sizeBytes: 3000,
+        parentFolder: 'Pictures/Screenshots',
+        decision: DecisionType.discard,
+        deletionMode: DeletionMode.trash,
+        succeeded: true,
+      ),
+      const HistoryItem(
+        id: 'hist_1_1',
+        batchId: 'hist_1',
+        fileName: 'old.apk',
+        category: 'installers',
+        sizeBytes: 2000,
+        parentFolder: 'Downloads',
+        decision: DecisionType.discard,
+        deletionMode: DeletionMode.permanent,
+        succeeded: true,
+      ),
+      const HistoryItem(
+        id: 'hist_1_2',
+        batchId: 'hist_1',
+        fileName: 'receipt.png',
+        category: 'images',
+        sizeBytes: 1200,
+        parentFolder: 'Pictures/Screenshots',
+        decision: DecisionType.move,
+        destinationLabel: 'Receipts',
+        destinationUri: '/storage/emulated/0/Receipts',
+        succeeded: true,
+      ),
+    ];
+
+    await db.recordAppliedBatchAtomic(batch, items);
+    final loaded = await db.loadHistoryBatches();
+    expect(loaded.length, 1);
+    expect(loaded.first.items.length, 3);
+    expect(loaded.first.deletionMode, BatchDeletionMode.mixed);
+
+    var lifetime = await db.loadLifetimeStats();
+    expect(lifetime.freedBytes, 5000);
+    expect(lifetime.filesSorted, 4);
+    expect(lifetime.trashCount, 1);
+    expect(lifetime.permanentCount, 1);
+    expect(lifetime.destinationMoveCounts['Receipts'], 1);
+
+    // Clearing history without resetting keeps all-time lifetime stats.
+    await db.clearHistory(resetLifetimeStats: false);
+    expect(await db.loadHistoryBatches(), isEmpty);
+    lifetime = await db.loadLifetimeStats();
+    expect(lifetime.freedBytes, 5000);
+    expect(lifetime.filesSorted, 4);
+
+    // Clearing with resetLifetimeStats zeroes lifetime stats too.
+    await db.clearHistory(resetLifetimeStats: true);
+    lifetime = await db.loadLifetimeStats();
+    expect(lifetime.isEmpty, isTrue);
+
     await db.close();
   });
 }
