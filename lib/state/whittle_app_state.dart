@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../data/android_storage_gateway.dart';
 import '../data/storage_gateway.dart';
 import '../data/whittle_database.dart';
+import '../domain/models/cleanup_history.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 import '../domain/session_engine.dart';
@@ -16,6 +17,8 @@ enum WorkspaceTabKind {
   groupCleanup,
   sessions,
   duplicates,
+  statistics,
+  history,
   review,
   folder;
 
@@ -216,6 +219,8 @@ class WhittleAppState extends ChangeNotifier {
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
 
     await refreshAccessAndData();
+    lifetimeStats = await db.loadLifetimeStats();
+    historyBatchCount = await db.countHistoryBatches();
     isInitialized = true;
     notifyListeners();
     unawaited(libraryIndex.load());
@@ -486,7 +491,9 @@ class WhittleAppState extends ChangeNotifier {
     // Singleton workspace tabs focus the existing tab when already open.
     if (kind == WorkspaceTabKind.groupCleanup ||
         kind == WorkspaceTabKind.sessions ||
-        kind == WorkspaceTabKind.duplicates) {
+        kind == WorkspaceTabKind.duplicates ||
+        kind == WorkspaceTabKind.statistics ||
+        kind == WorkspaceTabKind.history) {
       final existing = workspaceTabs.where((t) => t.kind == kind).firstOrNull;
       if (existing != null) {
         activeWorkspaceTabId = existing.id;
@@ -500,6 +507,8 @@ class WhittleAppState extends ChangeNotifier {
             WorkspaceTabKind.groupCleanup => 'Group cleanup',
             WorkspaceTabKind.sessions => 'Sessions',
             WorkspaceTabKind.duplicates => 'Duplicates',
+            WorkspaceTabKind.statistics => 'Statistics',
+            WorkspaceTabKind.history => 'History',
             _ => 'Tab',
           };
       final tab = WorkspaceTab(
@@ -931,6 +940,8 @@ class WhittleAppState extends ChangeNotifier {
     required List<FileEntry> files,
     String? originTabId,
     bool recursive = false,
+    CleanupSourceKind? sourceKind,
+    String? sourceLabel,
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
     final session = await db.createSession(
@@ -941,15 +952,34 @@ class WhittleAppState extends ChangeNotifier {
       originTabId: originTabId,
       recursive: recursive,
       kind: 'real',
+      sourceKind: sourceKind?.name,
+      sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
     );
     await refreshSessions();
     return session;
   }
 
-  /// After an apply: refresh session cards and drop removed or moved files
-  /// from the index so Home stops suggesting them.
+  LifetimeStatsSnapshot lifetimeStats = const LifetimeStatsSnapshot();
+  int historyBatchCount = 0;
+  int historyRevision = 0;
+
+  Future<void> refreshHistorySummary() async {
+    lifetimeStats = await db.loadLifetimeStats();
+    historyBatchCount = await db.countHistoryBatches();
+    historyRevision++;
+    notifyListeners();
+  }
+
+  Future<void> clearHistory({bool resetLifetimeStats = false}) async {
+    await db.clearHistory(resetLifetimeStats: resetLifetimeStats);
+    await refreshHistorySummary();
+  }
+
+  /// After an apply: refresh session cards, history totals, and drop removed
+  /// or moved files from the index so Home stops suggesting them.
   Future<void> afterApply(CleanupSession session) async {
     await refreshSessions();
+    await refreshHistorySummary();
     unawaited(
       libraryIndex.removeUris([
         for (final i in session.items)

@@ -13,6 +13,7 @@ import '../../state/whittle_app_state.dart';
 import '../../theme/whittle_motion.dart';
 import '../../widgets/file_preview_surface.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../../widgets/tab_visibility.dart';
 import '../files/file_preview_screen.dart';
 import '../settings/quick_move_screen.dart';
 import 'final_review_screen.dart';
@@ -45,14 +46,56 @@ class ReviewScreen extends StatefulWidget {
   State<ReviewScreen> createState() => _ReviewScreenState();
 }
 
-class _ReviewScreenState extends State<ReviewScreen> {
+class _ReviewScreenState extends State<ReviewScreen>
+    with WidgetsBindingObserver {
   ReviewController? _controller;
   final ScrollController _gridScroll = ScrollController();
+  DateTime? _activeSince;
+  bool _appResumed = true;
+  bool _tabActive = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  void _syncActiveTimer({bool forcePause = false}) {
+    final shouldRun = !forcePause && _appResumed && _tabActive;
+    if (shouldRun) {
+      _activeSince ??= DateTime.now();
+    } else {
+      _flushActiveDuration();
+    }
+  }
+
+  Future<void> _flushActiveDuration() async {
+    final started = _activeSince;
+    _activeSince = null;
+    if (started == null) return;
+    final elapsedMs = DateTime.now().difference(started).inMilliseconds;
+    if (elapsedMs <= 0) return;
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.db.addSessionReviewDuration(widget.sessionId, elapsedMs);
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _syncActiveTimer();
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_controller != null) return;
+    _tabActive = AppTabVisibility.isActiveOf(context);
+    if (_controller != null) {
+      _syncActiveTimer();
+      return;
+    }
     final state = WhittleScope.read(context);
     _controller = ReviewController(
       sessionId: widget.sessionId,
@@ -64,10 +107,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
     widget.onIndividualModeChanged?.call(
       widget.initialMode == ReviewMode.cards,
     );
+    _syncActiveTimer();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _flushActiveDuration();
     widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
     _controller?.dispose();
@@ -115,11 +161,15 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
   Future<void> _openFinalReview() async {
     final c = _controller!;
+    await _flushActiveDuration();
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => FinalReviewScreen(sessionId: c.sessionId),
       ),
     );
+    if (!mounted) return;
+    _syncActiveTimer();
     await c.reload();
   }
 

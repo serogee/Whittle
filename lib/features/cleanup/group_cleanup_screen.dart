@@ -5,6 +5,7 @@ import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
 import '../../domain/cleanup_grouping.dart';
 import '../../domain/file_classifier.dart';
+import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
@@ -431,6 +432,8 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
           title: group.title,
           files: files,
           startInIndividual: true,
+          sourceKind: CleanupSourceKind.groupCleanup,
+          sourceLabel: 'Group cleanup',
         );
       }
       if (mounted) await _loadData();

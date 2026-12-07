@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../design/design.dart';
 import '../../data/storage_gateway.dart';
 import '../../domain/duplicate_scanner.dart';
+import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
@@ -218,6 +219,8 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
         title: 'Duplicate ${_typeFilter.noun}',
         subtitle: '${files.length} ${files.length == 1 ? 'copy' : 'copies'}',
         files: files,
+        sourceKind: CleanupSourceKind.duplicates,
+        sourceLabel: '${_typeFilter.label} scan',
       );
       for (final item in session.items) {
         session = await state.sessionEngine
