@@ -1,0 +1,823 @@
+import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import '../../data/storage_gateway.dart';
+import '../../design/design.dart';
+import '../../domain/cleanup_grouping.dart';
+import '../../domain/file_classifier.dart';
+import '../../domain/models/cleanup_session.dart';
+import '../../domain/models/file_entry.dart';
+import '../../state/whittle_app_state.dart';
+import '../../widgets/file_thumbnail.dart';
+import '../home/start_session.dart';
+
+/// Sponge-style Group Cleanup screen: browse files grouped by Folder, File type,
+/// or Date range with search, shared Simple/Advanced filters, item count limits,
+/// 9-option sorting, and zero-drift reviewed progress.
+class GroupCleanupScreen extends StatefulWidget {
+  const GroupCleanupScreen({
+    super.key,
+    this.showBackButton = true,
+    this.onStartSession,
+  });
+
+  final bool showBackButton;
+  final Future<void> Function(String title, List<FileEntry> files)?
+  onStartSession;
+
+  @override
+  State<GroupCleanupScreen> createState() => _GroupCleanupScreenState();
+}
+
+class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
+  final TextEditingController _searchController = TextEditingController();
+
+  CleanupGroupBy _groupBy = CleanupGroupBy.folder;
+  CleanupGroupSort _sort = CleanupGroupSort.largestSize;
+  FilterSelection _filterSelection = FilterSelection.all();
+  CleanupItemLimit _itemLimit = CleanupItemLimit.all;
+  bool _includeSubfolders = false;
+  CleanupAgeFilter _ageFilter = CleanupAgeFilter.any;
+  CleanupMinSizeFilter _minSizeFilter = CleanupMinSizeFilter.any;
+
+  List<FileEntry> _allFiles = const [];
+  Set<String> _appliedKeys = const {};
+  Set<String> _pendingKeys = const {};
+  bool _loading = true;
+  bool _starting = false;
+  String _searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController.addListener(() {
+      if (_searchQuery != _searchController.text) {
+        setState(() => _searchQuery = _searchController.text);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadData() async {
+    final state = WhittleScope.read(context);
+    setState(() => _loading = true);
+    try {
+      await state.libraryIndex.settled;
+      var files = await state.libraryIndex.allFiles();
+      if (files.isEmpty) {
+        await state.libraryIndex.refresh();
+        files = await state.libraryIndex.allFiles();
+      }
+      final kind = state.isDemoMode ? 'demo' : 'real';
+      final progress = await state.db.loadReviewedProgressKeys(kind: kind);
+      if (!mounted) return;
+      setState(() {
+        _allFiles = files;
+        _appliedKeys = progress.appliedKeys;
+        _pendingKeys = progress.pendingKeys;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  int get _activeFilterCount {
+    var count = 0;
+    if (!_filterSelection.allTypesSelected) count++;
+    if (_itemLimit != CleanupItemLimit.all) count++;
+    if (_includeSubfolders) count++;
+    if (_ageFilter != CleanupAgeFilter.any) count++;
+    if (_minSizeFilter != CleanupMinSizeFilter.any) count++;
+    return count;
+  }
+
+  Future<void> _pickGrouping() async {
+    final c = WColors.of(context);
+    final picked = await showWBottomSheet<CleanupGroupBy>(
+      context: context,
+      title: 'Group by',
+      scrollable: false,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final mode in CleanupGroupBy.values)
+            WListRow(
+              leading: WRowIcon(_iconForGroupBy(mode)),
+              title: mode.label,
+              subtitle: switch (mode) {
+                CleanupGroupBy.folder => 'Group files by their folder',
+                CleanupGroupBy.fileType =>
+                  'Images, videos, documents, and more',
+                CleanupGroupBy.dateRange => 'Group files by month and year',
+              },
+              trailing: mode == _groupBy
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(mode),
+            ),
+        ],
+      ),
+    );
+    if (picked != null && picked != _groupBy && mounted) {
+      setState(() => _groupBy = picked);
+    }
+  }
+
+  Future<void> _pickSort() async {
+    final c = WColors.of(context);
+    final picked = await showWBottomSheet<CleanupGroupSort>(
+      context: context,
+      title: 'Sort groups',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final opt in CleanupGroupSort.values)
+            WListRow(
+              title: opt.label,
+              trailing: opt == _sort
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(opt),
+            ),
+        ],
+      ),
+    );
+    if (picked != null && picked != _sort && mounted) {
+      setState(() => _sort = picked);
+    }
+  }
+
+  Future<void> _openFilters() async {
+    var draftFilter = _filterSelection;
+    var draftLimit = _itemLimit;
+    var draftSubfolders = _includeSubfolders;
+    var draftAge = _ageFilter;
+    var draftMinSize = _minSizeFilter;
+    var advancedMode = false;
+    final expandedCats = <FileCategory>{};
+
+    final applied = await showWBottomSheet<bool>(
+      context: context,
+      title: 'Filters',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final c = WColors.of(ctx);
+          final previewCount = buildCleanupGroups(
+            files: _allFiles,
+            groupBy: _groupBy,
+            filterSelection: draftFilter,
+            sort: _sort,
+            searchQuery: _searchQuery,
+            includeSubfolders: draftSubfolders,
+            ageFilter: draftAge,
+            minSizeFilter: draftMinSize,
+            appliedKeys: _appliedKeys,
+            pendingKeys: _pendingKeys,
+          ).fold<int>(0, (sum, g) => sum + g.totalCount);
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'File types',
+                      style: WType.label.copyWith(color: c.ink),
+                    ),
+                  ),
+                  Text(
+                    '$previewCount matching',
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
+                  ),
+                ],
+              ),
+              const SizedBox(height: WSpace.xs),
+              WSegmented<bool>(
+                expand: true,
+                segments: const [
+                  WSegment(value: false, label: 'Simple'),
+                  WSegment(value: true, label: 'Advanced'),
+                ],
+                selected: advancedMode,
+                onChanged: (v) => setSheetState(() => advancedMode = v),
+              ),
+              const SizedBox(height: WSpace.sm),
+              if (!advancedMode)
+                Wrap(
+                  spacing: WSpace.xs,
+                  runSpacing: WSpace.xs,
+                  children: [
+                    WChip(
+                      label: 'All types',
+                      selected: draftFilter.allTypesSelected,
+                      onTap: () => setSheetState(() {
+                        draftFilter = draftFilter.allTypesSelected
+                            ? FilterSelection.none()
+                            : FilterSelection.all();
+                      }),
+                    ),
+                    for (final cat in FileCategory.values)
+                      WChip(
+                        label: cat.label,
+                        selected:
+                            draftFilter.stateForCategory(cat) ==
+                            CategorySelectionState.all,
+                        partial:
+                            draftFilter.stateForCategory(cat) ==
+                            CategorySelectionState.partial,
+                        onTap: () => setSheetState(() {
+                          draftFilter = draftFilter.toggleCategory(cat);
+                        }),
+                      ),
+                  ],
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final cat in FileCategory.values) ...[
+                      Builder(
+                        builder: (_) {
+                          final exts =
+                              FileClassifier.categoryExtensions[cat] ??
+                              const <String>[];
+                          final st = draftFilter.stateForCategory(cat);
+                          final open = expandedCats.contains(cat);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  WChip(
+                                    label: cat.label,
+                                    selected: st == CategorySelectionState.all,
+                                    partial:
+                                        st == CategorySelectionState.partial,
+                                    onTap: () => setSheetState(() {
+                                      draftFilter = draftFilter.toggleCategory(
+                                        cat,
+                                      );
+                                    }),
+                                  ),
+                                  if (exts.isNotEmpty) ...[
+                                    const Spacer(),
+                                    WButton.text(
+                                      label: open
+                                          ? 'Hide formats'
+                                          : '${exts.length} formats',
+                                      onPressed: () => setSheetState(() {
+                                        if (!expandedCats.remove(cat)) {
+                                          expandedCats.add(cat);
+                                        }
+                                      }),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (open && exts.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: WSpace.sm,
+                                    top: WSpace.xxs,
+                                    bottom: WSpace.xs,
+                                  ),
+                                  child: Wrap(
+                                    spacing: WSpace.xxs,
+                                    runSpacing: WSpace.xxs,
+                                    children: [
+                                      for (final ext in exts)
+                                        WChip(
+                                          label: '.$ext',
+                                          selected: draftFilter
+                                              .isFormatSelected(cat, ext),
+                                          onTap: () => setSheetState(() {
+                                            draftFilter = draftFilter
+                                                .toggleFormat(cat, ext);
+                                          }),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              const SizedBox(height: WSpace.xxs),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              const SizedBox(height: WSpace.md),
+              Text(
+                'Item count limit per session',
+                style: WType.label.copyWith(color: c.ink),
+              ),
+              const SizedBox(height: WSpace.xxs),
+              Text(
+                'Applied after filtering, newest files first.',
+                style: WType.caption.copyWith(color: c.inkMuted),
+              ),
+              const SizedBox(height: WSpace.xs),
+              WSegmented<CleanupItemLimit>(
+                expand: true,
+                segments: const [
+                  WSegment(value: CleanupItemLimit.all, label: 'All'),
+                  WSegment(value: CleanupItemLimit.newest50, label: '50'),
+                  WSegment(value: CleanupItemLimit.newest100, label: '100'),
+                  WSegment(value: CleanupItemLimit.newest250, label: '250'),
+                ],
+                selected: draftLimit,
+                onChanged: (v) => setSheetState(() => draftLimit = v),
+              ),
+              const SizedBox(height: WSpace.md),
+              Text('Folder scope', style: WType.label.copyWith(color: c.ink)),
+              const SizedBox(height: WSpace.xs),
+              WSegmented<bool>(
+                expand: true,
+                segments: const [
+                  WSegment(value: false, label: 'This folder only'),
+                  WSegment(value: true, label: 'Include subfolders'),
+                ],
+                selected: draftSubfolders,
+                onChanged: (v) => setSheetState(() => draftSubfolders = v),
+              ),
+              const SizedBox(height: WSpace.md),
+              Text('Age', style: WType.label.copyWith(color: c.ink)),
+              const SizedBox(height: WSpace.xs),
+              Wrap(
+                spacing: WSpace.xs,
+                runSpacing: WSpace.xs,
+                children: [
+                  for (final age in CleanupAgeFilter.values)
+                    WChip(
+                      label: age.label,
+                      selected: draftAge == age,
+                      onTap: () => setSheetState(() => draftAge = age),
+                    ),
+                ],
+              ),
+              const SizedBox(height: WSpace.md),
+              Text('Minimum size', style: WType.label.copyWith(color: c.ink)),
+              const SizedBox(height: WSpace.xs),
+              Wrap(
+                spacing: WSpace.xs,
+                runSpacing: WSpace.xs,
+                children: [
+                  for (final sz in CleanupMinSizeFilter.values)
+                    WChip(
+                      label: sz.label,
+                      selected: draftMinSize == sz,
+                      onTap: () => setSheetState(() => draftMinSize = sz),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+      footer: (ctx) => Row(
+        children: [
+          WButton.text(
+            label: 'Reset',
+            onPressed: () {
+              draftFilter = FilterSelection.all();
+              draftLimit = CleanupItemLimit.all;
+              draftSubfolders = false;
+              draftAge = CleanupAgeFilter.any;
+              draftMinSize = CleanupMinSizeFilter.any;
+              Navigator.of(ctx).pop(true);
+            },
+          ),
+          const Spacer(),
+          WButton.primary(
+            label: 'Apply filters',
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+
+    if (applied == true && mounted) {
+      setState(() {
+        _filterSelection = draftFilter;
+        _itemLimit = draftLimit;
+        _includeSubfolders = draftSubfolders;
+        _ageFilter = draftAge;
+        _minSizeFilter = draftMinSize;
+      });
+    }
+  }
+
+  Future<void> _openGroup(CleanupGroup group) async {
+    if (_starting) return;
+    setState(() => _starting = true);
+    try {
+      final files = group.filesForSession(_itemLimit);
+      if (widget.onStartSession != null) {
+        await widget.onStartSession!(group.title, files);
+      } else {
+        await startCleanupSession(context, title: group.title, files: files);
+      }
+      if (mounted) await _loadData();
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  static IconData _iconForGroupBy(CleanupGroupBy mode) => switch (mode) {
+    CleanupGroupBy.folder => Symbols.folder_rounded,
+    CleanupGroupBy.fileType => Symbols.category_rounded,
+    CleanupGroupBy.dateRange => Symbols.calendar_month_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final state = WhittleScope.of(context);
+    final groups = buildCleanupGroups(
+      files: _allFiles,
+      groupBy: _groupBy,
+      filterSelection: _filterSelection,
+      sort: _sort,
+      searchQuery: _searchQuery,
+      includeSubfolders: _includeSubfolders,
+      ageFilter: _ageFilter,
+      minSizeFilter: _minSizeFilter,
+      appliedKeys: _appliedKeys,
+      pendingKeys: _pendingKeys,
+    );
+    final filterCount = _activeFilterCount;
+
+    return Scaffold(
+      backgroundColor: c.paper,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                WSpace.xxs,
+                WSpace.xxs,
+                WSpace.gutter,
+                WSpace.xxs,
+              ),
+              child: Row(
+                children: [
+                  if (widget.showBackButton)
+                    WIconButton(
+                      icon: Symbols.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    )
+                  else
+                    const SizedBox(width: WSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Group cleanup',
+                          style: WType.title.copyWith(color: c.ink),
+                        ),
+                        if (!_loading)
+                          Text(
+                            '${groups.length} '
+                            '${groups.length == 1 ? 'group' : 'groups'}',
+                            style: WType.figures(WType.caption)
+                                .copyWith(color: c.inkMuted),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Search bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                WSpace.gutter,
+                WSpace.xxs,
+                WSpace.gutter,
+                WSpace.xs,
+              ),
+              child: Container(
+                height: 44,
+                decoration: BoxDecoration(
+                  color: c.sunken,
+                  borderRadius: WRadius.pillAll,
+                  border: Border.all(color: c.hairline),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: WSpace.sm),
+                child: Row(
+                  children: [
+                    Icon(Symbols.search_rounded, size: 20, color: c.inkMuted),
+                    const SizedBox(width: WSpace.xs),
+                    Expanded(
+                      child: TextField(
+                        controller: _searchController,
+                        style: WType.body.copyWith(color: c.ink),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          border: InputBorder.none,
+                          hintText: 'Search folders, types, or files',
+                          hintStyle: WType.body.copyWith(color: c.inkSubtle),
+                        ),
+                      ),
+                    ),
+                    if (_searchQuery.isNotEmpty)
+                      GestureDetector(
+                        onTap: () => _searchController.clear(),
+                        child: Icon(
+                          Symbols.close_rounded,
+                          size: 18,
+                          color: c.inkMuted,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            // 3 Dropdown Pills: Grouping, Filters, Sort
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                WSpace.gutter,
+                0,
+                WSpace.gutter,
+                WSpace.xs,
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _DropdownPill(
+                      icon: _iconForGroupBy(_groupBy),
+                      label: _groupBy.label,
+                      semanticLabel: 'Grouping: ${_groupBy.label}',
+                      onTap: _pickGrouping,
+                    ),
+                    const SizedBox(width: WSpace.xs),
+                    _DropdownPill(
+                      icon: Symbols.tune_rounded,
+                      label: filterCount > 0
+                          ? 'Filters ($filterCount)'
+                          : 'Filters',
+                      selected: filterCount > 0,
+                      semanticLabel: 'Filters',
+                      onTap: _openFilters,
+                    ),
+                    const SizedBox(width: WSpace.xs),
+                    _DropdownPill(
+                      icon: Symbols.swap_vert_rounded,
+                      label: _sort.label,
+                      semanticLabel: 'Sort: ${_sort.label}',
+                      onTap: _pickSort,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // Group cards list
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : groups.isEmpty
+                  ? WEmptyState(
+                      message: filterCount > 0 || _searchQuery.isNotEmpty
+                          ? 'No groups match these filters.'
+                          : 'No files to group right now.',
+                      actionLabel: filterCount > 0 || _searchQuery.isNotEmpty
+                          ? 'Reset filters'
+                          : 'Refresh',
+                      onAction: () {
+                        if (filterCount > 0 || _searchQuery.isNotEmpty) {
+                          _searchController.clear();
+                          setState(() {
+                            _filterSelection = FilterSelection.all();
+                            _itemLimit = CleanupItemLimit.all;
+                            _includeSubfolders = false;
+                            _ageFilter = CleanupAgeFilter.any;
+                            _minSizeFilter = CleanupMinSizeFilter.any;
+                          });
+                        } else {
+                          _loadData();
+                        }
+                      },
+                    )
+                  : RefreshIndicator(
+                      color: c.ink,
+                      onRefresh: () async {
+                        await state.libraryIndex.refresh();
+                        await _loadData();
+                      },
+                      child: ListView.separated(
+                        padding: EdgeInsets.fromLTRB(
+                          WSpace.gutter,
+                          WSpace.xs,
+                          WSpace.gutter,
+                          MediaQuery.paddingOf(context).bottom + WSpace.xl,
+                        ),
+                        itemCount: groups.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(height: WSpace.xs),
+                        itemBuilder: (_, i) {
+                          final g = groups[i];
+                          return _GroupCard(
+                            group: g,
+                            itemLimit: _itemLimit,
+                            gateway: state.gateway,
+                            onTap: () => _openGroup(g),
+                          );
+                        },
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DropdownPill extends StatelessWidget {
+  const _DropdownPill({
+    required this.icon,
+    required this.label,
+    required this.semanticLabel,
+    required this.onTap,
+    this.selected = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String semanticLabel;
+  final VoidCallback onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final bg = selected ? c.ink : c.surface;
+    final fg = selected ? c.onInk : c.ink;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: WPressable(
+        borderRadius: WRadius.pillAll,
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: WSpace.sm),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: WRadius.pillAll,
+            border: Border.all(color: selected ? c.ink : c.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: WType.caption.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(Symbols.keyboard_arrow_down_rounded, size: 16, color: fg),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupCard extends StatelessWidget {
+  const _GroupCard({
+    required this.group,
+    required this.itemLimit,
+    required this.gateway,
+    required this.onTap,
+  });
+
+  final CleanupGroup group;
+  final CleanupItemLimit itemLimit;
+  final StorageGateway gateway;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final completed = group.isCompleted;
+    final cap = itemLimit.maxCount;
+    final sessionCount = cap == null || group.totalCount <= cap
+        ? group.totalCount
+        : cap;
+
+    return WCard(
+      padding: EdgeInsets.zero,
+      child: WPressable(
+        borderRadius: WRadius.mdAll,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(WSpace.sm),
+          child: Row(
+            children: [
+              // Leading representative thumbnail
+              ClipRRect(
+                borderRadius: WRadius.smAll,
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: FileThumbnail(
+                    entry: group.representativeFile,
+                    gateway: gateway,
+                    size: 52,
+                    borderRadius: 0,
+                  ),
+                ),
+              ),
+              const SizedBox(width: WSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      group.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.label.copyWith(
+                        color: completed ? c.inkSubtle : c.ink,
+                        decoration: completed
+                            ? TextDecoration.lineThrough
+                            : TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Text(
+                          '${group.reviewedCount}/${group.totalCount} reviewed',
+                          style: WType.figures(WType.caption)
+                              .copyWith(color: c.inkMuted),
+                        ),
+                        const SizedBox(width: WSpace.xs),
+                        Text(
+                          formatBytes(group.totalBytes),
+                          style: WType.figures(WType.caption)
+                              .copyWith(color: c.inkSubtle),
+                        ),
+                      ],
+                    ),
+                    if (cap != null && group.totalCount > cap) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Opens newest $sessionCount files',
+                        style: WType.caption.copyWith(
+                          color: c.inkSubtle,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: WSpace.xs),
+              Semantics(
+                button: true,
+                label: 'Review ${group.title}',
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: completed ? c.keepTint : c.sunken,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    completed
+                        ? Symbols.check_rounded
+                        : Symbols.arrow_forward_rounded,
+                    size: 20,
+                    color: completed ? c.keep : c.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
