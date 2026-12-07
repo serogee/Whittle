@@ -6,10 +6,12 @@ import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
     private var storageBridge: WhittleStorageBridge? = null
+    private var updateBridge: WhittleUpdateBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         storageBridge = WhittleStorageBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        updateBridge = WhittleUpdateBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -33,6 +35,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         storageBridge?.dispose()
         storageBridge = null
+        updateBridge?.dispose()
+        updateBridge = null
         super.onDestroy()
     }
 }

@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../data/app_updater.dart';
 import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
@@ -11,8 +15,45 @@ import 'quick_move_screen.dart';
 
 /// Four groups, each row showing its current value. Anything with more than
 /// two choices opens a short sheet; anything with a list opens a screen.
-class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key, this.updater});
+
+  /// Optional test hook for the manual Settings updater.
+  final AppUpdater? updater;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late final AppUpdater _updater = widget.updater ?? AppUpdater();
+  AppVersionInfo _installedVersion = const AppVersionInfo(
+    versionName: AppUpdater.fallbackVersionName,
+    versionCode: AppUpdater.fallbackVersionCode,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadInstalledVersion());
+  }
+
+  Future<void> _loadInstalledVersion() async {
+    final info = await _updater.loadInstalledVersion();
+    if (!mounted) return;
+    setState(() => _installedVersion = info);
+  }
+
+  Future<void> _openUpdateSheet(BuildContext context) async {
+    await showWBottomSheet<void>(
+      context: context,
+      title: 'App updates',
+      builder: (_) => _UpdateSheetBody(
+        updater: _updater,
+        installedVersion: _installedVersion,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -250,7 +291,15 @@ class SettingsScreen extends StatelessWidget {
                 const WListRow(
                   leading: WRowIcon(Symbols.wifi_off_rounded),
                   title: 'Works offline',
-                  subtitle: 'No account, no internet, nothing uploaded.',
+                  subtitle: 'Your files stay on your phone. Internet is only used when you check for updates.',
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.system_update_rounded),
+                  title: 'Check for updates',
+                  subtitle: 'Manual check via GitHub Releases',
+                  value: _installedVersion.displayTag,
+                  chevron: true,
+                  onTap: () => _openUpdateSheet(context),
                 ),
                 WListRow(
                   leading: const WRowIcon(Symbols.replay_rounded),
@@ -290,6 +339,407 @@ class _Group extends StatelessWidget {
         child: Column(children: children),
       ),
     );
+  }
+}
+
+enum _UpdatePhase {
+  checking,
+  upToDate,
+  available,
+  downloading,
+  permissionRequired,
+  readyToInstall,
+  error,
+}
+
+class _UpdateSheetBody extends StatefulWidget {
+  const _UpdateSheetBody({
+    required this.updater,
+    required this.installedVersion,
+  });
+
+  final AppUpdater updater;
+  final AppVersionInfo installedVersion;
+
+  @override
+  State<_UpdateSheetBody> createState() => _UpdateSheetBodyState();
+}
+
+class _UpdateSheetBodyState extends State<_UpdateSheetBody>
+    with WidgetsBindingObserver {
+  _UpdatePhase _phase = _UpdatePhase.checking;
+  ReleaseUpdateInfo? _release;
+  File? _downloadedApk;
+  String? _errorMessage;
+  int _receivedBytes = 0;
+  int _totalBytes = 0;
+  bool _cancelled = false;
+  bool _waitingForInstallPerm = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_check());
+  }
+
+  @override
+  void dispose() {
+    _cancelled = true;
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _waitingForInstallPerm &&
+        _downloadedApk != null &&
+        mounted) {
+      unawaited(_retryInstallAfterPermission());
+    }
+  }
+
+  Future<void> _retryInstallAfterPermission() async {
+    final allowed = await widget.updater.canInstallPackages();
+    if (!mounted || !allowed) return;
+    _waitingForInstallPerm = false;
+    await _triggerInstall();
+  }
+
+  Future<void> _check() async {
+    setState(() {
+      _phase = _UpdatePhase.checking;
+      _errorMessage = null;
+    });
+    final res = await widget.updater.checkForUpdate(
+      installedOverride: widget.installedVersion,
+    );
+    if (!mounted) return;
+    switch (res.status) {
+      case UpdateCheckStatus.upToDate:
+        setState(() => _phase = _UpdatePhase.upToDate);
+      case UpdateCheckStatus.available:
+        setState(() {
+          _release = res.release;
+          _phase = _UpdatePhase.available;
+        });
+      case UpdateCheckStatus.error:
+        setState(() {
+          _errorMessage = res.errorMessage;
+          _phase = _UpdatePhase.error;
+        });
+    }
+  }
+
+  Future<void> _downloadAndInstall() async {
+    final release = _release;
+    if (release == null) return;
+    _cancelled = false;
+    setState(() {
+      _phase = _UpdatePhase.downloading;
+      _receivedBytes = 0;
+      _totalBytes = release.apkSizeBytes;
+      _errorMessage = null;
+    });
+    try {
+      final file = await widget.updater.downloadReleaseApk(
+        release,
+        isCancelled: () => _cancelled || !mounted,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _receivedBytes = received;
+            _totalBytes = total;
+          });
+        },
+      );
+      if (!mounted) return;
+      _downloadedApk = file;
+      await _triggerInstall();
+    } on UpdateDownloadCancelled {
+      if (!mounted) return;
+      setState(() => _phase = _UpdatePhase.available);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = "Couldn't download the update. Check your connection.";
+        _phase = _UpdatePhase.error;
+      });
+    }
+  }
+
+  Future<void> _triggerInstall() async {
+    final apk = _downloadedApk;
+    if (apk == null) return;
+    final res = await widget.updater.installApk(apk.path);
+    if (!mounted) return;
+    switch (res.status) {
+      case ApkInstallStatus.launched:
+        setState(() => _phase = _UpdatePhase.readyToInstall);
+      case ApkInstallStatus.permissionRequired:
+        _waitingForInstallPerm = true;
+        setState(() => _phase = _UpdatePhase.permissionRequired);
+      case ApkInstallStatus.failed:
+        setState(() {
+          _errorMessage = res.message ?? 'Could not start installer.';
+          _phase = _UpdatePhase.error;
+        });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final currentTag = widget.installedVersion.displayTag;
+
+    switch (_phase) {
+      case _UpdatePhase.checking:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const WProgressBar(
+              value: null,
+              semanticLabel: 'Checking for updates',
+            ),
+            const SizedBox(height: WSpace.md),
+            Text(
+              'Checking GitHub for updates…',
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'Installed version: $currentTag',
+              style: WType.figures(WType.caption).copyWith(color: c.inkSubtle),
+            ),
+          ],
+        );
+
+      case _UpdatePhase.upToDate:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Symbols.check_circle_rounded, color: c.keep, size: 24),
+                const SizedBox(width: WSpace.xs),
+                Expanded(
+                  child: Text(
+                    'You are up to date',
+                    style: WType.body.copyWith(
+                      color: c.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'Whittle $currentTag is the latest release.',
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.md),
+            WButton.primary(
+              label: 'Done',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        );
+
+      case _UpdatePhase.available:
+        final release = _release!;
+        final meta = [
+          'Installed $currentTag',
+          if (release.apkSizeBytes > 0) formatBytes(release.apkSizeBytes),
+        ].join(' | ');
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Whittle ${release.version.tag} is available',
+              style: WType.body.copyWith(
+                color: c.ink,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              meta,
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+            if (release.releaseNotes.isNotEmpty) ...[
+              const SizedBox(height: WSpace.sm),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 220),
+                padding: const EdgeInsets.all(WSpace.sm),
+                decoration: BoxDecoration(
+                  color: c.sunken,
+                  borderRadius: WRadius.mdAll,
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    release.releaseNotes,
+                    style: WType.caption.copyWith(color: c.ink),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: WSpace.md),
+            WButton.primary(
+              label: 'Download & install',
+              icon: Symbols.download_rounded,
+              onPressed: _downloadAndInstall,
+            ),
+            const SizedBox(height: WSpace.xs),
+            WButton.secondary(
+              label: 'Later',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        );
+
+      case _UpdatePhase.downloading:
+        final release = _release!;
+        final fraction = _totalBytes > 0
+            ? (_receivedBytes / _totalBytes).clamp(0.0, 1.0)
+            : null;
+        final percentText = fraction != null
+            ? ' (${(fraction * 100).round()}%)'
+            : '';
+        final progressLabel = _totalBytes > 0
+            ? '${formatBytes(_receivedBytes)} of ${formatBytes(_totalBytes)}$percentText'
+            : '${formatBytes(_receivedBytes)} downloaded';
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Downloading ${release.version.tag}…',
+              style: WType.body.copyWith(
+                color: c.ink,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: WSpace.sm),
+            WProgressBar(value: fraction, semanticLabel: 'Downloading update'),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              progressLabel,
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.md),
+            WButton.secondary(
+              label: 'Cancel',
+              onPressed: () => _cancelled = true,
+            ),
+          ],
+        );
+
+      case _UpdatePhase.permissionRequired:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Allow Whittle to install updates',
+              style: WType.body.copyWith(
+                color: c.ink,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'Turn on "Allow from this source" in Android settings, then return here to install the update.',
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.md),
+            WButton.primary(
+              label: 'Open settings',
+              icon: Symbols.settings_rounded,
+              onPressed: () async {
+                _waitingForInstallPerm = true;
+                await widget.updater.openInstallPackagesSettings();
+              },
+            ),
+            const SizedBox(height: WSpace.xs),
+            WButton.secondary(
+              label: 'Install update',
+              onPressed: _triggerInstall,
+            ),
+          ],
+        );
+
+      case _UpdatePhase.readyToInstall:
+        final release = _release;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Update ready${release != null ? ' (${release.version.tag})' : ''}',
+              style: WType.body.copyWith(
+                color: c.ink,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'Follow the Android prompt to finish installing. Your sessions and settings stay intact.',
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.md),
+            WButton.primary(
+              label: 'Install update',
+              icon: Symbols.install_mobile_rounded,
+              onPressed: _triggerInstall,
+            ),
+            const SizedBox(height: WSpace.xs),
+            WButton.secondary(
+              label: 'Close',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        );
+
+      case _UpdatePhase.error:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Symbols.warning_rounded, color: c.warning, size: 22),
+                const SizedBox(width: WSpace.xs),
+                Expanded(
+                  child: Text(
+                    'Update check failed',
+                    style: WType.body.copyWith(
+                      color: c.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: WSpace.xs),
+            Text(
+              _errorMessage ?? "Couldn't check for updates right now.",
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
+            const SizedBox(height: WSpace.md),
+            WButton.primary(label: 'Try again', onPressed: _check),
+            const SizedBox(height: WSpace.xs),
+            WButton.secondary(
+              label: 'Close',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+        );
+    }
   }
 }
 

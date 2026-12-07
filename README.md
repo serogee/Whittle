@@ -4,7 +4,7 @@ Offline Android file manager built with Flutter and Dart, focused on calm, rever
 
 ## Highlights
 
-- **100% Offline**: No accounts, no cloud sync, and no `INTERNET` permission in `AndroidManifest.xml`.
+- **Offline-First & Private**: No accounts, no cloud sync, no telemetry, and no background network traffic. Internet is only used if you manually tap **Check for updates** in Settings.
 - **Safe Until Final Review**: Every `Move`, `Discard`, and `Keep` decision is queued in local SQLite until confirmed via **Apply changes**.
 - **Files with Folder Tabs**: Browse accessible MediaStore collections and Storage Access Framework (SAF) folders across independent tabs with search, sort, list/grid views, rename, new folders, multi-select copy/move between tabs, and **Clean**.
 - **Fast Cleanup & Exact Duplicate Images**: Filter by folder (this folder only or recursive), file type (Simple categories & Advanced formats), modified date range, or newest-first item limit. Includes byte-identical duplicate image detection (`size → SHA-256 → byte-by-byte`).
