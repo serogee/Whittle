@@ -416,12 +416,16 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
             _BulkMissingDestCard(
               folderLabel: entry.value.first.destinationLabel ?? 'Folder',
               items: entry.value,
+              canRecreate:
+                  (entry.value.first.destinationUri != null &&
+                  !entry.value.first.destinationUri!.startsWith('content://')),
               expanded: _expandedMissingDestKeys.contains(entry.key),
               onToggleExpand: () => setState(() {
                 if (!_expandedMissingDestKeys.remove(entry.key)) {
                   _expandedMissingDestKeys.add(entry.key);
                 }
               }),
+              onRecreate: () => _recreateMissingDestGroup(entry.value),
               onPickFolder: () => _retargetMissingDestGroup(entry.value),
               onUnmarkAll: () => _unmarkGroup(entry.value),
             ),
@@ -629,6 +633,27 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   Future<void> _removeAllUnavailable(List<SessionItem> items) async {
     final ids = items.map((i) => i.itemId).toList();
     await _change((s) => _state.sessionEngine.removeItems(s, ids));
+  }
+
+  Future<void> _recreateMissingDestGroup(List<SessionItem> items) async {
+    final destUri = items.first.destinationUri;
+    final label = items.first.destinationLabel ?? 'Folder';
+    if (destUri == null) return;
+    final res = await _state.gateway.recreateFolder(destUri);
+    if (!mounted) return;
+    if (!res.isSuccess) {
+      showWSnackbar(context, res.message ?? 'Could not recreate folder.');
+      return;
+    }
+    final ids = items.map((i) => i.itemId).toList();
+    await _change(
+      (s) => _state.sessionEngine.updateDestinationForItems(
+        session: s,
+        itemIds: ids,
+        destinationUri: res.resultUri ?? destUri,
+        destinationLabel: label,
+      ),
+    );
   }
 
   Future<void> _retargetMissingDestGroup(List<SessionItem> items) async {
@@ -964,16 +989,20 @@ class _BulkMissingDestCard extends StatelessWidget {
   const _BulkMissingDestCard({
     required this.folderLabel,
     required this.items,
+    required this.canRecreate,
     required this.expanded,
     required this.onToggleExpand,
+    required this.onRecreate,
     required this.onPickFolder,
     required this.onUnmarkAll,
   });
 
   final String folderLabel;
   final List<SessionItem> items;
+  final bool canRecreate;
   final bool expanded;
   final VoidCallback onToggleExpand;
+  final VoidCallback onRecreate;
   final VoidCallback onPickFolder;
   final VoidCallback onUnmarkAll;
 
@@ -1035,6 +1064,11 @@ class _BulkMissingDestCard extends StatelessWidget {
               spacing: WSpace.xs,
               runSpacing: WSpace.xs,
               children: [
+                if (canRecreate)
+                  WButton.secondary(
+                    label: 'Recreate folder',
+                    onPressed: onRecreate,
+                  ),
                 WButton.secondary(
                   label: 'Pick folder for all ${items.length}',
                   onPressed: onPickFolder,
