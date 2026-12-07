@@ -37,15 +37,24 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     // Step 1: Welcome, with the offline promise.
-    expect(find.text('No account · No internet · Nothing uploaded'), findsOneWidget);
+    expect(
+      find.text('No account · No internet · Nothing uploaded'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Get started'));
 
     // Sample files already count as access, so the access step is skipped:
     // a short scan ends on what was found, then Home.
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Looking through your files…'), findsOneWidget);
-    for (var i = 0; i < 200 && find.text('Suggested cleanups').evaluate().isEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    for (
+      var i = 0;
+      i < 200 && find.text('Suggested cleanups').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await tester.pump(const Duration(milliseconds: 50));
     }
 
@@ -64,61 +73,62 @@ void main() {
     });
   });
 
-  testWidgets('Home shows suggestions and the custom cleanup sheet counts files', (
-    WidgetTester tester,
-  ) async {
-    late Directory tempDir;
-    late WhittleDatabase db;
-    late WhittleAppState appState;
+  testWidgets(
+    'Home shows suggestions and the custom cleanup sheet counts files',
+    (WidgetTester tester) async {
+      late Directory tempDir;
+      late WhittleDatabase db;
+      late WhittleAppState appState;
 
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('whittle_widget_');
-      await tempDir.delete(recursive: true);
-      final gateway = DemoStorageGateway(customRoot: tempDir);
-      db = WhittleDatabase(inMemory: true);
-      appState = WhittleAppState(database: db, gatewayOverride: gateway);
-      await appState.initialize();
-      await appState.completeOnboarding();
-      await appState.libraryIndex.load();
-    });
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('whittle_widget_');
+        await tempDir.delete(recursive: true);
+        final gateway = DemoStorageGateway(customRoot: tempDir);
+        db = WhittleDatabase(inMemory: true);
+        appState = WhittleAppState(database: db, gatewayOverride: gateway);
+        await appState.initialize();
+        await appState.completeOnboarding();
+        await appState.libraryIndex.load();
+      });
 
-    await tester.pumpWidget(
-      MediaQuery(
-        data: const MediaQueryData(disableAnimations: true),
-        child: WhittleApp(appState: appState),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: WhittleApp(appState: appState),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
 
-    // One Home, no tab bar.
-    expect(find.text('Whittle'), findsOneWidget);
-    expect(find.text('Fast Cleanup'), findsNothing);
-    expect(find.text("You're looking at sample files."), findsOneWidget);
-    expect(find.text('Screenshots'), findsOneWidget);
-    expect(find.text('Browse files'), findsOneWidget);
+      // One Home, no tab bar.
+      expect(find.text('Whittle'), findsOneWidget);
+      expect(find.text('Fast Cleanup'), findsNothing);
+      expect(find.text("You're looking at sample files."), findsOneWidget);
+      expect(find.text('Screenshots'), findsOneWidget);
+      expect(find.text('Browse files'), findsOneWidget);
 
-    // The custom sheet's button states exactly what you'll get.
-    await tester.ensureVisible(find.text('Custom cleanup'));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('Custom cleanup'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 150)),
-    );
-    await tester.pump(const Duration(milliseconds: 300));
-    final total = appState.libraryIndex.totalCount;
-    expect(find.textContaining('Review $total files'), findsOneWidget);
+      // The custom sheet's button states exactly what you'll get.
+      await tester.ensureVisible(find.text('Custom cleanup'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Custom cleanup'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 150)),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      final total = appState.libraryIndex.totalCount;
+      expect(find.textContaining('Review $total files'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.runAsync(() async {
-      await db.close();
-      try {
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
-      } catch (_) {}
-    });
-  });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await db.close();
+        try {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        } catch (_) {}
+      });
+    },
+  );
 
   testWidgets('Review: grid taps mark files, cards decide and advance', (
     WidgetTester tester,
@@ -159,7 +169,9 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
     await tester.pump(const Duration(milliseconds: 200));
 
     Future<void> settle() async {
@@ -174,16 +186,19 @@ void main() {
     expect(find.text('Review'), findsOneWidget);
 
     // A grid tap marks Discard and the running total appears.
-    await tester.tap(find.bySemanticsLabel(RegExp('^${RegExp.escape(firstName)}')));
+    await tester.tap(
+      find.bySemanticsLabel(RegExp('^${RegExp.escape(firstName)}')),
+    );
     await settle();
     await settle();
     expect(find.text('1 of 3 reviewed'), findsOneWidget);
     expect(find.textContaining('1 to discard'), findsOneWidget);
 
-    // The toggle opens the cards on the same session.
-    await tester.tap(find.text('One by one'));
+    // The toggle opens Individual review on the same session.
+    await tester.tap(find.text('Individual'));
     await settle();
     expect(find.text('Discard'), findsWidgets);
+    expect(find.text('Undo'), findsOneWidget);
     expect(find.text('Skip'), findsOneWidget);
     expect(find.text('Keep'), findsOneWidget);
 
@@ -195,7 +210,7 @@ void main() {
     await tester.tap(find.text('Keep'));
     await settle();
     await settle();
-    expect(find.text('2 of 3'), findsOneWidget);
+    expect(find.text('2/3'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
@@ -257,7 +272,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    for (var i = 0; i < 10 && find.text('will be freed').evaluate().isEmpty; i++) {
+    for (
+      var i = 0;
+      i < 10 && find.text('will be freed').evaluate().isEmpty;
+      i++
+    ) {
       await settle();
     }
     expect(find.text('will be freed'), findsOneWidget);
@@ -273,7 +292,10 @@ void main() {
     // buttons through their callbacks.
     for (final label in ['Discard them too', 'Delete them for good']) {
       await settle();
-      final btn = find.ancestor(of: find.text(label), matching: find.byType(WButton));
+      final btn = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(WButton),
+      );
       if (btn.evaluate().isNotEmpty) {
         tester.widget<WButton>(btn.first).onPressed?.call();
         await settle();
