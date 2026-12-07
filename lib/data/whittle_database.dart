@@ -22,6 +22,10 @@ class WhittleSettingsData {
     this.onboardingCompleted = false,
     this.proceedInTopBar = false,
     this.activeQuickMovePresetId,
+    this.appWideTabs = true,
+    this.hideTabsInIndividualReview = true,
+    this.savedWorkspaceTabsJson,
+    this.activeWorkspaceTabId,
   });
 
   final SortField sortField;
@@ -33,6 +37,10 @@ class WhittleSettingsData {
   final bool onboardingCompleted;
   final bool proceedInTopBar;
   final String? activeQuickMovePresetId;
+  final bool appWideTabs;
+  final bool hideTabsInIndividualReview;
+  final String? savedWorkspaceTabsJson;
+  final String? activeWorkspaceTabId;
 
   WhittleSettingsData copyWith({
     SortField? sortField,
@@ -44,6 +52,10 @@ class WhittleSettingsData {
     bool? onboardingCompleted,
     bool? proceedInTopBar,
     String? activeQuickMovePresetId,
+    bool? appWideTabs,
+    bool? hideTabsInIndividualReview,
+    String? savedWorkspaceTabsJson,
+    String? activeWorkspaceTabId,
   }) {
     return WhittleSettingsData(
       sortField: sortField ?? this.sortField,
@@ -56,6 +68,12 @@ class WhittleSettingsData {
       proceedInTopBar: proceedInTopBar ?? this.proceedInTopBar,
       activeQuickMovePresetId:
           activeQuickMovePresetId ?? this.activeQuickMovePresetId,
+      appWideTabs: appWideTabs ?? this.appWideTabs,
+      hideTabsInIndividualReview:
+          hideTabsInIndividualReview ?? this.hideTabsInIndividualReview,
+      savedWorkspaceTabsJson:
+          savedWorkspaceTabsJson ?? this.savedWorkspaceTabsJson,
+      activeWorkspaceTabId: activeWorkspaceTabId ?? this.activeWorkspaceTabId,
     );
   }
 }
@@ -1211,6 +1229,11 @@ class WhittleDatabase implements FileHashCache {
       onboardingCompleted: map['onboarding_completed'] == 'true',
       proceedInTopBar: map['proceed_in_top_bar'] == 'true',
       activeQuickMovePresetId: map['active_quick_move_preset_id'],
+      appWideTabs: map['app_wide_tabs'] != 'false',
+      hideTabsInIndividualReview:
+          map['hide_tabs_in_individual_review'] != 'false',
+      savedWorkspaceTabsJson: map['saved_workspace_tabs_json'],
+      activeWorkspaceTabId: map['active_workspace_tab_id'],
     );
   }
 

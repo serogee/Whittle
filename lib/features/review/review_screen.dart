@@ -863,7 +863,7 @@ class _IndividualViewState extends State<_IndividualView>
                 onTap: () => showFileInfoSheet(context, file),
               ),
             ),
-            // 3. Sponge Layered Preview extending behind the top ~1/3 of the 4 circular buttons
+            // 3. Layered preview extending behind the top ~1/3 of the 4 circular buttons
             Expanded(
               child: Stack(
                 clipBehavior: Clip.none,

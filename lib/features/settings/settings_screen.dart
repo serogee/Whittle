@@ -147,6 +147,35 @@ class SettingsScreen extends StatelessWidget {
             _Group(
               children: [
                 WListRow(
+                  leading: const WRowIcon(Symbols.tab_rounded),
+                  title: 'App-wide tabs',
+                  subtitle: 'Open folders, cleanup, and sessions as closable tabs beside Home',
+                  trailing: Switch(
+                    value: s.appWideTabs,
+                    onChanged: (v) =>
+                        state.updateSettings(s.copyWith(appWideTabs: v)),
+                  ),
+                  onTap: () => state.updateSettings(
+                    s.copyWith(appWideTabs: !s.appWideTabs),
+                  ),
+                ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.fullscreen_rounded),
+                  title: 'Hide tabs during Individual Review',
+                  subtitle: 'Give previews maximum screen space while swiping',
+                  trailing: Switch(
+                    value: s.hideTabsInIndividualReview,
+                    onChanged: (v) => state.updateSettings(
+                      s.copyWith(hideTabsInIndividualReview: v),
+                    ),
+                  ),
+                  onTap: () => state.updateSettings(
+                    s.copyWith(
+                      hideTabsInIndividualReview: !s.hideTabsInIndividualReview,
+                    ),
+                  ),
+                ),
+                WListRow(
                   leading: const WRowIcon(Symbols.sort_rounded),
                   title: 'Sort files by',
                   value: s.sortField.label,

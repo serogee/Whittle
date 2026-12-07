@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
 import 'design/design.dart';
-import 'features/home/home_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/setup/storage_access_screen.dart';
+import 'features/shell/app_shell.dart';
 import 'state/whittle_app_state.dart';
 
 class WhittleApp extends StatelessWidget {
@@ -44,7 +44,7 @@ class _RootGate extends StatelessWidget {
     if (!state.isInitialized) return const _BootSplash();
     if (!state.settings.onboardingCompleted) return const OnboardingScreen();
     if (!state.accessStatus.hasAnyAccess) return const StorageAccessScreen();
-    return const HomeScreen();
+    return const AppShell();
   }
 }
 
