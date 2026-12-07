@@ -78,6 +78,13 @@ class MediaBatchResult {
 
 enum ConflictStrategy { ask, keepBoth, replace, skip }
 
+class FileMetadata {
+  const FileMetadata({this.durationMs, this.extraMeta});
+
+  final int? durationMs;
+  final Map<String, String>? extraMeta;
+}
+
 class FileOperationResult {
   const FileOperationResult({
     required this.outcome,
@@ -163,6 +170,11 @@ abstract class StorageGateway {
     int maxWidth = 360,
     int maxHeight = 360,
   });
+
+  /// Lazily loads extended file details (media duration, APK package/version)
+  /// on demand instead of parsing every video or APK during directory listing.
+  Future<FileMetadata> loadFileMetadata(FileEntry file) async =>
+      FileMetadata(durationMs: file.durationMs, extraMeta: file.extraMeta);
 
   Future<Uint8List?> readImageBytes(FileEntry file);
 

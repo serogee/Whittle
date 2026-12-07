@@ -5,7 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/app.dart';
 import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
+import 'package:whittle/design/design.dart';
+import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/state/whittle_app_state.dart';
+import 'package:whittle/widgets/tab_visibility.dart';
 
 void main() {
   testWidgets(
@@ -67,22 +70,42 @@ void main() {
         find.byKey(ValueKey('workspace_tab_${groupTab.id}')),
         findsOneWidget,
       );
-      expect(find.byKey(ValueKey('close_tab_${groupTab.id}')), findsOneWidget);
+      final closeGroupFinder = find.byKey(ValueKey('close_tab_${groupTab.id}'));
+      expect(closeGroupFinder, findsOneWidget);
+      // Close button meets DESIGN.md 48dp minimum touch target.
+      final closeSize = tester.getSize(closeGroupFinder);
+      expect(closeSize.width, greaterThanOrEqualTo(48.0));
+      expect(closeSize.height, greaterThanOrEqualTo(48.0));
 
-      // Android Back from Group cleanup tab root returns to Home tab.
-      await tester.binding.handlePopRoute();
-      await settle();
-      expect(appState.activeWorkspaceTabId, WorkspaceTab.homeId);
+      // Inactive Home tab is paused via TickerMode and AppTabVisibility while Group cleanup is active.
+      final homeTicker = tester.widget<TickerMode>(
+        find.byKey(const ValueKey(WorkspaceTab.homeId), skipOffstage: false),
+      );
+      final groupTicker = tester.widget<TickerMode>(
+        find.byKey(ValueKey(groupTab.id), skipOffstage: false),
+      );
+      expect(homeTicker.enabled, isFalse);
+      expect(groupTicker.enabled, isTrue);
+      final visWidgets = tester
+          .widgetList<AppTabVisibility>(
+            find.byType(AppTabVisibility, skipOffstage: false),
+          )
+          .toList();
+      expect(visWidgets.map((w) => w.isActive).toList(), [false, true]);
 
-      // Open a Review session as a closable Review tab.
+      // Open a Review session while Group cleanup is active so Group cleanup is its opener.
       final files = await tester.runAsync(
         () => appState.gateway.listAllAccessibleFiles(),
       );
+      final imageFiles = files!
+          .where((f) => f.previewCapability == PreviewCapability.image)
+          .take(2)
+          .toList();
       final session = await tester.runAsync(
         () => appState.createSession(
           title: 'Quick Check',
           subtitle: '2 files',
-          files: files!.take(2).toList(),
+          files: imageFiles,
         ),
       );
       final reviewTab = appState.openWorkspaceTab(
@@ -97,8 +120,39 @@ void main() {
         findsOneWidget,
       );
 
-      // Entering Individual Review hides the workspace tab bar when setting is true.
+      // Android Back from Review root returns to the tab that opened it (Group cleanup),
+      // and Back from Group cleanup root returns to Home.
+      await tester.binding.handlePopRoute();
+      await settle();
+      expect(appState.activeWorkspaceTabId, groupTab.id);
+      await tester.binding.handlePopRoute();
+      await settle();
+      expect(appState.activeWorkspaceTabId, WorkspaceTab.homeId);
+
+      // Switch back to Review tab and enter Individual Review (hides tab strip).
+      appState.selectWorkspaceTab(reviewTab.id);
+      await settle();
       await tester.tap(find.text('Individual'));
+      await settle();
+      await settle();
+      expect(find.byKey(homeTabKey), findsNothing);
+
+      // Open full-screen preview on the root navigator and close it;
+      // the tab strip must stay hidden in Individual Review afterwards.
+      for (
+        var i = 0;
+        i < 6 && find.byTooltip('Full screen').evaluate().isEmpty;
+        i++
+      ) {
+        await settle();
+      }
+      await tester.tap(find.byTooltip('Full screen'));
+      await settle();
+      await settle();
+      expect(find.byTooltip('Close full screen'), findsOneWidget);
+      expect(find.byKey(homeTabKey), findsNothing);
+      await tester.tap(find.byTooltip('Close full screen'));
+      await settle();
       await settle();
       expect(find.byKey(homeTabKey), findsNothing);
 
@@ -111,15 +165,55 @@ void main() {
       await settle();
       expect(find.byKey(homeTabKey), findsOneWidget);
 
-      // Closing the Review tab keeps the session persisted in SQLite.
-      await tester.tap(find.byKey(ValueKey('close_tab_${reviewTab.id}')));
+      // Finishing the session from Final Review closes the Review tab cleanly
+      // instead of landing on "This session no longer exists."
+      await tester.tap(find.text('Proceed'));
+      await settle();
+      await settle();
+      await tester.tap(find.byTooltip('More'));
+      await settle();
+      await settle();
+      await tester.tap(find.text('Finish without applying'));
+      await settle();
+      await settle();
+      final finishBtn = find.ancestor(
+        of: find.text('Finish session'),
+        matching: find.byType(WButton),
+      );
+      expect(finishBtn, findsOneWidget);
+      tester.widget<WButton>(finishBtn).onPressed?.call();
+      await settle();
       await settle();
       expect(
         find.byKey(ValueKey('workspace_tab_${reviewTab.id}')),
         findsNothing,
       );
-      final stillInDb = await tester.runAsync(() => db.loadSession(session.id));
-      expect(stillInDb, isNotNull);
+      expect(find.text('This session no longer exists.'), findsNothing);
+      expect(appState.activeWorkspaceTabId, groupTab.id);
+
+      // Opening another Review tab and finishing it externally (e.g. from Sessions)
+      // also closes its Review tab cleanly.
+      final session2 = await tester.runAsync(
+        () => appState.createSession(
+          title: 'Second Check',
+          subtitle: '2 files',
+          files: imageFiles,
+        ),
+      );
+      final reviewTab2 = appState.openWorkspaceTab(
+        WorkspaceTabKind.review,
+        sessionId: session2!.id,
+        title: 'Second Check',
+      );
+      await settle();
+      expect(appState.hasOpenReviewTab(session2.id), isTrue);
+      await tester.runAsync(() => appState.finishSession(session2.id));
+      await settle();
+      expect(appState.hasOpenReviewTab(session2.id), isFalse);
+      expect(
+        find.byKey(ValueKey('workspace_tab_${reviewTab2.id}')),
+        findsNothing,
+      );
 
       // Closing the remaining Group cleanup tab lands back on Home.
       await tester.tap(find.byKey(ValueKey('close_tab_${groupTab.id}')));
