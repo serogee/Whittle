@@ -7,27 +7,45 @@ import 'package:whittle/domain/models/file_entry.dart';
 void main() {
   group('FileClassifier', () {
     test('classifies core categories and preview capabilities', () {
-      final jpg = FileClassifier.classify(filename: 'photo.jpg', sizeBytes: 1024);
+      final jpg = FileClassifier.classify(
+        filename: 'photo.jpg',
+        sizeBytes: 1024,
+      );
       expect(jpg.category, FileCategory.images);
       expect(jpg.previewCapability, PreviewCapability.image);
 
-      final rawDng = FileClassifier.classify(filename: 'shot.dng', sizeBytes: 4096);
+      final rawDng = FileClassifier.classify(
+        filename: 'shot.dng',
+        sizeBytes: 4096,
+      );
       expect(rawDng.category, FileCategory.images);
       expect(rawDng.previewCapability, PreviewCapability.metadataCard);
 
-      final gif = FileClassifier.classify(filename: 'loop.gif', sizeBytes: 2048);
+      final gif = FileClassifier.classify(
+        filename: 'loop.gif',
+        sizeBytes: 2048,
+      );
       expect(gif.category, FileCategory.animatedImages);
       expect(gif.previewCapability, PreviewCapability.animatedImage);
 
-      final mp4 = FileClassifier.classify(filename: 'clip.mp4', sizeBytes: 5000);
+      final mp4 = FileClassifier.classify(
+        filename: 'clip.mp4',
+        sizeBytes: 5000,
+      );
       expect(mp4.category, FileCategory.videos);
       expect(mp4.previewCapability, PreviewCapability.video);
 
-      final csv = FileClassifier.classify(filename: 'budget.csv', sizeBytes: 300);
+      final csv = FileClassifier.classify(
+        filename: 'budget.csv',
+        sizeBytes: 300,
+      );
       expect(csv.category, FileCategory.spreadsheets);
       expect(csv.previewCapability, PreviewCapability.textExcerpt);
 
-      final xlsx = FileClassifier.classify(filename: 'budget.xlsx', sizeBytes: 300);
+      final xlsx = FileClassifier.classify(
+        filename: 'budget.xlsx',
+        sizeBytes: 300,
+      );
       expect(xlsx.category, FileCategory.spreadsheets);
       expect(xlsx.previewCapability, PreviewCapability.metadataCard);
 
@@ -50,8 +68,9 @@ void main() {
       expect(videoTs.category, FileCategory.videos);
       expect(videoTs.previewCapability, PreviewCapability.video);
 
-      final codeHeader =
-          Uint8List.fromList('export const x: number = 42;\n'.codeUnits);
+      final codeHeader = Uint8List.fromList(
+        'export const x: number = 42;\n'.codeUnits,
+      );
       final codeTs = FileClassifier.classify(
         filename: 'curve.ts',
         sizeBytes: codeHeader.length,
@@ -62,23 +81,50 @@ void main() {
     });
 
     test('flags safety warnings for databases, backups, app packages, and zero-byte files', () {
-      final db = FileClassifier.classify(filename: 'app.sqlite3', sizeBytes: 2048);
+      final db = FileClassifier.classify(
+        filename: 'app.sqlite3',
+        sizeBytes: 2048,
+      );
       expect(db.category, FileCategory.databases);
       expect(db.safetyWarning, SafetyWarningLevel.database);
       expect(db.safetyWarning.requiresExtraWarning, isTrue);
 
-      final bak = FileClassifier.classify(filename: 'contacts.bak', sizeBytes: 512);
+      final bak = FileClassifier.classify(
+        filename: 'contacts.bak',
+        sizeBytes: 512,
+      );
       expect(bak.category, FileCategory.backups);
       expect(bak.safetyWarning, SafetyWarningLevel.backup);
       expect(bak.safetyWarning.requiresExtraWarning, isTrue);
 
-      final apk = FileClassifier.classify(filename: 'release.apk', sizeBytes: 8000);
+      final apk = FileClassifier.classify(
+        filename: 'release.apk',
+        sizeBytes: 8000,
+      );
       expect(apk.category, FileCategory.appPackages);
       expect(apk.safetyWarning, SafetyWarningLevel.appRelated);
 
       final empty = FileClassifier.classify(filename: 'mystery', sizeBytes: 0);
       expect(empty.category, FileCategory.temporary);
       expect(empty.safetyWarning, SafetyWarningLevel.temporaryNotice);
+    });
+
+    test('gates AVIF in-app preview to Android 12+ (supportsAvif)', () {
+      final avifPre12 = FileClassifier.classify(
+        filename: 'photo.avif',
+        sizeBytes: 2048,
+        supportsAvif: false,
+      );
+      expect(avifPre12.category, FileCategory.images);
+      expect(avifPre12.previewCapability, PreviewCapability.metadataCard);
+
+      final avifAndroid12Plus = FileClassifier.classify(
+        filename: 'photo.avif',
+        sizeBytes: 2048,
+        supportsAvif: true,
+      );
+      expect(avifAndroid12Plus.category, FileCategory.images);
+      expect(avifAndroid12Plus.previewCapability, PreviewCapability.image);
     });
   });
 }
