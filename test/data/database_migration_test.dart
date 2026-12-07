@@ -325,7 +325,7 @@ void main() {
     // Undo immediately removes f2 from pendingKeys.
     await db.popUndoAtomic(s.id);
     progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, [WhittleDatabase.reviewedFileKey(f1)]);
+    expect(progress.pendingKeys, WhittleDatabase.reviewedFileKeys(f1));
 
     // Removing f1 from session clears it from pendingKeys too.
     await db.removeItemFromSession(s.id, s.items[0].itemId);
@@ -348,7 +348,7 @@ void main() {
     // Applied Keep persists in applied_reviewed_files even after session delete.
     await db.markFilesAppliedReviewed([f1]);
     progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.appliedKeys, [WhittleDatabase.reviewedFileKey(f1)]);
+    expect(progress.appliedKeys, WhittleDatabase.reviewedFileKeys(f1));
     await db.close();
   });
 }

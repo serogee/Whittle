@@ -112,6 +112,12 @@ class WhittleStorageBridge(
                 val maxH = call.argument<Int>("maxHeight") ?: 360
                 runAsync(result) { loadThumbnail(uriStr, isVideo, maxW, maxH) }
             }
+            "getFileMetadata" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val name = call.argument<String>("name") ?: ""
+                val mimeType = call.argument<String>("mimeType")
+                runAsync(result) { loadFileMetadata(uriStr, name, mimeType) }
+            }
             "readBytes" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
                 val offset = (call.argument<Number>("offset") ?: 0).toLong()
@@ -601,12 +607,33 @@ class WhittleStorageBridge(
     }
 
     private fun isProtectedPlainPath(absPath: String): Boolean {
-        val lower = absPath.lowercase()
-        return lower.contains("/android/data") ||
-            lower.contains("/android/obb") ||
-            lower.startsWith("/system") ||
-            lower.startsWith("/proc") ||
-            lower.startsWith("/data/")
+        val normalized = absPath.replace('\\', '/').trimEnd('/').lowercase()
+        if (normalized == "/system" || normalized.startsWith("/system/") ||
+            normalized == "/proc" || normalized.startsWith("/proc/") ||
+            normalized == "/sys" || normalized.startsWith("/sys/") ||
+            normalized == "/vendor" || normalized.startsWith("/vendor/") ||
+            normalized == "/data" || normalized.startsWith("/data/")
+        ) {
+            return true
+        }
+        val rootPrefix = INTERNAL_STORAGE_ROOT.trimEnd('/').lowercase()
+        val relUnderRoot: String? = when {
+            normalized.startsWith("$rootPrefix/") -> normalized.removePrefix("$rootPrefix/")
+            normalized.startsWith("/storage/") -> {
+                val afterStorage = normalized.removePrefix("/storage/")
+                val slash = afterStorage.indexOf('/')
+                if (slash > 0) afterStorage.substring(slash + 1) else null
+            }
+            else -> null
+        }
+        if (relUnderRoot != null) {
+            if (relUnderRoot == "android/data" || relUnderRoot.startsWith("android/data/") ||
+                relUnderRoot == "android/obb" || relUnderRoot.startsWith("android/obb/")
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun listPlainDirectory(dir: File, recursive: Boolean): List<Map<String, Any?>> {
@@ -671,8 +698,6 @@ class WhittleStorageBridge(
                 val mime = if (ext.isNotEmpty()) {
                     MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 } else null
-                val duration = maybeReadPlainDuration(name, mime, child)
-                val extraMeta = if (name.lowercase().endsWith(".apk")) readApkMetaFromFile(child) else null
                 out.add(
                     mapOf(
                         "id" to abs,
@@ -683,14 +708,14 @@ class WhittleStorageBridge(
                         "parentName" to parentName,
                         "sizeBytes" to size,
                         "modifiedAt" to child.lastModified(),
-                        "durationMs" to duration,
+                        "durationMs" to null,
                         "mimeType" to mime,
                         "isDirectory" to false,
                         "isAccessible" to child.canRead(),
                         "sourceType" to "directFile",
                         "localPath" to abs,
                         "headerBytes" to maybeReadHeaderPlain(name, abs),
-                        "extraMeta" to extraMeta
+                        "extraMeta" to null
                     )
                 )
             }
@@ -885,8 +910,6 @@ class WhittleStorageBridge(
                 val size = child.length()
                 val normalizedKey = safCanonicalKey(fullPath, size)
                 val mime = child.type
-                val duration = maybeReadSafDuration(name, mime, child.uri)
-                val extraMeta = maybeReadApkMeta(name, child.uri)
                 out.add(
                     mapOf(
                         "id" to child.uri.toString(),
@@ -897,16 +920,94 @@ class WhittleStorageBridge(
                         "parentName" to parentName,
                         "sizeBytes" to size,
                         "modifiedAt" to child.lastModified(),
-                        "durationMs" to duration,
+                        "durationMs" to null,
                         "mimeType" to mime,
                         "isDirectory" to false,
                         "isAccessible" to child.canRead(),
                         "sourceType" to "saf",
                         "headerBytes" to maybeReadHeader(name, child.uri),
-                        "extraMeta" to extraMeta
+                        "extraMeta" to null
                     )
                 )
             }
+        }
+    }
+
+    private fun loadFileMetadata(
+        uriStr: String,
+        name: String,
+        mimeType: String?
+    ): Map<String, Any?> {
+        if (isPlainPath(uriStr)) {
+            val file = toPlainFile(uriStr)
+            if (!file.exists() || !file.isFile) {
+                return mapOf("durationMs" to null, "extraMeta" to null)
+            }
+            val fileName = name.ifBlank { file.name }
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            val mime = mimeType ?: if (ext.isNotEmpty()) {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            } else null
+            val duration = queryMediaStoreDurationForPlainPath(file)
+                ?: maybeReadPlainDuration(fileName, mime, file)
+            val extraMeta = if (fileName.lowercase().endsWith(".apk")) {
+                readApkMetaFromFile(file)
+            } else null
+            return mapOf("durationMs" to duration, "extraMeta" to extraMeta)
+        }
+        val uri = Uri.parse(uriStr)
+        val duration = if (uriStr.startsWith("content://media/")) {
+            queryMediaStoreDuration(uri)
+        } else {
+            maybeReadSafDuration(name, mimeType, uri)
+        }
+        val extraMeta = maybeReadApkMeta(name, uri)
+        return mapOf("durationMs" to duration, "extraMeta" to extraMeta)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryMediaStoreDurationForPlainPath(file: File): Long? {
+        val absPath = file.absolutePath
+        val collections = listOf(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        )
+        for (collection in collections) {
+            try {
+                activity.contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns.DURATION),
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(absPath),
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) {
+                        val ms = c.getLong(0)
+                        if (ms > 0L) return ms
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun queryMediaStoreDuration(uri: Uri): Long? {
+        return try {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DURATION),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val ms = c.getLong(0)
+                    if (ms > 0L) ms else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
