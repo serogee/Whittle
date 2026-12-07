@@ -98,6 +98,7 @@ enum SafetyWarningLevel {
 enum FileSourceType {
   mediaStore,
   saf,
+  directFile,
   demo;
 
   static FileSourceType fromName(String value) {
@@ -131,6 +132,7 @@ class FileEntry {
     this.mimeType,
     this.localPath,
     this.extraMeta,
+    this.childCount,
   });
 
   final String id;
@@ -153,15 +155,28 @@ class FileEntry {
   final String? mimeType;
   final String? localPath;
   final Map<String, String>? extraMeta;
+  final int? childCount;
 
   String get fullLocation =>
       parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name';
 
-  String get displayExtension =>
-      extension.isEmpty ? (isDirectory ? 'FOLDER' : 'FILE') : extension.toUpperCase();
+  String get displayExtension => extension.isEmpty
+      ? (isDirectory ? 'FOLDER' : 'FILE')
+      : extension.toUpperCase();
 
-  bool get isTrashSupported =>
-      sourceType == FileSourceType.mediaStore || sourceType == FileSourceType.demo;
+  bool get isTrashSupported {
+    if (sourceType == FileSourceType.mediaStore ||
+        sourceType == FileSourceType.demo) {
+      return true;
+    }
+    if (sourceType == FileSourceType.directFile) {
+      return category == FileCategory.images ||
+          category == FileCategory.animatedImages ||
+          category == FileCategory.videos ||
+          category == FileCategory.audio;
+    }
+    return false;
+  }
 
   FileEntry copyWith({
     String? id,
@@ -184,6 +199,7 @@ class FileEntry {
     String? mimeType,
     String? localPath,
     Map<String, String>? extraMeta,
+    int? childCount,
   }) {
     return FileEntry(
       id: id ?? this.id,
@@ -207,31 +223,33 @@ class FileEntry {
       mimeType: mimeType ?? this.mimeType,
       localPath: localPath ?? this.localPath,
       extraMeta: extraMeta ?? this.extraMeta,
+      childCount: childCount ?? this.childCount,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'uri': uri,
-        'physicalKey': physicalKey,
-        'name': name,
-        'extension': extension,
-        'parentPath': parentPath,
-        'parentName': parentName,
-        'sizeBytes': sizeBytes,
-        'modifiedAt': modifiedAt.millisecondsSinceEpoch,
-        'category': category.name,
-        'previewCapability': previewCapability.name,
-        'sourceType': sourceType.name,
-        'isDirectory': isDirectory,
-        'isAccessible': isAccessible,
-        'isProtectedOrHighRisk': isProtectedOrHighRisk,
-        'safetyWarning': safetyWarning.name,
-        'durationMs': durationMs,
-        'mimeType': mimeType,
-        'localPath': localPath,
-        'extraMeta': extraMeta,
-      };
+    'id': id,
+    'uri': uri,
+    'physicalKey': physicalKey,
+    'name': name,
+    'extension': extension,
+    'parentPath': parentPath,
+    'parentName': parentName,
+    'sizeBytes': sizeBytes,
+    'modifiedAt': modifiedAt.millisecondsSinceEpoch,
+    'category': category.name,
+    'previewCapability': previewCapability.name,
+    'sourceType': sourceType.name,
+    'isDirectory': isDirectory,
+    'isAccessible': isAccessible,
+    'isProtectedOrHighRisk': isProtectedOrHighRisk,
+    'safetyWarning': safetyWarning.name,
+    'durationMs': durationMs,
+    'mimeType': mimeType,
+    'localPath': localPath,
+    'extraMeta': extraMeta,
+    'childCount': childCount,
+  };
 
   factory FileEntry.fromJson(Map<String, dynamic> json) {
     final rawMeta = json['extraMeta'];
@@ -266,6 +284,7 @@ class FileEntry {
       extraMeta: rawMeta is Map
           ? rawMeta.map((k, v) => MapEntry(k.toString(), v.toString()))
           : null,
+      childCount: (json['childCount'] as num?)?.toInt(),
     );
   }
 }

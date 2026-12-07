@@ -8,31 +8,61 @@ import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../review/review_screen.dart';
+import '../shell/app_shell.dart';
 import 'file_preview_screen.dart';
 
-/// Browse a folder and clean it. Power features stay out of the way until
-/// they are needed: the tab strip appears only with two or more tabs, sort,
-/// view and new folder live in ⋯, and Copy/Move/Rename appear once you
-/// long-press to select.
+/// Tabbed file browser with All Files Access gate, interactive folder-only
+/// breadcrumbs, List view with folder child counts, compact 4-column Grid
+/// view, multi-select Copy/Move/Rename, and persistent 6-icon bottom toolbar.
 class FilesScreen extends StatefulWidget {
-  const FilesScreen({super.key});
+  const FilesScreen({
+    super.key,
+    this.folderTabId,
+    this.embeddedInShell = false,
+  });
+
+  final String? folderTabId;
+  final bool embeddedInShell;
 
   @override
   State<FilesScreen> createState() => _FilesScreenState();
 }
 
-class _FilesScreenState extends State<FilesScreen> {
+class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   final Map<String, ScrollController> _scroll = {};
   final TextEditingController _search = TextEditingController();
   bool _searching = false;
+  bool _requestingAccess = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     for (final c in _scroll.values) {
       c.dispose();
     }
     _search.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      WhittleScope.read(context).refreshAccessAndData();
+    }
+  }
+
+  int _resolveTabIndex(WhittleAppState state) {
+    if (widget.folderTabId != null) {
+      final idx = state.folderTabIndexById(widget.folderTabId);
+      if (idx >= 0) return idx;
+    }
+    return state.folderTabs.isEmpty ? -1 : state.activeTabIndex;
   }
 
   ScrollController _controllerFor(FolderTabState tab) {
@@ -45,11 +75,43 @@ class _FilesScreenState extends State<FilesScreen> {
     });
   }
 
+  Future<void> _requestAllFiles(WhittleAppState state) async {
+    if (_requestingAccess) return;
+    setState(() => _requestingAccess = true);
+    try {
+      await state.requestAllFilesAccess();
+    } finally {
+      if (mounted) setState(() => _requestingAccess = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final state = WhittleScope.of(context);
-    final tab = state.activeTab;
+
+    // Option A: Files is locked until All Files Access (Android 11+) or
+    // WRITE_EXTERNAL_STORAGE (Android 7-10) is granted.
+    if (!state.hasAllFilesAccess) {
+      return Scaffold(
+        backgroundColor: c.paper,
+        body: SafeArea(
+          top: !widget.embeddedInShell,
+          child: _AllFilesAccessGate(
+            sdkInt: state.gateway.sdkInt,
+            showBackButton: !widget.embeddedInShell,
+            loading: _requestingAccess,
+            onAllow: () => _requestAllFiles(state),
+            onBack: () => Navigator.of(context).maybePop(),
+          ),
+        ),
+      );
+    }
+
+    final tabIdx = _resolveTabIndex(state);
+    final tab = tabIdx >= 0 && tabIdx < state.folderTabs.length
+        ? state.folderTabs[tabIdx]
+        : null;
     final selecting = tab != null && tab.selectedUris.isNotEmpty;
 
     if (tab != null && _search.text != tab.searchQuery) {
@@ -67,29 +129,15 @@ class _FilesScreenState extends State<FilesScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (selecting) {
-          state.clearTabSelection(state.activeTabIndex);
+          state.clearTabSelection(tabIdx);
         } else if (_searching) {
-          _closeSearch(state);
+          _closeSearch(state, tabIdx);
         } else if (inSubfolder) {
-          state.navigateTabBack(state.activeTabIndex);
+          state.navigateTabBack(tabIdx);
         }
       },
       child: Scaffold(
         backgroundColor: c.paper,
-        floatingActionButton: tab == null || selecting
-            ? null
-            : FloatingActionButton.extended(
-                onPressed: () => _cleanFolder(context, state, tab),
-                backgroundColor: c.ink,
-                foregroundColor: c.onInk,
-                elevation: 2,
-                shape: const StadiumBorder(),
-                icon: const Icon(Symbols.cleaning_services_rounded),
-                label: Text(
-                  'Clean this folder',
-                  style: WType.label.copyWith(color: c.onInk),
-                ),
-              ),
         bottomNavigationBar: selecting
             ? _SelectionBar(
                 count: tab.selectedUris.length,
@@ -100,8 +148,19 @@ class _FilesScreenState extends State<FilesScreen> {
                     ? () => _rename(context, state, tab)
                     : null,
               )
-            : null,
+            : tab == null
+            ? null
+            : _FilesBottomToolbar(
+                isGridView: tab.isGridView,
+                onSearch: () => setState(() => _searching = true),
+                onToggleView: () => state.toggleTabViewMode(tabIdx),
+                onAdd: () => _openAddSheet(context, state, tab, tabIdx),
+                onRefresh: () => state.loadTabEntries(tabIdx),
+                onSort: () => _openSortSheet(context, state, tab, tabIdx),
+                onClean: () => _cleanFolder(context, state, tab),
+              ),
         body: SafeArea(
+          top: !widget.embeddedInShell,
           bottom: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,42 +168,53 @@ class _FilesScreenState extends State<FilesScreen> {
               if (selecting)
                 _SelectionTopBar(
                   count: tab.selectedUris.length,
-                  onClose: () => state.clearTabSelection(state.activeTabIndex),
-                  onSelectAll: () => _selectAll(state, tab),
+                  onClose: () => state.clearTabSelection(tabIdx),
+                  onSelectAll: () => _selectAll(state, tab, tabIdx),
                 )
               else if (_searching && tab != null)
                 _SearchBar(
                   controller: _search,
                   hint: 'Search in ${tab.title}',
-                  onChanged: (v) => state.setTabSearch(state.activeTabIndex, v),
-                  onClose: () => _closeSearch(state),
+                  onChanged: (v) => state.setTabSearch(tabIdx, v),
+                  onClose: () => _closeSearch(state, tabIdx),
                 )
-              else
-                _TopBar(
-                  tab: tab,
-                  onBack: () => inSubfolder
-                      ? state.navigateTabBack(state.activeTabIndex)
-                      : Navigator.of(context).maybePop(),
-                  onTitle: tab == null
-                      ? null
-                      : () => _jumpSheet(context, state, tab),
-                  onSearch: () => setState(() => _searching = true),
-                  onMenu: tab == null ? null : () => _menu(context, state, tab),
-                ),
-              if (state.folderTabs.length >= 2 && !selecting)
-                _TabStrip(state: state),
+              else ...[
+                if (!widget.embeddedInShell)
+                  _StandaloneHeader(
+                    title: tab?.title ?? 'Files',
+                    onBack: () => inSubfolder
+                        ? state.navigateTabBack(tabIdx)
+                        : Navigator.of(context).maybePop(),
+                    onTabMenu: tab == null
+                        ? null
+                        : () => _tabMenu(context, state, tabIdx),
+                  ),
+                if (!widget.embeddedInShell && state.folderTabs.isNotEmpty)
+                  _TabStrip(
+                    state: state,
+                    onOpenMenu: () => _tabMenu(context, state, tabIdx),
+                  ),
+                if (tab != null)
+                  _BreadcrumbBar(
+                    tab: tab,
+                    canGoUp: inSubfolder,
+                    onGoUp: () => state.navigateTabBack(tabIdx),
+                    onTapAncestor: (historyIndex) =>
+                        state.navigateTabToBreadcrumb(tabIdx, historyIndex),
+                  ),
+              ],
               if (tab != null && tab.isLoading)
                 const WProgressBar(value: null, semanticLabel: 'Opening folder')
               else
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
               Expanded(
                 child: tab == null
                     ? WEmptyState(
-                        message: 'No folders yet. Add one to browse it here.',
-                        actionLabel: 'Add folder',
-                        onAction: () => state.addLocalFolder(),
+                        message: 'No folders open yet.',
+                        actionLabel: 'Open storage',
+                        onAction: () => state.refreshAccessAndData(),
                       )
-                    : _content(context, state, tab),
+                    : _content(context, state, tab, tabIdx),
               ),
             ],
           ),
@@ -153,15 +223,15 @@ class _FilesScreenState extends State<FilesScreen> {
     );
   }
 
-  void _closeSearch(WhittleAppState state) {
-    state.setTabSearch(state.activeTabIndex, '');
+  void _closeSearch(WhittleAppState state, int tabIdx) {
+    if (tabIdx >= 0) state.setTabSearch(tabIdx, '');
     setState(() => _searching = false);
   }
 
-  void _selectAll(WhittleAppState state, FolderTabState tab) {
+  void _selectAll(WhittleAppState state, FolderTabState tab, int tabIdx) {
     for (final e in _visible(tab)) {
       if (!tab.selectedUris.contains(e.uri)) {
-        state.toggleTabSelection(state.activeTabIndex, e.uri);
+        state.toggleTabSelection(tabIdx, e.uri);
       }
     }
   }
@@ -177,6 +247,7 @@ class _FilesScreenState extends State<FilesScreen> {
     BuildContext context,
     WhittleAppState state,
     FolderTabState tab,
+    int tabIdx,
   ) {
     final c = WColors.of(context);
     if (tab.isLoading && tab.entries.isEmpty) return const SizedBox.shrink();
@@ -184,7 +255,7 @@ class _FilesScreenState extends State<FilesScreen> {
       return WEmptyState(
         message: "This folder couldn't be opened. ${tab.loadError}",
         actionLabel: 'Try again',
-        onAction: () => state.loadTabEntries(state.activeTabIndex),
+        onAction: () => state.loadTabEntries(tabIdx),
       );
     }
     final visible = _visible(tab);
@@ -200,7 +271,7 @@ class _FilesScreenState extends State<FilesScreen> {
     final folders = visible.where((e) => e.isDirectory).length;
     final files = visible.length - folders;
     final footer = Padding(
-      padding: const EdgeInsets.fromLTRB(0, WSpace.md, 0, 96),
+      padding: const EdgeInsets.fromLTRB(0, WSpace.md, 0, WSpace.xl),
       child: Text(
         [
           if (folders > 0) '$folders ${folders == 1 ? 'folder' : 'folders'}',
@@ -213,10 +284,10 @@ class _FilesScreenState extends State<FilesScreen> {
 
     void tap(FileEntry e) {
       if (selecting) {
-        state.toggleTabSelection(state.activeTabIndex, e.uri);
+        state.toggleTabSelection(tabIdx, e.uri);
       } else if (e.isDirectory) {
         state.navigateTabInto(
-          state.activeTabIndex,
+          tabIdx,
           uri: e.uri,
           title: e.name,
           displayPath: e.fullLocation,
@@ -228,21 +299,25 @@ class _FilesScreenState extends State<FilesScreen> {
       }
     }
 
-    void longPress(FileEntry e) =>
-        state.toggleTabSelection(state.activeTabIndex, e.uri);
+    void longPress(FileEntry e) => state.toggleTabSelection(tabIdx, e.uri);
 
     if (tab.isGridView) {
       return CustomScrollView(
         controller: ctrl,
         slivers: [
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+            padding: const EdgeInsets.fromLTRB(
+              WSpace.sm,
+              WSpace.xs,
+              WSpace.sm,
+              0,
+            ),
             sliver: SliverGrid.builder(
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
+                crossAxisCount: 4,
                 mainAxisSpacing: WSpace.xs,
                 crossAxisSpacing: WSpace.xs,
-                childAspectRatio: 0.78,
+                childAspectRatio: 0.76,
               ),
               itemCount: visible.length,
               itemBuilder: (_, i) => _GridTile(
@@ -280,41 +355,145 @@ class _FilesScreenState extends State<FilesScreen> {
 
   // ------------------------------------------------------------ actions
 
-  Future<void> _jumpSheet(
+  Future<void> _tabMenu(
     BuildContext context,
     WhittleAppState state,
-    FolderTabState tab,
+    int tabIdx,
   ) async {
-    // Parents, nearest first; picking one walks back that many steps.
-    final parents = tab.history.reversed.toList();
-    final pick = await showWBottomSheet<int>(
+    final choice = await showWBottomSheet<String>(
       context: context,
-      title: tab.title,
+      title: 'Folder tabs',
+      scrollable: false,
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (var i = 0; i < parents.length; i++)
-            WListRow(
-              leading: const WRowIcon(Symbols.subdirectory_arrow_left_rounded),
-              title: parents[i].title,
-              subtitle: parents[i].displayPath,
-              onTap: () => Navigator.of(ctx).pop(i + 1),
-            ),
           WListRow(
             leading: const WRowIcon(Symbols.tab_rounded),
-            title: 'Open another folder in a new tab',
-            onTap: () => Navigator.of(ctx).pop(0),
+            title: 'New folder tab',
+            onTap: () => Navigator.of(ctx).pop('new'),
+          ),
+          if (state.folderTabs.length > 1) ...[
+            WListRow(
+              leading: const WRowIcon(Symbols.close_rounded),
+              title: 'Close this tab',
+              onTap: () => Navigator.of(ctx).pop('close'),
+            ),
+            WListRow(
+              leading: const WRowIcon(Symbols.tab_close_rounded),
+              title: 'Close other tabs',
+              onTap: () => Navigator.of(ctx).pop('close_others'),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (!context.mounted || choice == null) return;
+    switch (choice) {
+      case 'new':
+        await _newTab(context, state);
+      case 'close':
+        state.closeTab(tabIdx);
+      case 'close_others':
+        final keepId = state.folderTabs[tabIdx].id;
+        for (var i = state.folderTabs.length - 1; i >= 0; i--) {
+          if (state.folderTabs[i].id != keepId) {
+            state.closeTab(i);
+          }
+        }
+    }
+  }
+
+  Future<void> _openAddSheet(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+    int tabIdx,
+  ) async {
+    final action = await showWBottomSheet<String>(
+      context: context,
+      title: 'Add',
+      scrollable: false,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          WListRow(
+            leading: const WRowIcon(Symbols.create_new_folder_rounded),
+            title: 'New folder',
+            onTap: () => Navigator.of(ctx).pop('folder'),
+          ),
+          WListRow(
+            leading: const WRowIcon(Symbols.tab_rounded),
+            title: 'New folder tab',
+            onTap: () => Navigator.of(ctx).pop('tab'),
+          ),
+          WListRow(
+            leading: const WRowIcon(Symbols.check_circle_rounded),
+            title: 'Select files',
+            subtitle: 'Or long-press any item',
+            onTap: () => Navigator.of(ctx).pop('select'),
           ),
         ],
       ),
     );
-    if (pick == null || !context.mounted) return;
-    if (pick == 0) {
-      await _newTab(context, state);
-      return;
+    if (!context.mounted || action == null) return;
+    switch (action) {
+      case 'folder':
+        final name = await _askName(context, 'New folder', '');
+        if (name == null) return;
+        final res = await state.gateway.createFolder(tab.currentUri, name);
+        await state.loadTabEntries(tabIdx);
+        if (context.mounted && !res.isSuccess) {
+          showWSnackbar(context, res.message ?? "Couldn't create the folder.");
+        }
+      case 'tab':
+        final shell = AppShellScope.maybeOf(context);
+        if (shell != null && widget.embeddedInShell) {
+          state.openWorkspaceTab(WorkspaceTabKind.folder, forceNewFolder: true);
+        } else {
+          await _newTab(context, state);
+        }
+      case 'select':
+        final first = _visible(tab).firstOrNull;
+        if (first != null) {
+          state.toggleTabSelection(tabIdx, first.uri);
+        }
     }
-    for (var i = 0; i < pick; i++) {
-      await state.navigateTabBack(state.activeTabIndex);
+  }
+
+  Future<void> _openSortSheet(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+    int tabIdx,
+  ) async {
+    final c = WColors.of(context);
+    final field = await showWBottomSheet<SortField>(
+      context: context,
+      title: 'Sort by',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final f in SortField.values)
+            WListRow(
+              title: f.label,
+              subtitle: tab.sortField == f
+                  ? (tab.sortAscending
+                        ? 'Ascending, tap to flip'
+                        : 'Descending, tap to flip')
+                  : null,
+              trailing: tab.sortField == f
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(f),
+            ),
+        ],
+      ),
+    );
+    if (field != null) {
+      final asc = tab.sortField == field
+          ? !tab.sortAscending
+          : field == SortField.name;
+      state.updateTabSort(tabIdx, field, asc);
     }
   }
 
@@ -341,102 +520,6 @@ class _FilesScreenState extends State<FilesScreen> {
       title: loc.label,
       displayPath: loc.displayPath,
     );
-  }
-
-  Future<void> _menu(
-    BuildContext context,
-    WhittleAppState state,
-    FolderTabState tab,
-  ) async {
-    final c = WColors.of(context);
-    final action = await showWBottomSheet<String>(
-      context: context,
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          WListRow(
-            leading: const WRowIcon(Symbols.sort_rounded),
-            title: 'Sort by',
-            value: '${tab.sortField.label} ${tab.sortAscending ? '↑' : '↓'}',
-            chevron: true,
-            onTap: () => Navigator.of(ctx).pop('sort'),
-          ),
-          WListRow(
-            leading: WRowIcon(
-              tab.isGridView ? Symbols.list_rounded : Symbols.grid_view_rounded,
-            ),
-            title: tab.isGridView ? 'Show as list' : 'Show as grid',
-            onTap: () => Navigator.of(ctx).pop('view'),
-          ),
-          WListRow(
-            leading: const WRowIcon(Symbols.check_circle_rounded),
-            title: 'Select files',
-            subtitle: 'Or long-press any file',
-            onTap: () => Navigator.of(ctx).pop('select'),
-          ),
-          WListRow(
-            leading: const WRowIcon(Symbols.create_new_folder_rounded),
-            title: 'New folder',
-            onTap: () => Navigator.of(ctx).pop('folder'),
-          ),
-          WListRow(
-            leading: const WRowIcon(Symbols.tab_rounded),
-            title: 'Open another folder in a new tab',
-            onTap: () => Navigator.of(ctx).pop('tab'),
-          ),
-          Container(height: 1, color: c.hairline),
-        ],
-      ),
-    );
-    if (action == null || !context.mounted) return;
-    switch (action) {
-      case 'sort':
-        final field = await showWBottomSheet<SortField>(
-          context: context,
-          title: 'Sort by',
-          builder: (ctx) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final f in SortField.values)
-                WListRow(
-                  title: f.label,
-                  subtitle: tab.sortField == f
-                      ? (tab.sortAscending
-                            ? 'Ascending, tap to flip'
-                            : 'Descending, tap to flip')
-                      : null,
-                  trailing: tab.sortField == f
-                      ? Icon(Symbols.check_rounded, color: c.ink)
-                      : null,
-                  onTap: () => Navigator.of(ctx).pop(f),
-                ),
-            ],
-          ),
-        );
-        if (field != null) {
-          final asc = tab.sortField == field
-              ? !tab.sortAscending
-              : field == SortField.name;
-          state.updateTabSort(state.activeTabIndex, field, asc);
-        }
-      case 'view':
-        state.toggleTabViewMode(state.activeTabIndex);
-      case 'select':
-        final first = _visible(tab).firstOrNull;
-        if (first != null) {
-          state.toggleTabSelection(state.activeTabIndex, first.uri);
-        }
-      case 'folder':
-        final name = await _askName(context, 'New folder', '');
-        if (name == null) return;
-        final res = await state.gateway.createFolder(tab.currentUri, name);
-        await state.loadTabEntries(state.activeTabIndex);
-        if (context.mounted && !res.isSuccess) {
-          showWSnackbar(context, res.message ?? "Couldn't create the folder.");
-        }
-      case 'tab':
-        await _newTab(context, state);
-    }
   }
 
   Future<void> _cleanFolder(
@@ -725,93 +808,310 @@ class _FilesScreenState extends State<FilesScreen> {
 
 // ------------------------------------------------------------ pieces
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.tab,
+class _AllFilesAccessGate extends StatelessWidget {
+  const _AllFilesAccessGate({
+    required this.sdkInt,
+    required this.showBackButton,
+    required this.loading,
+    required this.onAllow,
     required this.onBack,
-    required this.onTitle,
-    required this.onSearch,
-    required this.onMenu,
   });
 
-  final FolderTabState? tab;
+  final int sdkInt;
+  final bool showBackButton;
+  final bool loading;
+  final VoidCallback onAllow;
   final VoidCallback onBack;
-  final VoidCallback? onTitle;
-  final VoidCallback onSearch;
-  final VoidCallback? onMenu;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
-    final t = tab;
-    final inSub = t != null && t.history.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.all(WSpace.xxs),
-      child: Row(
-        children: [
-          WIconButton(
-            icon: Symbols.arrow_back_rounded,
-            tooltip: inSub ? 'Up one folder' : 'Back',
-            onPressed: onBack,
+    final isAndroid11Plus = sdkInt >= 30;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showBackButton)
+          Padding(
+            padding: const EdgeInsets.all(WSpace.xxs),
+            child: Row(
+              children: [
+                WIconButton(
+                  icon: Symbols.arrow_back_rounded,
+                  tooltip: 'Back',
+                  onPressed: onBack,
+                ),
+                const SizedBox(width: WSpace.xxs),
+                Text('Files', style: WType.title.copyWith(color: c.ink)),
+              ],
+            ),
           ),
-          Expanded(
-            child: WPressable(
-              onTap: onTitle,
-              borderRadius: WRadius.smAll,
-              child: Semantics(
-                button: onTitle != null,
-                hint: 'Jump to a parent folder',
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: WSpace.xs,
-                    vertical: WSpace.xxs,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              t?.title ?? 'Files',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: WType.title.copyWith(color: c.ink),
-                            ),
-                          ),
-                          if (onTitle != null)
-                            Icon(
-                              Symbols.arrow_drop_down_rounded,
-                              color: c.inkMuted,
-                            ),
-                        ],
+        Expanded(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(WSpace.lg),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: c.sunken,
+                        shape: BoxShape.circle,
                       ),
-                      if (t != null)
-                        Text(
-                          t.displayPath,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WType.caption.copyWith(color: c.inkMuted),
-                        ),
-                    ],
-                  ),
+                      child: Icon(
+                        Symbols.folder_managed_rounded,
+                        size: 34,
+                        color: c.ink,
+                      ),
+                    ),
+                    const SizedBox(height: WSpace.md),
+                    Text(
+                      'Allow All Files Access',
+                      textAlign: TextAlign.center,
+                      style: WType.title.copyWith(color: c.ink),
+                    ),
+                    const SizedBox(height: WSpace.xs),
+                    Text(
+                      isAndroid11Plus
+                          ? 'Files needs All Files Access in Android settings '
+                                'to browse Internal Storage directly. Group '
+                                'cleanup, Duplicates, and Sessions still work '
+                                'without it.'
+                          : 'Files needs storage permission to browse and '
+                                'manage folders in Internal Storage. Group '
+                                'cleanup, Duplicates, and Sessions still work '
+                                'without it.',
+                      textAlign: TextAlign.center,
+                      style: WType.body.copyWith(color: c.inkMuted),
+                    ),
+                    const SizedBox(height: WSpace.lg),
+                    WButton.primary(
+                      label: 'Allow',
+                      expand: true,
+                      loading: loading,
+                      onPressed: onAllow,
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
-          if (t != null)
-            WIconButton(
-              icon: Symbols.search_rounded,
-              tooltip: 'Search',
-              onPressed: onSearch,
+        ),
+      ],
+    );
+  }
+}
+
+class _StandaloneHeader extends StatelessWidget {
+  const _StandaloneHeader({
+    required this.title,
+    required this.onBack,
+    required this.onTabMenu,
+  });
+
+  final String title;
+  final VoidCallback onBack;
+  final VoidCallback? onTabMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(WSpace.xxs, WSpace.xxs, WSpace.xxs, 0),
+      child: Row(
+        children: [
+          WIconButton(
+            icon: Symbols.arrow_back_rounded,
+            tooltip: 'Back',
+            onPressed: onBack,
+          ),
+          const SizedBox(width: WSpace.xxs),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: WType.title.copyWith(color: c.ink),
             ),
-          if (onMenu != null)
+          ),
+          if (onTabMenu != null)
             WIconButton(
-              icon: Symbols.more_vert_rounded,
-              tooltip: 'More',
-              onPressed: onMenu,
+              icon: Symbols.keyboard_arrow_down_rounded,
+              tooltip: 'Tab options',
+              onPressed: onTabMenu!,
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _BreadcrumbBar extends StatelessWidget {
+  const _BreadcrumbBar({
+    required this.tab,
+    required this.canGoUp,
+    required this.onGoUp,
+    required this.onTapAncestor,
+  });
+
+  final FolderTabState tab;
+  final bool canGoUp;
+  final VoidCallback onGoUp;
+  final ValueChanged<int> onTapAncestor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      height: 38,
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: Row(
+        children: [
+          Semantics(
+            button: true,
+            label: 'Up one folder',
+            child: InkWell(
+              onTap: canGoUp ? onGoUp : null,
+              child: SizedBox(
+                width: 40,
+                height: 38,
+                child: Icon(
+                  Symbols.arrow_left_rounded,
+                  size: 22,
+                  color: canGoUp ? c.ink : c.inkSubtle,
+                ),
+              ),
+            ),
+          ),
+          Container(width: 1, height: 18, color: c.hairline),
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
+              children: [
+                for (var i = 0; i < tab.history.length; i++) ...[
+                  Center(
+                    child: InkWell(
+                      borderRadius: WRadius.smAll,
+                      onTap: () => onTapAncestor(i),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          tab.history[i].title,
+                          style: WType.caption.copyWith(color: c.inkMuted),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Text(
+                      '»',
+                      style: WType.caption.copyWith(color: c.inkSubtle),
+                    ),
+                  ),
+                ],
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      tab.title,
+                      style: WType.caption.copyWith(
+                        color: c.ink,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilesBottomToolbar extends StatelessWidget {
+  const _FilesBottomToolbar({
+    required this.isGridView,
+    required this.onSearch,
+    required this.onToggleView,
+    required this.onAdd,
+    required this.onRefresh,
+    required this.onSort,
+    required this.onClean,
+  });
+
+  final bool isGridView;
+  final VoidCallback onSearch;
+  final VoidCallback onToggleView;
+  final VoidCallback onAdd;
+  final VoidCallback onRefresh;
+  final VoidCallback onSort;
+  final VoidCallback onClean;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(top: BorderSide(color: c.hairline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 52,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              WIconButton(
+                icon: Symbols.search_rounded,
+                tooltip: 'Search folder',
+                onPressed: onSearch,
+              ),
+              WIconButton(
+                icon: isGridView
+                    ? Symbols.view_list_rounded
+                    : Symbols.grid_view_rounded,
+                tooltip: isGridView ? 'List view' : '4-column grid',
+                onPressed: onToggleView,
+              ),
+              WIconButton(
+                icon: Symbols.add_rounded,
+                tooltip: 'Add folder or tab',
+                onPressed: onAdd,
+              ),
+              WIconButton(
+                icon: Symbols.refresh_rounded,
+                tooltip: 'Refresh folder',
+                onPressed: onRefresh,
+              ),
+              WIconButton(
+                icon: Symbols.sort_by_alpha_rounded,
+                tooltip: 'Sort folder',
+                onPressed: onSort,
+              ),
+              WIconButton(
+                icon: Symbols.cleaning_services_rounded,
+                tooltip: 'Clean this folder',
+                onPressed: onClean,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -979,32 +1279,51 @@ class _SelectionBar extends StatelessWidget {
 }
 
 class _TabStrip extends StatelessWidget {
-  const _TabStrip({required this.state});
+  const _TabStrip({required this.state, required this.onOpenMenu});
 
   final WhittleAppState state;
+  final VoidCallback onOpenMenu;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
+    final c = WColors.of(context);
+    return Container(
       height: 44,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
-        itemCount: state.folderTabs.length,
-        separatorBuilder: (_, _) => const SizedBox(width: WSpace.xs),
-        itemBuilder: (_, i) {
-          final t = state.folderTabs[i];
-          return Center(
-            child: WChip(
-              label: t.title,
-              icon: Symbols.folder_rounded,
-              selected: i == state.activeTabIndex,
-              onTap: () => state.selectTab(i),
-              onRemove: () => state.closeTab(i),
-              removeTooltip: 'Close ${t.title} tab',
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
+              itemCount: state.folderTabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: WSpace.xs),
+              itemBuilder: (_, i) {
+                final t = state.folderTabs[i];
+                return Center(
+                  child: WChip(
+                    label: t.title,
+                    icon: Symbols.folder_rounded,
+                    selected: i == state.activeTabIndex,
+                    onTap: () => state.selectTab(i),
+                    onRemove: state.folderTabs.length > 1
+                        ? () => state.closeTab(i)
+                        : null,
+                    removeTooltip: 'Close ${t.title} tab',
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+          WIconButton(
+            icon: Symbols.keyboard_arrow_down_rounded,
+            tooltip: 'Folder tab menu',
+            onPressed: onOpenMenu,
+          ),
+        ],
       ),
     );
   }
@@ -1030,8 +1349,11 @@ class _EntryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final folderLabel = entry.childCount != null
+        ? '(${entry.childCount}) ${formatShortDate(entry.modifiedAt)}'
+        : 'Folder, ${formatShortDate(entry.modifiedAt)}';
     final meta = entry.isDirectory
-        ? 'Folder, ${formatShortDate(entry.modifiedAt)}'
+        ? folderLabel
         : '${formatBytes(entry.sizeBytes)}, ${formatShortDate(entry.modifiedAt)}';
     final thumb = entry.isDirectory
         ? const WRowIcon(Symbols.folder_rounded)

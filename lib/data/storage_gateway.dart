@@ -10,13 +10,16 @@ class AccessStatus {
     required this.hasMediaAccess,
     required this.locations,
     required this.isDemoMode,
+    this.hasAllFilesAccess = false,
   });
 
   final bool hasMediaAccess;
   final List<StorageLocation> locations;
   final bool isDemoMode;
+  final bool hasAllFilesAccess;
 
-  bool get hasAnyAccess => hasMediaAccess || locations.isNotEmpty || isDemoMode;
+  bool get hasAnyAccess =>
+      hasMediaAccess || hasAllFilesAccess || locations.isNotEmpty || isDemoMode;
 }
 
 class TextExcerptPage {
@@ -33,12 +36,7 @@ class TextExcerptPage {
   final int totalBytes;
 }
 
-enum IdentityState {
-  verified,
-  relocated,
-  unavailable,
-  accessLost,
-}
+enum IdentityState { verified, relocated, unavailable, accessLost }
 
 class IdentityCheckResult {
   const IdentityCheckResult({
@@ -78,12 +76,7 @@ class MediaBatchResult {
   final Map<String, FileOperationResult> outcomes;
 }
 
-enum ConflictStrategy {
-  ask,
-  keepBoth,
-  replace,
-  skip,
-}
+enum ConflictStrategy { ask, keepBoth, replace, skip }
 
 class FileOperationResult {
   const FileOperationResult({
@@ -103,6 +96,12 @@ class FileOperationResult {
 
 abstract class StorageGateway {
   bool get isDemoMode;
+
+  /// Android API level (`Build.VERSION.SDK_INT`), or 33 in demo/host mode.
+  int get sdkInt => 33;
+
+  /// Root storage path for full Internal Storage browsing when available.
+  String get internalStorageRoot => '/storage/emulated/0';
 
   /// Whether [file] is removed through one batched system consent request
   /// (Android 11+ MediaStore items) instead of a per-file call.
@@ -130,6 +129,18 @@ abstract class StorageGateway {
   Future<AccessStatus> getAccessStatus();
 
   Future<bool> requestMediaPermissions();
+
+  /// Requests full storage access: on Android 11+ opens All Files Access
+  /// settings; on Android 7-10 shows the runtime WRITE_EXTERNAL_STORAGE dialog.
+  Future<bool> requestAllFilesAccess() async => false;
+
+  /// Recreates a missing directory path on direct storage when supported.
+  Future<FileOperationResult> recreateFolder(String pathOrUri) async {
+    return const FileOperationResult(
+      outcome: FileOpOutcome.failed,
+      message: 'Recreating this folder is not supported.',
+    );
+  }
 
   Future<StorageLocation?> pickFolderTree();
 
@@ -217,15 +228,9 @@ abstract class StorageGateway {
 
   Future<bool> checkDestinationAvailable(String destinationUri);
 
-  Future<FileOperationResult> createFolder(
-    String parentUri,
-    String folderName,
-  );
+  Future<FileOperationResult> createFolder(String parentUri, String folderName);
 
-  Future<FileOperationResult> renameEntry(
-    FileEntry entry,
-    String newName,
-  );
+  Future<FileOperationResult> renameEntry(FileEntry entry, String newName);
 
   Future<FileOperationResult> copyEntry(
     FileEntry source,

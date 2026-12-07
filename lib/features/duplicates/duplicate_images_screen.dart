@@ -15,7 +15,9 @@ import '../review/final_review_screen.dart';
 /// copies go. The scan starts on open; nothing is selected until the user
 /// says so, and the oldest copy in each group is marked as the original.
 class DuplicateImagesScreen extends StatefulWidget {
-  const DuplicateImagesScreen({super.key});
+  const DuplicateImagesScreen({super.key, this.showBackButton = true});
+
+  final bool showBackButton;
 
   @override
   State<DuplicateImagesScreen> createState() => _DuplicateImagesScreenState();
@@ -285,11 +287,14 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
               padding: const EdgeInsets.all(WSpace.xxs),
               child: Row(
                 children: [
-                  WIconButton(
-                    icon: Symbols.arrow_back_rounded,
-                    tooltip: 'Back',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
+                  if (widget.showBackButton)
+                    WIconButton(
+                      icon: Symbols.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    )
+                  else
+                    const SizedBox(width: WSpace.sm),
                   const SizedBox(width: WSpace.xxs),
                   Expanded(
                     child: Column(

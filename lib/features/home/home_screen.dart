@@ -12,12 +12,15 @@ import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../settings/settings_screen.dart';
+import '../shell/app_shell.dart';
 import 'start_session.dart';
 
 /// The one place the app starts from: what's in progress, what is worth
 /// cleaning, and the ways to pick files yourself.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.embeddedInShell = false});
+
+  final bool embeddedInShell;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -36,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       backgroundColor: c.paper,
       body: SafeArea(
+        top: !widget.embeddedInShell,
         bottom: false,
         child: RefreshIndicator(
           color: c.ink,
@@ -108,15 +112,28 @@ class _HomeScreenState extends State<HomeScreen> {
                             title: 'Browse files',
                             subtitle: 'Pick a folder and clean it',
                             chevron: true,
-                            onTap: () => _push(context, const FilesScreen()),
+                            onTap: () {
+                              final shell = AppShellScope.maybeOf(context);
+                              if (shell != null) {
+                                shell.openFiles();
+                              } else {
+                                _push(context, const FilesScreen());
+                              }
+                            },
                           ),
                           WListRow(
                             leading: const WRowIcon(Symbols.tune_rounded),
                             title: 'Group cleanup',
                             subtitle: 'Group by folder, type, or date',
                             chevron: true,
-                            onTap: () =>
-                                _push(context, const GroupCleanupScreen()),
+                            onTap: () {
+                              final shell = AppShellScope.maybeOf(context);
+                              if (shell != null) {
+                                shell.openGroupCleanup();
+                              } else {
+                                _push(context, const GroupCleanupScreen());
+                              }
+                            },
                           ),
                           WListRow(
                             leading: const WRowIcon(
@@ -125,8 +142,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             title: 'Duplicate files',
                             subtitle: 'Exact copies, checked byte by byte',
                             chevron: true,
-                            onTap: () =>
-                                _push(context, const DuplicateImagesScreen()),
+                            onTap: () {
+                              final shell = AppShellScope.maybeOf(context);
+                              if (shell != null) {
+                                shell.openDuplicates();
+                              } else {
+                                _push(context, const DuplicateImagesScreen());
+                              }
+                            },
                           ),
                         ],
                       ),
@@ -264,8 +287,14 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openSessions(BuildContext context) =>
+  void _openSessions(BuildContext context) {
+    final shell = AppShellScope.maybeOf(context);
+    if (shell != null) {
+      shell.openSessions();
+    } else {
       _push(context, const SessionsScreen());
+    }
+  }
 
   Future<void> _push(BuildContext context, Widget screen) async {
     final state = WhittleScope.read(context);

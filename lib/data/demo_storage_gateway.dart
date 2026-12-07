@@ -460,6 +460,13 @@ class DemoStorageGateway extends StorageGateway {
     final parentName = parentDisplay.split('/').last;
 
     if (isDir) {
+      int? childCount;
+      try {
+        childCount = await Directory(entity.path)
+            .list()
+            .where((e) => !p.basename(e.path).startsWith('.'))
+            .length;
+      } catch (_) {}
       return FileEntry(
         id: entity.path,
         uri: entity.path,
@@ -475,6 +482,7 @@ class DemoStorageGateway extends StorageGateway {
         sourceType: FileSourceType.demo,
         isDirectory: true,
         localPath: entity.path,
+        childCount: childCount,
       );
     }
 
@@ -511,11 +519,15 @@ class DemoStorageGateway extends StorageGateway {
   }
 
   @override
+  String get internalStorageRoot => _rootDir.path;
+
+  @override
   Future<AccessStatus> getAccessStatus() async {
     await initialize();
     final locs = await listAccessibleLocations();
     return AccessStatus(
       hasMediaAccess: true,
+      hasAllFilesAccess: true,
       locations: locs,
       isDemoMode: true,
     );
@@ -525,6 +537,30 @@ class DemoStorageGateway extends StorageGateway {
   Future<bool> requestMediaPermissions() async {
     await initialize();
     return true;
+  }
+
+  @override
+  Future<bool> requestAllFilesAccess() async {
+    await initialize();
+    return true;
+  }
+
+  @override
+  Future<FileOperationResult> recreateFolder(String pathOrUri) async {
+    try {
+      final dir = Directory(pathOrUri);
+      await dir.create(recursive: true);
+      return FileOperationResult(
+        outcome: FileOpOutcome.succeeded,
+        resultUri: dir.path,
+        resultName: p.basename(dir.path),
+      );
+    } catch (e) {
+      return FileOperationResult(
+        outcome: FileOpOutcome.failed,
+        message: 'Could not recreate folder: $e',
+      );
+    }
   }
 
   @override
