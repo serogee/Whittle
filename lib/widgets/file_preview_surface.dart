@@ -18,6 +18,7 @@ class FilePreviewSurface extends StatefulWidget {
     required this.file,
     required this.gateway,
     this.interactive = false,
+    this.contentPadding = EdgeInsets.zero,
     this.onRequestFullscreen,
     this.onOpenWith,
   });
@@ -25,6 +26,10 @@ class FilePreviewSurface extends StatefulWidget {
   final FileEntry file;
   final StorageGateway gateway;
   final bool interactive;
+
+  /// Optional padding applied around the media inside the preview canvas
+  /// (for example, keeping portrait images clear of overlapping bottom controls).
+  final EdgeInsets contentPadding;
   final VoidCallback? onRequestFullscreen;
   final VoidCallback? onOpenWith;
 
@@ -223,14 +228,14 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   }
 
   Widget _fullscreenButton() => Positioned(
-        right: WSpace.sm,
-        bottom: WSpace.sm,
-        child: _OverlayButton(
-          icon: Symbols.open_in_full_rounded,
-          tooltip: 'Full screen',
-          onTap: widget.onRequestFullscreen!,
-        ),
-      );
+    right: WSpace.sm,
+    top: WSpace.sm,
+    child: _OverlayButton(
+      icon: Symbols.open_in_full_rounded,
+      tooltip: 'Full screen',
+      onTap: widget.onRequestFullscreen!,
+    ),
+  );
 
   Widget _buildImageView() {
     final img = Image.memory(
@@ -255,13 +260,12 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Center(child: img),
+        Padding(
+          padding: widget.contentPadding,
+          child: Center(child: img),
+        ),
         if (widget.file.category == FileCategory.animatedImages)
-          const Positioned(
-            left: WSpace.sm,
-            top: WSpace.sm,
-            child: _Tag('GIF'),
-          ),
+          const Positioned(left: WSpace.sm, top: WSpace.sm, child: _Tag('GIF')),
         if (widget.onRequestFullscreen != null) _fullscreenButton(),
       ],
     );
@@ -285,16 +289,23 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
         return Stack(
           alignment: Alignment.center,
           children: [
-            Center(
-              child: AspectRatio(
-                aspectRatio: value.aspectRatio == 0 ? 16 / 9 : value.aspectRatio,
-                child: VideoPlayer(ctrl),
+            Padding(
+              padding: widget.contentPadding,
+              child: Center(
+                child: AspectRatio(
+                  aspectRatio: value.aspectRatio == 0
+                      ? 16 / 9
+                      : value.aspectRatio,
+                  child: VideoPlayer(ctrl),
+                ),
               ),
             ),
+            if (widget.onRequestFullscreen != null && !widget.interactive)
+              _fullscreenButton(),
             Positioned(
               left: WSpace.sm,
               right: WSpace.sm,
-              bottom: WSpace.sm,
+              bottom: widget.contentPadding.bottom + WSpace.sm,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: WSpace.xxs),
                 decoration: BoxDecoration(
@@ -337,23 +348,10 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                     ),
                     Text(
                       formatDurationMs(posMs),
-                      style: WType.figures(WType.caption).copyWith(
-                        color: Colors.white,
-                      ),
+                      style: WType.figures(WType.caption)
+                          .copyWith(color: Colors.white),
                     ),
-                    if (widget.onRequestFullscreen != null &&
-                        !widget.interactive)
-                      IconButton(
-                        tooltip: 'Full screen',
-                        onPressed: widget.onRequestFullscreen,
-                        icon: const Icon(
-                          Symbols.open_in_full_rounded,
-                          color: Colors.white,
-                          size: 18,
-                        ),
-                      )
-                    else
-                      const SizedBox(width: WSpace.sm),
+                    const SizedBox(width: WSpace.sm),
                   ],
                 ),
               ),
@@ -365,7 +363,8 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   }
 
   Widget _buildTextView(WColors c) {
-    final isMono = widget.file.category == FileCategory.codeAndText ||
+    final isMono =
+        widget.file.category == FileCategory.codeAndText ||
         widget.file.extension == 'csv' ||
         widget.file.category == FileCategory.subtitles;
 
@@ -392,13 +391,12 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                   ),
                 SelectableText(
                   _textContent.isEmpty ? 'This file is empty.' : _textContent,
-                  style: (isMono
-                          ? WType.figures(WType.caption).copyWith(
-                              fontSize: 13,
-                              height: 1.55,
-                            )
-                          : WType.body)
-                      .copyWith(color: c.ink),
+                  style:
+                      (isMono
+                              ? WType.figures(WType.caption)
+                                    .copyWith(fontSize: 13, height: 1.55)
+                              : WType.body)
+                          .copyWith(color: c.ink),
                 ),
                 if (_hasMoreText) ...[
                   const SizedBox(height: WSpace.md),
@@ -410,9 +408,8 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                   Text(
                     '${formatBytes(_nextTextOffset)} of '
                     '${formatBytes(widget.file.sizeBytes)} shown',
-                    style: WType.figures(WType.caption).copyWith(
-                      color: c.inkMuted,
-                    ),
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
                   ),
                 ],
               ],
@@ -460,10 +457,7 @@ class _Tag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: WSpace.xs,
-        vertical: 2,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: WSpace.xs, vertical: 2),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.62),
         borderRadius: WRadius.smAll,
@@ -499,7 +493,7 @@ class _MetadataFallbackCard extends StatelessWidget {
       if (file.durationMs != null && file.durationMs! > 0)
         formatDurationMs(file.durationMs!),
       formatShortDate(file.modifiedAt),
-    ].join(' · ');
+    ].join(', ');
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(WSpace.lg),

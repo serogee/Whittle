@@ -7,12 +7,14 @@ import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
+import '../../domain/path_formatter.dart';
 import '../../state/review_controller.dart';
 import '../../state/whittle_app_state.dart';
 import '../../theme/whittle_motion.dart';
 import '../../widgets/file_preview_surface.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../files/file_preview_screen.dart';
+import '../settings/quick_move_screen.dart';
 import 'final_review_screen.dart';
 
 WDecision? wDecisionOf(DecisionType d) => switch (d) {
@@ -22,18 +24,22 @@ WDecision? wDecisionOf(DecisionType d) => switch (d) {
   DecisionType.unmarked => null,
 };
 
-/// Reviewing one session: a grid to mark many files fast, and cards to look
-/// at one file at a time. Both share one controller, so switching views
-/// never loses a decision.
+/// Reviewing one session: a grid to mark many files fast, and Individual
+/// review to look closely at one file at a time. Both share one controller
+/// and one SQLite undo stack.
 class ReviewScreen extends StatefulWidget {
   const ReviewScreen({
     super.key,
     required this.sessionId,
     this.initialMode = ReviewMode.grid,
+    this.onIndividualModeChanged,
   });
 
   final String sessionId;
   final ReviewMode initialMode;
+
+  /// Notifies a hosting shell when Individual mode is active or exited.
+  final ValueChanged<bool>? onIndividualModeChanged;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -55,10 +61,14 @@ class _ReviewScreenState extends State<ReviewScreen> {
       initialMode: widget.initialMode,
     )..addListener(_onChange);
     _controller!.load();
+    widget.onIndividualModeChanged?.call(
+      widget.initialMode == ReviewMode.cards,
+    );
   }
 
   @override
   void dispose() {
+    widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
     _controller?.dispose();
     _gridScroll.dispose();
@@ -71,7 +81,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
     final c = _controller!;
     final err = c.takeError();
     if (err != null && mounted) showWSnackbar(context, err);
-    // Coming back from the cards, bring the file you were on into view.
+    if (_lastMode != c.mode) {
+      widget.onIndividualModeChanged?.call(c.mode == ReviewMode.cards);
+    }
     if (_lastMode == ReviewMode.cards && c.mode == ReviewMode.grid) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final i = c.focusIndex ?? c.currentIndex;
@@ -114,6 +126,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = _controller!;
+    final state = WhittleScope.of(context);
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
@@ -129,54 +142,81 @@ class _ReviewScreenState extends State<ReviewScreen> {
             body: const WEmptyState(message: 'This session no longer exists.'),
           );
         }
-        final inCards = controller.mode == ReviewMode.cards;
+        final inIndividual = controller.mode == ReviewMode.cards;
         return PopScope(
-          // Back from the cards returns to the grid, not out of the session.
-          canPop: !inCards,
+          canPop: !inIndividual,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && inCards) controller.setMode(ReviewMode.grid);
+            if (!didPop && inIndividual) controller.setMode(ReviewMode.grid);
           },
           child: Scaffold(
             backgroundColor: colors.paper,
             body: SafeArea(
               child: Column(
                 children: [
-                  _TopBar(controller: controller, session: session),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      WSpace.gutter,
-                      WSpace.xxs,
-                      WSpace.gutter,
-                      0,
-                    ),
-                    child: WSegmented<ReviewMode>(
-                      expand: true,
-                      segments: const [
-                        WSegment(
-                          value: ReviewMode.grid,
-                          label: 'Grid',
-                          icon: Symbols.grid_view_rounded,
-                        ),
-                        WSegment(
-                          value: ReviewMode.cards,
-                          label: 'One by one',
-                          icon: Symbols.view_carousel_rounded,
-                        ),
-                      ],
-                      selected: controller.mode,
-                      onChanged: controller.setMode,
-                    ),
+                  _TopBar(
+                    controller: controller,
+                    session: session,
+                    proceedInTopBar: state.settings.proceedInTopBar,
+                    onProceed: _openFinalReview,
                   ),
-                  _RunningTotal(controller: controller),
+                  if (!inIndividual) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xxs,
+                        WSpace.gutter,
+                        0,
+                      ),
+                      child: WSegmented<ReviewMode>(
+                        expand: true,
+                        segments: const [
+                          WSegment(
+                            value: ReviewMode.grid,
+                            label: 'Grid',
+                            icon: Symbols.grid_view_rounded,
+                          ),
+                          WSegment(
+                            value: ReviewMode.cards,
+                            label: 'Individual',
+                            icon: Symbols.view_carousel_rounded,
+                          ),
+                        ],
+                        selected: controller.mode,
+                        onChanged: controller.setMode,
+                      ),
+                    ),
+                    _RunningTotal(controller: controller),
+                  ],
+                  if (controller.unavailableCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xxs,
+                        WSpace.gutter,
+                        WSpace.xs,
+                      ),
+                      child: WBanner(
+                        tone: WBannerTone.warning,
+                        icon: Symbols.warning_rounded,
+                        message:
+                            '${controller.unavailableCount} '
+                            '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
+                            'no longer available.',
+                        actionLabel: 'Remove',
+                        onAction: controller.removeUnavailableItems,
+                      ),
+                    ),
                   Expanded(
                     child: AnimatedSwitcher(
                       duration: WMotion.duration(context, WDurations.state),
                       switchInCurve: WCurves.standard,
                       switchOutCurve: WCurves.standard,
-                      child: inCards
-                          ? _CardsView(
-                              key: const ValueKey('cards'),
+                      child: inIndividual
+                          ? _IndividualView(
+                              key: const ValueKey('individual'),
                               controller: controller,
+                              proceedInTopBar: state.settings.proceedInTopBar,
+                              onProceed: _openFinalReview,
                             )
                           : _GridView(
                               key: const ValueKey('grid'),
@@ -185,7 +225,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                             ),
                     ),
                   ),
-                  if (!inCards)
+                  if (!inIndividual)
                     _GridFooter(
                       controller: controller,
                       onReview: _openFinalReview,
@@ -201,29 +241,30 @@ class _ReviewScreenState extends State<ReviewScreen> {
 }
 
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.controller, required this.session});
+  const _TopBar({
+    required this.controller,
+    required this.session,
+    required this.proceedInTopBar,
+    required this.onProceed,
+  });
 
   final ReviewController controller;
   final CleanupSession session;
+  final bool proceedInTopBar;
+  final VoidCallback onProceed;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final inIndividual = controller.mode == ReviewMode.cards;
     final undoCount = session.activeUndoCount;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        WSpace.xxs,
-        WSpace.xxs,
-        WSpace.xxs,
-        WSpace.xxs,
-      ),
+      padding: const EdgeInsets.all(WSpace.xxs),
       child: Row(
         children: [
           WIconButton(
             icon: Symbols.arrow_back_rounded,
-            tooltip: controller.mode == ReviewMode.cards
-                ? 'Back to grid'
-                : 'Save and exit',
+            tooltip: inIndividual ? 'Back to grid' : 'Save and exit',
             onPressed: () => Navigator.of(context).maybePop(),
           ),
           const SizedBox(width: WSpace.xxs),
@@ -237,23 +278,54 @@ class _TopBar extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: WType.title.copyWith(color: c.ink),
                 ),
-                Text(
-                  controller.mode == ReviewMode.cards
-                      ? '${controller.currentIndex + 1} of ${controller.length}'
-                      : '${controller.reviewedCount} of '
-                            '${controller.length} reviewed',
-                  style: WType.figures(WType.caption)
-                      .copyWith(color: c.inkMuted),
-                ),
+                if (!inIndividual)
+                  Text(
+                    '${controller.reviewedCount} of '
+                    '${controller.length} reviewed',
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
+                  ),
               ],
             ),
           ),
-          WIconButton(
-            icon: Symbols.undo_rounded,
-            tooltip: undoCount > 0 ? 'Undo ($undoCount)' : 'Nothing to undo',
-            badge: undoCount > 0 ? undoCount : null,
-            onPressed: undoCount > 0 ? controller.undo : null,
-          ),
+          if (inIndividual) ...[
+            WChip(
+              label: 'Grid',
+              icon: Symbols.grid_view_rounded,
+              onTap: () => controller.setMode(ReviewMode.grid),
+            ),
+            if (proceedInTopBar) ...[
+              const SizedBox(width: WSpace.xs),
+              Semantics(
+                button: true,
+                label: 'Proceed to Final Review',
+                child: WPressable(
+                  borderRadius: WRadius.pillAll,
+                  onTap: onProceed,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: c.keep,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Symbols.arrow_forward_rounded,
+                      color: c.onKeep,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: WSpace.xxs),
+            ],
+          ] else
+            WIconButton(
+              icon: Symbols.undo_rounded,
+              tooltip: undoCount > 0 ? 'Undo ($undoCount)' : 'Nothing to undo',
+              badge: undoCount > 0 ? undoCount : null,
+              onPressed: undoCount > 0 ? controller.undo : null,
+            ),
         ],
       ),
     );
@@ -271,8 +343,7 @@ class _RunningTotal extends StatelessWidget {
     final n = controller.discardCount;
     final text = n == 0
         ? 'Tap a file to mark it. Hold to look closer.'
-        : 'Freeing ${formatBytes(controller.discardBytes)} · '
-              '$n to discard';
+        : 'Freeing ${formatBytes(controller.discardBytes)}, $n to discard';
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         WSpace.gutter,
@@ -365,12 +436,15 @@ class _Tile extends StatelessWidget {
     final c = WColors.of(context);
     final decision = wDecisionOf(item.decision);
     final discard = item.decision == DecisionType.discard;
+    final unavailable =
+        !item.applied && item.executionStatus == ExecutionStatus.unavailable;
     final dur = WMotion.duration(context, WDurations.state);
     final visual = _isVisual(item.file);
     final label = [
       item.file.name,
       formatBytes(item.file.sizeBytes),
       if (decision != null) wDecisionLabel(decision),
+      if (unavailable) 'unavailable',
       if (item.applied) 'done',
     ].join(', ');
 
@@ -378,12 +452,12 @@ class _Tile extends StatelessWidget {
       button: true,
       label: label,
       hint: 'Tap to change the mark. Hold to open.',
-      onTap: item.applied ? null : onTap,
+      onTap: (item.applied || unavailable) ? null : onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
       child: WPressable(
         borderRadius: WRadius.mdAll,
-        onTap: item.applied ? null : onTap,
+        onTap: (item.applied || unavailable) ? null : onTap,
         onLongPress: onLongPress,
         child: AnimatedContainer(
           duration: dur,
@@ -399,14 +473,13 @@ class _Tile extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // A discarded file shrinks into its tinted cell and dims.
               AnimatedPadding(
                 duration: dur,
                 curve: WCurves.standard,
                 padding: EdgeInsets.all(discard ? 8 : 0),
                 child: AnimatedOpacity(
                   duration: dur,
-                  opacity: discard ? 0.6 : 1,
+                  opacity: (discard || unavailable) ? 0.55 : 1,
                   child: ClipRRect(
                     borderRadius: discard ? WRadius.smAll : WRadius.mdAll,
                     child: visual
@@ -426,7 +499,7 @@ class _Tile extends StatelessWidget {
                   bottom: 6,
                   child: _SizePill(bytes: item.file.sizeBytes),
                 ),
-              if (decision != null)
+              if (decision != null && !unavailable)
                 Positioned(
                   top: 6,
                   right: 6,
@@ -436,7 +509,17 @@ class _Tile extends StatelessWidget {
                     compact: true,
                   ),
                 ),
-              if (item.applied)
+              if (unavailable)
+                Positioned(
+                  top: 6,
+                  left: 6,
+                  child: _Pill(
+                    text: 'Unavailable',
+                    color: c.warningTint,
+                    onColor: c.warning,
+                  ),
+                )
+              else if (item.applied)
                 Positioned(
                   top: 6,
                   left: 6,
@@ -450,7 +533,6 @@ class _Tile extends StatelessWidget {
   }
 }
 
-/// Non-visual files: the name matters more than a picture.
 class _DocTile extends StatelessWidget {
   const _DocTile({required this.file, required this.gateway});
 
@@ -556,24 +638,34 @@ class _GridFooter extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------- Cards
+// ---------------------------------------------------------------- Individual
 
-class _CardsView extends StatefulWidget {
-  const _CardsView({super.key, required this.controller});
+class _IndividualView extends StatefulWidget {
+  const _IndividualView({
+    super.key,
+    required this.controller,
+    required this.proceedInTopBar,
+    required this.onProceed,
+  });
 
   final ReviewController controller;
+  final bool proceedInTopBar;
+  final VoidCallback onProceed;
 
   @override
-  State<_CardsView> createState() => _CardsViewState();
+  State<_IndividualView> createState() => _IndividualViewState();
 }
 
-class _CardsViewState extends State<_CardsView>
+class _IndividualViewState extends State<_IndividualView>
     with SingleTickerProviderStateMixin {
   Offset _drag = Offset.zero;
   late final AnimationController _anim;
   Animation<Offset>? _offsetAnim;
+  final ScrollController _filmstripScroll = ScrollController();
   bool _throwing = false;
   bool _showCoach = false;
+  bool _quickMoveExpanded = false;
+  int _lastScrolledIndex = -1;
 
   ReviewController get c => widget.controller;
 
@@ -601,16 +693,41 @@ class _CardsViewState extends State<_CardsView>
   @override
   void dispose() {
     _anim.dispose();
+    _filmstripScroll.dispose();
     super.dispose();
+  }
+
+  void _syncFilmstrip(int index) {
+    if (index == _lastScrolledIndex) return;
+    _lastScrolledIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_filmstripScroll.hasClients) return;
+      const itemExtent = 54.0;
+      final viewport = _filmstripScroll.position.viewportDimension;
+      final target = (index * itemExtent - (viewport - itemExtent) / 2).clamp(
+        0.0,
+        _filmstripScroll.position.maxScrollExtent,
+      );
+      if (WMotion.reduced(context)) {
+        _filmstripScroll.jumpTo(target);
+      } else {
+        _filmstripScroll.animateTo(
+          target,
+          duration: WDurations.state,
+          curve: WCurves.standard,
+        );
+      }
+    });
   }
 
   Future<void> _decide(
     DecisionType d, {
-    MovePreset? preset,
+    QuickMoveFolder? preset,
     double? throwDir,
   }) async {
     if (_throwing) return;
     if (_showCoach) _dismissCoach();
+    if (_quickMoveExpanded) setState(() => _quickMoveExpanded = false);
     if (throwDir != null && !WMotion.reduced(context)) {
       _throwing = true;
       final width = MediaQuery.sizeOf(context).width;
@@ -646,9 +763,60 @@ class _CardsViewState extends State<_CardsView>
     final loc = await state.addLocalFolder();
     if (loc == null || !mounted) return;
     await state.addMovePreset(label: loc.label, location: loc);
-    final preset = state.movePresets.where((p) => p.uri == loc.uri).lastOrNull;
-    if (preset != null && mounted) {
-      await _decide(DecisionType.move, preset: preset);
+    final folder = state.visibleMovePresets
+        .where((p) => p.uri == loc.uri)
+        .lastOrNull;
+    if (folder != null && mounted) {
+      await _decide(DecisionType.move, preset: folder);
+    }
+  }
+
+  Future<void> _fixBrokenFolder(
+    BuildContext context,
+    WhittleAppState state,
+    QuickMoveFolder folder,
+  ) async {
+    final choice = await showWBottomSheet<String>(
+      context: context,
+      title: 'Folder not found',
+      scrollable: false,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '${folder.displayPath} is unavailable. Choose a replacement or '
+            'remove it from this preset.',
+            style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+          ),
+          const SizedBox(height: WSpace.md),
+          WListRow(
+            leading: const WRowIcon(Symbols.folder_open_rounded),
+            title: 'Choose a new folder',
+            onTap: () => Navigator.of(ctx).pop('pick'),
+          ),
+          WListRow(
+            leading: const WRowIcon(Symbols.delete_rounded),
+            title: 'Remove from preset',
+            onTap: () => Navigator.of(ctx).pop('remove'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'pick') {
+      final picked = await state.addLocalFolder();
+      if (picked != null) {
+        await state.updateMovePreset(
+          folder.copyWith(
+            uri: picked.uri,
+            displayPath: picked.displayPath,
+            isAvailable: true,
+          ),
+        );
+      }
+    } else if (choice == 'remove') {
+      await state.deleteMovePreset(folder.id);
     }
   }
 
@@ -660,157 +828,451 @@ class _CardsViewState extends State<_CardsView>
     if (item == null) {
       return const WEmptyState(message: 'No files in this session.');
     }
+    _syncFilmstrip(c.currentIndex);
+
     final file = item.file;
     final reduced = WMotion.reduced(context);
     final progress = (_drag.dx / 130).clamp(-1.0, 1.0);
-    final presets = state.visibleMovePresets;
+    final activePreset = state.activeQuickMovePreset;
+    final allPresets = state.quickMovePresets;
 
-    return Column(
+    return Stack(
       children: [
-        // The card.
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              WSpace.gutter,
-              0,
-              WSpace.gutter,
-              WSpace.sm,
+        Column(
+          children: [
+            // 1. Top Thumbnail Filmstrip
+            _Filmstrip(
+              items: c.session!.items,
+              currentIndex: c.currentIndex,
+              gateway: state.gateway,
+              scrollController: _filmstripScroll,
+              onSelect: c.jumpToIndex,
             ),
-            child: GestureDetector(
-              onHorizontalDragUpdate: (d) {
-                if (_throwing) return;
-                _anim.stop();
-                setState(() => _drag += Offset(d.delta.dx, d.delta.dy * 0.2));
-              },
-              onHorizontalDragEnd: (d) {
-                if (_throwing) return;
-                final vx = d.velocity.pixelsPerSecond.dx;
-                if (_drag.dx < -95 || vx < -650) {
-                  HapticFeedback.lightImpact();
-                  _decide(DecisionType.discard, throwDir: -1);
-                } else if (_drag.dx > 95 || vx > 650) {
-                  HapticFeedback.lightImpact();
-                  _decide(DecisionType.keep, throwDir: 1);
-                } else {
-                  _snapBack(d.velocity);
-                }
-              },
+            // 2. Clickable Unified Info Strip (no date, no info icon; tap opens File Info)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                WSpace.gutter,
+                WSpace.xxs,
+                WSpace.gutter,
+                WSpace.xs,
+              ),
+              child: _UnifiedInfoStrip(
+                file: file,
+                currentIndex: c.currentIndex,
+                totalCount: c.length,
+                onTap: () => showFileInfoSheet(context, file),
+              ),
+            ),
+            // 3. Sponge Layered Preview extending behind the top ~1/3 of the 4 circular buttons
+            Expanded(
               child: Stack(
-                fit: StackFit.expand,
+                clipBehavior: Clip.none,
                 children: [
-                  Transform.translate(
-                    offset: reduced ? Offset.zero : _drag,
-                    child: Transform.rotate(
-                      angle: reduced ? 0 : progress * 0.09,
-                      child: _Card(
-                        item: item,
-                        gateway: state.gateway,
-                        onFullscreen: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => FilePreviewScreen(file: file),
-                          ),
+                  Positioned.fill(
+                    bottom: 42,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: WSpace.gutter,
+                      ),
+                      child: GestureDetector(
+                        onHorizontalDragUpdate: (d) {
+                          if (_throwing) return;
+                          _anim.stop();
+                          setState(
+                            () => _drag += Offset(d.delta.dx, d.delta.dy * 0.2),
+                          );
+                        },
+                        onHorizontalDragEnd: (d) {
+                          if (_throwing) return;
+                          final vx = d.velocity.pixelsPerSecond.dx;
+                          if (_drag.dx < -95 || vx < -650) {
+                            HapticFeedback.lightImpact();
+                            _decide(DecisionType.discard, throwDir: -1);
+                          } else if (_drag.dx > 95 || vx > 650) {
+                            HapticFeedback.lightImpact();
+                            _decide(DecisionType.keep, throwDir: 1);
+                          } else {
+                            _snapBack(d.velocity);
+                          }
+                        },
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Transform.translate(
+                              offset: reduced ? Offset.zero : _drag,
+                              child: Transform.rotate(
+                                angle: reduced ? 0 : progress * 0.08,
+                                child: _PreviewStage(
+                                  item: item,
+                                  gateway: state.gateway,
+                                  onFullscreen: () =>
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) =>
+                                              _FullscreenPreviewPage(
+                                                file: file,
+                                                gateway: state.gateway,
+                                              ),
+                                        ),
+                                      ),
+                                ),
+                              ),
+                            ),
+                            if (progress.abs() > 0.1)
+                              Positioned(
+                                top: WSpace.md,
+                                left: progress > 0 ? WSpace.md : null,
+                                right: progress < 0 ? WSpace.md : null,
+                                child: Opacity(
+                                  opacity: ((progress.abs() - 0.1) / 0.6).clamp(
+                                    0.0,
+                                    1.0,
+                                  ),
+                                  child: WDecisionBadge(
+                                    decision: progress < 0
+                                        ? WDecision.discard
+                                        : WDecision.keep,
+                                  ),
+                                ),
+                              ),
+                            if (_showCoach)
+                              Positioned.fill(
+                                child: _CoachMark(onDismiss: _dismissCoach),
+                              ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                  // Edge badges grow clearer the further you drag.
-                  if (progress.abs() > 0.1)
-                    Positioned(
-                      top: WSpace.md,
-                      left: progress > 0 ? WSpace.md : null,
-                      right: progress < 0 ? WSpace.md : null,
-                      child: Opacity(
-                        opacity: ((progress.abs() - 0.1) / 0.6).clamp(0.0, 1.0),
-                        child: WDecisionBadge(
-                          decision: progress < 0
-                              ? WDecision.discard
-                              : WDecision.keep,
+                  // 4. 4-Button Bottom Action Row overlapping the bottom ~1/3 of preview background
+                  Positioned(
+                    left: WSpace.gutter,
+                    right: WSpace.gutter,
+                    bottom: WSpace.xs,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        _DockButton(
+                          size: 60,
+                          icon: Symbols.delete_rounded,
+                          label: 'Discard',
+                          fg: colors.onDiscard,
+                          bg: colors.discard,
+                          border: colors.paper,
+                          onTap: () =>
+                              _decide(DecisionType.discard, throwDir: -1),
                         ),
-                      ),
+                        _DockButton(
+                          size: 48,
+                          icon: Symbols.undo_rounded,
+                          label: 'Undo',
+                          fg: c.canUndo ? colors.ink : colors.inkSubtle,
+                          bg: c.canUndo ? colors.sunken : colors.hairline,
+                          labelColor: c.canUndo
+                              ? colors.inkMuted
+                              : colors.inkSubtle,
+                          border: colors.paper,
+                          onTap: c.canUndo ? c.undo : null,
+                        ),
+                        _DockButton(
+                          size: 48,
+                          icon: Symbols.skip_next_rounded,
+                          label: 'Skip',
+                          fg: colors.ink,
+                          bg: colors.sunken,
+                          border: colors.paper,
+                          onTap: () => _decide(DecisionType.unmarked),
+                        ),
+                        _DockButton(
+                          size: 60,
+                          icon: Symbols.check_rounded,
+                          label: 'Keep',
+                          fg: colors.onKeep,
+                          bg: colors.keep,
+                          border: colors.paper,
+                          onTap: () => _decide(DecisionType.keep, throwDir: 1),
+                        ),
+                      ],
                     ),
-                  if (_showCoach)
-                    Positioned.fill(
-                      child: _CoachMark(onDismiss: _dismissCoach),
-                    ),
+                  ),
                 ],
               ),
             ),
-          ),
+            // Reserve collapsed dock height so the preview and 4-button row sit cleanly above it
+            SizedBox(height: widget.proceedInTopBar ? 68 : 116),
+          ],
         ),
-        // The dock: Discard and Keep lead, Skip is quieter, Undo lives above.
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _DockButton(
-                size: 64,
-                icon: Symbols.delete_rounded,
-                label: 'Discard',
-                fg: colors.discard,
-                bg: colors.discardTint,
-                onTap: () => _decide(DecisionType.discard, throwDir: -1),
-              ),
-              _DockButton(
-                size: 48,
-                icon: Symbols.skip_next_rounded,
-                label: 'Skip',
-                fg: colors.inkMuted,
-                bg: colors.sunken,
-                onTap: () => _decide(DecisionType.unmarked),
-              ),
-              _DockButton(
-                size: 64,
-                icon: Symbols.check_rounded,
-                label: 'Keep',
-                fg: colors.keep,
-                bg: colors.keepTint,
-                onTap: () => _decide(DecisionType.keep, throwDir: 1),
-              ),
-            ],
-          ),
-        ),
-        // Quick Move folders, or one way to add the first.
-        SizedBox(
-          height: WSize.target + WSpace.sm,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(
-              WSpace.gutter,
-              WSpace.xs,
-              WSpace.gutter,
-              0,
+        if (_quickMoveExpanded)
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () => setState(() => _quickMoveExpanded = false),
+              child: ColoredBox(color: colors.scrim),
             ),
-            children: [
-              for (final p in presets) ...[
-                WChip(
-                  label: p.label,
-                  icon: Symbols.drive_file_move_rounded,
-                  selected:
-                      item.decision == DecisionType.move &&
-                      item.destinationPresetId == p.id,
-                  onTap: p.isAvailable
-                      ? () => _decide(DecisionType.move, preset: p)
-                      : null,
+          ),
+        // Anchored Quick Move Dock: pinned 4 folders stay at bottom; expands upward when pulled up
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: _QuickMoveDock(
+            item: item,
+            activePreset: activePreset,
+            allPresets: allPresets,
+            expanded: _quickMoveExpanded,
+            proceedInTopBar: widget.proceedInTopBar,
+            pendingCount: c.markedCount,
+            onToggleExpand: () =>
+                setState(() => _quickMoveExpanded = !_quickMoveExpanded),
+            onSelectPreset: state.selectQuickMovePreset,
+            onMoveFolder: (f) => _decide(DecisionType.move, preset: f),
+            onBrokenFolder: (f) => _fixBrokenFolder(context, state, f),
+            onAddFolder: _addFolder,
+            onManagePresets: () {
+              setState(() => _quickMoveExpanded = false);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const QuickMoveScreen(),
                 ),
-                const SizedBox(width: WSpace.xs),
-              ],
-              WChip(
-                label: presets.isEmpty ? 'Move to a folder…' : 'Add folder',
-                icon: Symbols.create_new_folder_rounded,
-                onTap: _addFolder,
-              ),
-            ],
+              );
+            },
+            onProceed: widget.onProceed,
           ),
         ),
-        const SizedBox(height: WSpace.xs),
       ],
     );
   }
 }
 
-class _Card extends StatelessWidget {
-  const _Card({
+class _Filmstrip extends StatelessWidget {
+  const _Filmstrip({
+    required this.items,
+    required this.currentIndex,
+    required this.gateway,
+    required this.scrollController,
+    required this.onSelect,
+  });
+
+  final List<SessionItem> items;
+  final int currentIndex;
+  final StorageGateway gateway;
+  final ScrollController scrollController;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return SizedBox(
+      height: 52,
+      child: ListView.separated(
+        controller: scrollController,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.gutter,
+          vertical: 2,
+        ),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (context, i) {
+          final item = items[i];
+          final active = i == currentIndex;
+          final decision = wDecisionOf(item.decision);
+          final unavailable =
+              !item.applied &&
+              item.executionStatus == ExecutionStatus.unavailable;
+          return Semantics(
+            button: true,
+            selected: active,
+            label: 'Item ${i + 1} of ${items.length}, ${item.file.name}',
+            child: GestureDetector(
+              onTap: () => onSelect(i),
+              child: Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  borderRadius: WRadius.smAll,
+                  border: Border.all(
+                    color: active ? c.warning : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(WRadius.sm - 2),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Opacity(
+                        opacity:
+                            (item.decision == DecisionType.discard ||
+                                unavailable)
+                            ? 0.5
+                            : 1.0,
+                        child: FileThumbnail(
+                          entry: item.file,
+                          gateway: gateway,
+                          size: 48,
+                          borderRadius: 0,
+                        ),
+                      ),
+                      if (unavailable)
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: _CornerMiniIcon(
+                            icon: Symbols.warning_rounded,
+                            bg: c.warning,
+                            fg: c.onInk,
+                          ),
+                        )
+                      else if (decision != null)
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: _CornerMiniIcon(
+                            icon: wDecisionIcon(decision),
+                            bg: c.decision(decision),
+                            fg: c.onDecision(decision),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _CornerMiniIcon extends StatelessWidget {
+  const _CornerMiniIcon({
+    required this.icon,
+    required this.bg,
+    required this.fg,
+  });
+
+  final IconData icon;
+  final Color bg;
+  final Color fg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 16,
+      height: 16,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Icon(icon, size: 11, color: fg, fill: 1),
+    );
+  }
+}
+
+class _UnifiedInfoStrip extends StatelessWidget {
+  const _UnifiedInfoStrip({
+    required this.file,
+    required this.currentIndex,
+    required this.totalCount,
+    required this.onTap,
+  });
+
+  final FileEntry file;
+  final int currentIndex;
+  final int totalCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final compactPath = formatReviewStripPath(
+      file.parentPath,
+      file.name,
+      maxChars: 28,
+    );
+    return Semantics(
+      button: true,
+      label:
+          '${file.name}, ${formatBytes(file.sizeBytes)}, '
+          '${file.displayExtension}, ${currentIndex + 1} of $totalCount',
+      hint: 'Tap for full file information',
+      child: WPressable(
+        borderRadius: WRadius.mdAll,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: WSpace.sm,
+            vertical: WSpace.xs,
+          ),
+          decoration: BoxDecoration(
+            color: c.sunken,
+            borderRadius: WRadius.mdAll,
+            border: Border.all(color: c.hairline),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  compactPath,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: WType.caption.copyWith(
+                    color: c.ink,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: WSpace.xs),
+              Text(
+                formatBytes(file.sizeBytes),
+                style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+              ),
+              const SizedBox(width: WSpace.xs),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: WRadius.smAll,
+                  border: Border.all(color: c.hairline),
+                ),
+                child: Text(
+                  file.displayExtension,
+                  style: WType.caption.copyWith(
+                    color: c.ink,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              const SizedBox(width: WSpace.xs),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: WRadius.smAll,
+                  border: Border.all(color: c.hairline),
+                ),
+                child: Text(
+                  '${currentIndex + 1}/$totalCount',
+                  style: WType.figures(WType.caption).copyWith(
+                    color: c.ink,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewStage extends StatelessWidget {
+  const _PreviewStage({
     required this.item,
     required this.gateway,
     required this.onFullscreen,
@@ -825,77 +1287,411 @@ class _Card extends StatelessWidget {
     final c = WColors.of(context);
     final file = item.file;
     final decision = wDecisionOf(item.decision);
-    final date = MaterialLocalizations.of(context)
-        .formatMediumDate(file.modifiedAt);
     return Container(
       decoration: BoxDecoration(
-        color: c.surface,
+        color: c.sunken,
         borderRadius: WRadius.lgAll,
         border: Border.all(color: c.hairline),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          Expanded(
-            child: FilePreviewSurface(
+          // Bottom padding keeps BoxFit.contain media clear of the 1/3 overlapping
+          // circular action buttons while the preview surface extends beneath them.
+          FilePreviewSurface(
+            file: file,
+            gateway: gateway,
+            contentPadding: const EdgeInsets.only(bottom: 28),
+            onRequestFullscreen: onFullscreen,
+            onOpenWith: () => gateway.openWith(file),
+          ),
+          if (decision != null)
+            Positioned(
+              top: WSpace.sm,
+              left: WSpace.sm,
+              child: WDecisionBadge(
+                decision: decision,
+                destination: item.destinationLabel,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FullscreenPreviewPage extends StatelessWidget {
+  const _FullscreenPreviewPage({required this.file, required this.gateway});
+
+  final FileEntry file;
+  final StorageGateway gateway;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            FilePreviewSurface(
               file: file,
               gateway: gateway,
-              onRequestFullscreen: onFullscreen,
+              interactive: true,
               onOpenWith: () => gateway.openWith(file),
             ),
-          ),
-          WPressable(
-            scale: false,
-            borderRadius: BorderRadius.zero,
-            onTap: () => showFileInfoSheet(context, file),
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: c.hairline)),
+            Positioned(
+              top: WSpace.xs,
+              left: WSpace.xs,
+              child: Material(
+                color: Colors.black.withValues(alpha: 0.6),
+                shape: const CircleBorder(),
+                child: IconButton(
+                  tooltip: 'Close full screen',
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Symbols.close_rounded, color: Colors.white),
+                ),
               ),
-              padding: const EdgeInsets.fromLTRB(
-                WSpace.md,
-                WSpace.sm,
-                WSpace.sm,
-                WSpace.sm,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          file.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WType.label.copyWith(color: c.ink),
-                        ),
-                        Text(
-                          '${formatBytes(file.sizeBytes)} · $date',
-                          style: WType.figures(WType.caption)
-                              .copyWith(color: c.inkMuted),
-                        ),
-                      ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickMoveDock extends StatelessWidget {
+  const _QuickMoveDock({
+    required this.item,
+    required this.activePreset,
+    required this.allPresets,
+    required this.expanded,
+    required this.proceedInTopBar,
+    required this.pendingCount,
+    required this.onToggleExpand,
+    required this.onSelectPreset,
+    required this.onMoveFolder,
+    required this.onBrokenFolder,
+    required this.onAddFolder,
+    required this.onManagePresets,
+    required this.onProceed,
+  });
+
+  final SessionItem item;
+  final QuickMovePreset? activePreset;
+  final List<QuickMovePreset> allPresets;
+  final bool expanded;
+  final bool proceedInTopBar;
+  final int pendingCount;
+  final VoidCallback onToggleExpand;
+  final ValueChanged<String> onSelectPreset;
+  final ValueChanged<QuickMoveFolder> onMoveFolder;
+  final ValueChanged<QuickMoveFolder> onBrokenFolder;
+  final VoidCallback onAddFolder;
+  final VoidCallback onManagePresets;
+  final VoidCallback onProceed;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final pinned = activePreset?.pinnedFolders ?? const <QuickMoveFolder>[];
+    final overflow = activePreset?.overflowFolders ?? const <QuickMoveFolder>[];
+
+    return GestureDetector(
+      onVerticalDragEnd: (details) {
+        final vy = details.primaryVelocity ?? 0;
+        if (!expanded && vy < -180) {
+          onToggleExpand();
+        } else if (expanded && vy > 180) {
+          onToggleExpand();
+        }
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: expanded
+              ? const BorderRadius.vertical(top: Radius.circular(WRadius.lg))
+              : BorderRadius.zero,
+          border: Border(top: BorderSide(color: c.hairline)),
+        ),
+        padding: const EdgeInsets.fromLTRB(
+          WSpace.sm,
+          WSpace.xs,
+          WSpace.sm,
+          WSpace.sm,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Pull-up / Collapse handle
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onToggleExpand,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: WSpace.xs),
+                child: Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: c.border,
+                      borderRadius: WRadius.pillAll,
                     ),
                   ),
-                  if (decision != null) ...[
-                    const SizedBox(width: WSpace.xs),
-                    WDecisionBadge(
-                      decision: decision,
-                      destination: item.destinationLabel,
+                ),
+              ),
+            ),
+            // Expanded upward section: Preset switcher + overflow 4-column grid
+            if (expanded) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 36,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: allPresets.length,
+                        separatorBuilder: (_, _) =>
+                            const SizedBox(width: WSpace.xs),
+                        itemBuilder: (_, i) {
+                          final p = allPresets[i];
+                          return WChip(
+                            label: p.name,
+                            selected: p.id == activePreset?.id,
+                            onTap: () => onSelectPreset(p.id),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: WSpace.xs),
+                  WButton.text(label: 'Manage', onPressed: onManagePresets),
+                ],
+              ),
+              const SizedBox(height: WSpace.xs),
+              if (overflow.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 160),
+                  child: GridView.builder(
+                    shrinkWrap: true,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: QuickMovePreset.pinnedCount,
+                          crossAxisSpacing: 6,
+                          mainAxisSpacing: 6,
+                          childAspectRatio: 2.2,
+                        ),
+                    itemCount: overflow.length,
+                    itemBuilder: (_, i) => _FolderTileButton(
+                      folder: overflow[i],
+                      selected:
+                          item.decision == DecisionType.move &&
+                          item.destinationPresetId == overflow[i].id,
+                      onTap: overflow[i].isAvailable
+                          ? () => onMoveFolder(overflow[i])
+                          : () => onBrokenFolder(overflow[i]),
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: WSpace.xs),
+                  child: Text(
+                    activePreset == null
+                        ? 'Add Quick Move folders to sort in one tap.'
+                        : 'All folders in ${activePreset!.name} are pinned below.',
+                    textAlign: TextAlign.center,
+                    style: WType.caption.copyWith(color: c.inkMuted),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: WSpace.xs),
+                child: Container(height: 1, color: c.hairline),
+              ),
+            ],
+            // Anchored 4-column Pinned Row (stays at the exact bottom spot!)
+            if (pinned.isEmpty)
+              WButton.secondary(
+                label: 'Add Quick Move folder',
+                icon: Symbols.create_new_folder_rounded,
+                expand: true,
+                onPressed: onAddFolder,
+              )
+            else
+              Row(
+                children: [
+                  for (var i = 0; i < QuickMovePreset.pinnedCount; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(
+                      child: i < pinned.length
+                          ? _FolderTileButton(
+                              folder: pinned[i],
+                              selected:
+                                  item.decision == DecisionType.move &&
+                                  item.destinationPresetId == pinned[i].id,
+                              onTap: pinned[i].isAvailable
+                                  ? () => onMoveFolder(pinned[i])
+                                  : () => onBrokenFolder(pinned[i]),
+                            )
+                          : (i == pinned.length
+                                ? _AddSlotButton(onTap: onAddFolder)
+                                : const SizedBox.shrink()),
                     ),
                   ],
-                  const SizedBox(width: WSpace.xxs),
-                  Icon(
-                    Symbols.info_rounded,
-                    size: WSize.iconSmall,
-                    color: c.inkSubtle,
+                ],
+              ),
+            // Generous vertical space above PROCEED footer (when not in top bar)
+            if (!proceedInTopBar) ...[
+              const SizedBox(height: WSpace.md),
+              Container(height: 1, color: c.hairline),
+              const SizedBox(height: WSpace.xs),
+              Row(
+                children: [
+                  WPressable(
+                    borderRadius: WRadius.smAll,
+                    onTap: onToggleExpand,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: WSpace.xs,
+                        vertical: WSpace.xxs,
+                      ),
+                      child: Text(
+                        expanded
+                            ? 'Collapse'
+                            : activePreset == null
+                            ? 'Presets'
+                            : overflow.isEmpty
+                            ? activePreset!.name
+                            : '${activePreset!.name} (+${overflow.length})',
+                        style: WType.caption.copyWith(color: c.inkMuted),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  WPressable(
+                    borderRadius: WRadius.pillAll,
+                    onTap: onProceed,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: WSpace.sm,
+                        vertical: WSpace.xxs + 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.moveTint,
+                        borderRadius: WRadius.pillAll,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            pendingCount > 0
+                                ? 'Proceed ($pendingCount)'
+                                : 'Proceed',
+                            style: WType.figures(WType.caption).copyWith(
+                              color: c.move,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: WSpace.xxs),
+                          Icon(
+                            Symbols.arrow_forward_rounded,
+                            size: 16,
+                            color: c.move,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),
-            ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FolderTileButton extends StatelessWidget {
+  const _FolderTileButton({
+    required this.folder,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final QuickMoveFolder folder;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final broken = !folder.isAvailable;
+    final bg = broken
+        ? c.warningTint
+        : selected
+        ? c.moveTint
+        : c.sunken;
+    final border = broken
+        ? c.warning
+        : selected
+        ? c.move
+        : c.hairline;
+    final fg = broken
+        ? c.warning
+        : selected
+        ? c.move
+        : c.ink;
+
+    return WPressable(
+      borderRadius: WRadius.smAll,
+      onTap: onTap,
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: WRadius.smAll,
+          border: Border.all(color: border),
+        ),
+        child: Text(
+          broken ? '! ${folder.label}' : folder.label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: WType.caption.copyWith(
+            color: fg,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AddSlotButton extends StatelessWidget {
+  const _AddSlotButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return WPressable(
+      borderRadius: WRadius.smAll,
+      onTap: onTap,
+      child: Container(
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: c.paper,
+          borderRadius: WRadius.smAll,
+          border: Border.all(color: c.hairline),
+        ),
+        child: Icon(Symbols.add_rounded, size: 18, color: c.inkMuted),
       ),
     );
   }
@@ -908,6 +1704,8 @@ class _DockButton extends StatelessWidget {
     required this.label,
     required this.fg,
     required this.bg,
+    required this.border,
+    this.labelColor,
     required this.onTap,
   });
 
@@ -916,13 +1714,16 @@ class _DockButton extends StatelessWidget {
   final String label;
   final Color fg;
   final Color bg;
-  final VoidCallback onTap;
+  final Color border;
+  final Color? labelColor;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     return Semantics(
       button: true,
+      enabled: onTap != null,
       label: label,
       onTap: onTap,
       excludeSemantics: true,
@@ -937,11 +1738,18 @@ class _DockButton extends StatelessWidget {
               Container(
                 width: size,
                 height: size,
-                decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-                child: Icon(icon, color: fg, size: size * 0.42),
+                decoration: BoxDecoration(
+                  color: bg,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: border, width: 2),
+                ),
+                child: Icon(icon, color: fg, size: size * 0.44),
               ),
-              const SizedBox(height: WSpace.xxs),
-              Text(label, style: WType.caption.copyWith(color: c.inkMuted)),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: WType.caption.copyWith(color: labelColor ?? c.inkMuted),
+              ),
             ],
           ),
         ),
