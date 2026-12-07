@@ -45,6 +45,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   Timer? _searchDebounce;
   int _searchGen = 0;
   bool _searchRunning = false;
+  int _searchScannedCount = 0;
+  int _searchFoundCount = 0;
   List<FileEntry> _indexedSearchResults = const [];
   String? _lastIndexedTabUri;
 
@@ -379,7 +381,11 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     }
 
     final gen = ++_searchGen;
-    setState(() => _searchRunning = true);
+    setState(() {
+      _searchRunning = true;
+      _searchScannedCount = 0;
+      _searchFoundCount = 0;
+    });
 
     Future<void> run() async {
       final results = await state.db.searchLibraryFiles(
@@ -391,11 +397,21 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         categories: _searchCategory == null ? null : {_searchCategory!},
         minBytes: _searchMinBytes,
         limit: 250,
+        isCancelled: () => !mounted || gen != _searchGen,
+        onProgress: (scanned, found) {
+          if (!mounted || gen != _searchGen) return;
+          setState(() {
+            _searchScannedCount = scanned;
+            _searchFoundCount = found;
+          });
+        },
       );
       if (!mounted || gen != _searchGen) return;
       setState(() {
         _indexedSearchResults = results;
         _searchRunning = false;
+        _searchScannedCount = 0;
+        _searchFoundCount = 0;
       });
     }
 
@@ -420,6 +436,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       _searchCategory = null;
       _searchMinBytes = 0;
       _searchRunning = false;
+      _searchScannedCount = 0;
+      _searchFoundCount = 0;
       _indexedSearchResults = const [];
       _lastIndexedTabUri = null;
     });
@@ -513,7 +531,22 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     }
     final visible = _visible(tab);
     if (visible.isEmpty) {
-      if (_searchRunning) return const SizedBox.shrink();
+      if (_searchRunning) {
+        if (_searchScannedCount <= 0) return const SizedBox.shrink();
+        final label = _searchFoundCount > 0
+            ? 'Searching… checked $_searchScannedCount files, $_searchFoundCount found'
+            : 'Searching… checked $_searchScannedCount files';
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(WSpace.gutter),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ),
+        );
+      }
       final queryText = tab.searchQuery.trim();
       return WEmptyState(
         message: queryText.isEmpty && !_hasActiveSearchFilters
