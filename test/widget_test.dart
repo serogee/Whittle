@@ -74,7 +74,7 @@ void main() {
   });
 
   testWidgets(
-    'Home shows suggestions and the custom cleanup sheet counts files',
+    'Home shows suggestions and opens Group cleanup with folder groups',
     (WidgetTester tester) async {
       late Directory tempDir;
       late WhittleDatabase db;
@@ -106,17 +106,18 @@ void main() {
       expect(find.text('Screenshots'), findsOneWidget);
       expect(find.text('Browse files'), findsOneWidget);
 
-      // The custom sheet's button states exactly what you'll get.
-      await tester.ensureVisible(find.text('Custom cleanup'));
+      // Group cleanup opens the dedicated grouped screen with Folder/Filters/Sort pills.
+      await tester.ensureVisible(find.text('Group cleanup'));
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.tap(find.text('Custom cleanup'));
+      await tester.tap(find.text('Group cleanup'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 150)),
       );
       await tester.pump(const Duration(milliseconds: 300));
-      final total = appState.libraryIndex.totalCount;
-      expect(find.textContaining('Review $total files'), findsOneWidget);
+      expect(find.text('Folder'), findsOneWidget);
+      expect(find.text('Filters'), findsOneWidget);
+      expect(find.text('Largest size'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {
