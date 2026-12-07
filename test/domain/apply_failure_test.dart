@@ -209,31 +209,44 @@ void main() {
     expect(afterRemove.activeUndoCount, 2);
   });
 
-  test(
-    'relocateUnavailableInFolder restores moved files matched by name and size',
-    () async {
-      var session = await sessionWithDiscards();
-      final target = files[0];
-      gateway.identityOverride[target.name] = IdentityState.unavailable;
-      session = await engine.reconcileOnResume(session);
-      final unavailItem = session.items.firstWhere(
-        (i) => i.file.name == target.name,
-      );
-      expect(unavailItem.executionStatus, ExecutionStatus.unavailable);
+  test('relocateUnavailableInFolder restores moved files matched by name, size, and modified time', () async {
+    var session = await sessionWithDiscards();
+    final target = files[0];
+    gateway.identityOverride[target.name] = IdentityState.unavailable;
+    session = await engine.reconcileOnResume(session);
+    final unavailItem = session.items.firstWhere(
+      (i) => i.file.name == target.name,
+    );
+    expect(unavailItem.executionStatus, ExecutionStatus.unavailable);
 
-      final parentDir = File(target.uri).parent.path;
-      final relocated = await engine.relocateUnavailableInFolder(
-        session: session,
-        itemIds: [unavailItem.itemId],
-        folderUri: parentDir,
-      );
-      expect(relocated.foundCount, 1);
-      final restored = relocated.session.items.firstWhere(
-        (i) => i.itemId == unavailItem.itemId,
-      );
-      expect(restored.executionStatus, ExecutionStatus.pending);
-    },
-  );
+    // An edited copy with the same name and byte size but a different
+    // modified timestamp must NOT match.
+    final wrongTimeDir = await Directory('${tempDir.path}/WrongTime').create();
+    final wrongTimeFile = File('${wrongTimeDir.path}/${target.name}');
+    await wrongTimeFile.writeAsBytes(await File(target.uri).readAsBytes());
+    await wrongTimeFile.setLastModified(
+      target.modifiedAt.add(const Duration(minutes: 5)),
+    );
+    final wrongMatch = await engine.relocateUnavailableInFolder(
+      session: session,
+      itemIds: [unavailItem.itemId],
+      folderUri: wrongTimeDir.path,
+    );
+    expect(wrongMatch.foundCount, 0);
+
+    // A moved copy with matching name, byte size, and modified time restores.
+    final parentDir = File(target.uri).parent.path;
+    final relocated = await engine.relocateUnavailableInFolder(
+      session: session,
+      itemIds: [unavailItem.itemId],
+      folderUri: parentDir,
+    );
+    expect(relocated.foundCount, 1);
+    final restored = relocated.session.items.firstWhere(
+      (i) => i.itemId == unavailItem.itemId,
+    );
+    expect(restored.executionStatus, ExecutionStatus.pending);
+  });
 
   test(
     'missing destination folder is flagged on resume and bulk retargetable',

@@ -138,12 +138,29 @@ class WhittleDatabase implements FileHashCache {
 
   static const int schemaVersion = 6;
 
-  /// Stable key used to track applied Keep decisions across sessions.
+  /// Stable primary key used to track applied Keep decisions across sessions.
   /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
   /// to canonical physicalKey/URI for folder-backed files.
   static String reviewedFileKey(FileEntry file) {
     if (file.uri.startsWith('content://media/')) return file.uri;
     return file.physicalKey.isNotEmpty ? file.physicalKey : file.uri;
+  }
+
+  /// All identity keys for [file] so decisions recorded via plain-path Files
+  /// (`physicalKey`) and MediaStore (`content://media/...` + `physicalKey`)
+  /// match each other in Group Cleanup.
+  static Set<String> reviewedFileKeys(FileEntry file) {
+    final keys = <String>{};
+    if (file.uri.startsWith('content://media/')) {
+      keys.add(file.uri);
+    }
+    if (file.physicalKey.isNotEmpty) {
+      keys.add(file.physicalKey);
+    }
+    if (keys.isEmpty) {
+      keys.add(file.uri);
+    }
+    return keys;
   }
 
   @visibleForTesting
@@ -412,10 +429,12 @@ class WhittleDatabase implements FileHashCache {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final batch = db.batch();
     for (final file in list) {
-      batch.insert('applied_reviewed_files', {
-        'file_key': reviewedFileKey(file),
-        'applied_at': nowMs,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      for (final key in reviewedFileKeys(file)) {
+        batch.insert('applied_reviewed_files', {
+          'file_key': key,
+          'applied_at': nowMs,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
     }
     await batch.commit(noResult: true);
   }
@@ -460,11 +479,11 @@ class WhittleDatabase implements FileHashCache {
         final file = FileEntry.fromJson(
           jsonDecode(row['file_json'] as String) as Map<String, dynamic>,
         );
-        final key = reviewedFileKey(file);
+        final keys = reviewedFileKeys(file);
         if ((row['applied'] as int? ?? 0) == 1) {
-          appliedKeys.add(key);
+          appliedKeys.addAll(keys);
         } else {
-          pendingKeys.add(key);
+          pendingKeys.addAll(keys);
         }
       } catch (_) {}
     }

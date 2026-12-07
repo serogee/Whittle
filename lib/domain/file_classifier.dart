@@ -272,8 +272,7 @@ class FileClassifier {
       return SafetyWarningLevel.backup;
     }
     if (category == FileCategory.appPackages ||
-        lowerPath.contains('/android/data') ||
-        lowerPath.contains('/android/obb')) {
+        _isAndroidRestrictedPath(lowerPath)) {
       return SafetyWarningLevel.appRelated;
     }
     if (category == FileCategory.temporary || sizeBytes == 0) {
@@ -282,23 +281,50 @@ class FileClassifier {
     return SafetyWarningLevel.none;
   }
 
+  static bool _isAndroidRestrictedPath(String normalizedPath) {
+    final segments = normalizedPath
+        .replaceAll('\\', '/')
+        .toLowerCase()
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.length < 2) return false;
+
+    // Strip known storage root prefixes so we match exact Android/data and
+    // Android/obb directories under a storage volume, not arbitrary sibling
+    // folders such as Android/data_backup.
+    int start = 0;
+    if (segments.length >= 3 &&
+        segments[0] == 'storage' &&
+        segments[1] == 'emulated') {
+      start = 3; // /storage/emulated/<user>/...
+    } else if (segments.length >= 2 && segments[0] == 'storage') {
+      start = 2; // /storage/<volume>/...
+    } else if (segments[0] == 'internal storage' ||
+        segments[0] == 'demo storage') {
+      start = 1;
+    }
+    if (segments.length - start < 2) return false;
+    return segments[start] == 'android' &&
+        (segments[start + 1] == 'data' || segments[start + 1] == 'obb');
+  }
+
   static bool isProtectedOrHighRiskPath(String fullPath) {
-    final normalized = fullPath.replaceAll('\\', '/').toLowerCase();
-    const blockedPrefixes = [
-      '/system/',
-      '/proc/',
-      '/sys/',
-      '/vendor/',
-      '/data/data/',
-    ];
-    for (final prefix in blockedPrefixes) {
-      if (normalized.startsWith(prefix) || normalized.contains(prefix)) {
+    final normalized = fullPath
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'/+$'), '')
+        .toLowerCase();
+    const blockedRoots = ['/system', '/proc', '/sys', '/vendor', '/data/data'];
+    for (final root in blockedRoots) {
+      if (normalized == root || normalized.startsWith('$root/')) {
         return true;
       }
     }
-    if (normalized.contains('/android/data') ||
-        normalized.contains('/android/obb') ||
-        normalized.contains('/.thumbnails')) {
+    if (_isAndroidRestrictedPath(normalized)) {
+      return true;
+    }
+    final segments = normalized.split('/').where((s) => s.isNotEmpty);
+    if (segments.contains('.thumbnails')) {
       return true;
     }
     return false;

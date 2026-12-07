@@ -216,4 +216,61 @@ void main() {
     expect(capped.first.name, 'img_64.jpg');
     expect(capped.last.name, 'img_15.jpg');
   });
+
+  test(
+    'reviewed progress matches photos kept in Files against MediaStore entries',
+    () async {
+      final db = WhittleDatabase(inMemory: true);
+      try {
+        final plainPhoto = FileEntry(
+          id: '/storage/emulated/0/DCIM/Camera/IMG_1.jpg',
+          uri: '/storage/emulated/0/DCIM/Camera/IMG_1.jpg',
+          physicalKey: 'primary/dcim/camera/img_1.jpg:4096',
+          name: 'IMG_1.jpg',
+          extension: 'jpg',
+          parentPath: 'Internal Storage/DCIM/Camera',
+          parentName: 'Camera',
+          sizeBytes: 4096,
+          modifiedAt: DateTime(2026, 3, 1),
+          category: FileCategory.images,
+          previewCapability: PreviewCapability.image,
+          safetyWarning: SafetyWarningLevel.none,
+          sourceType: FileSourceType.directFile,
+        );
+        final mediaStorePhoto = FileEntry(
+          id: 'content://media/external/images/media/77',
+          uri: 'content://media/external/images/media/77',
+          physicalKey: 'primary/dcim/camera/img_1.jpg:4096',
+          name: 'IMG_1.jpg',
+          extension: 'jpg',
+          parentPath: 'DCIM/Camera',
+          parentName: 'Camera',
+          sizeBytes: 4096,
+          modifiedAt: DateTime(2026, 3, 1),
+          category: FileCategory.images,
+          previewCapability: PreviewCapability.image,
+          safetyWarning: SafetyWarningLevel.none,
+          sourceType: FileSourceType.mediaStore,
+        );
+
+        await db.markFilesAppliedReviewed([plainPhoto]);
+        final progress = await db.loadReviewedProgressKeys();
+
+        final groups = buildCleanupGroups(
+          files: [mediaStorePhoto],
+          groupBy: CleanupGroupBy.folder,
+          filterSelection: FilterSelection.all(),
+          sort: CleanupGroupSort.alphaAsc,
+          appliedKeys: progress.appliedKeys,
+          pendingKeys: progress.pendingKeys,
+        );
+        expect(groups, hasLength(1));
+        expect(groups.single.reviewedCount, 1);
+        expect(groups.single.appliedCount, 1);
+        expect(groups.single.isCompleted, isTrue);
+      } finally {
+        await db.close();
+      }
+    },
+  );
 }

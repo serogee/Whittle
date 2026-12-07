@@ -250,6 +250,47 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<FileMetadata> loadFileMetadata(FileEntry file) async {
+    if (file.durationMs != null &&
+        (file.category != FileCategory.appPackages || file.extraMeta != null)) {
+      return FileMetadata(
+        durationMs: file.durationMs,
+        extraMeta: file.extraMeta,
+      );
+    }
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'getFileMetadata',
+        {'uri': file.uri, 'name': file.name, 'mimeType': file.mimeType},
+      );
+      if (map == null) {
+        return FileMetadata(
+          durationMs: file.durationMs,
+          extraMeta: file.extraMeta,
+        );
+      }
+      final durationMs =
+          (map['durationMs'] as num?)?.toInt() ?? file.durationMs;
+      Map<String, String>? extraMeta = file.extraMeta;
+      final rawMeta = map['extraMeta'];
+      if (rawMeta is Map) {
+        final parsed = {
+          for (final e in rawMeta.entries)
+            if (e.key != null && e.value != null)
+              e.key.toString(): e.value.toString(),
+        };
+        if (parsed.isNotEmpty) extraMeta = parsed;
+      }
+      return FileMetadata(durationMs: durationMs, extraMeta: extraMeta);
+    } catch (_) {
+      return FileMetadata(
+        durationMs: file.durationMs,
+        extraMeta: file.extraMeta,
+      );
+    }
+  }
+
+  @override
   Future<Uint8List?> readImageBytes(FileEntry file) async {
     return _channel.invokeMethod<Uint8List>('readFullImage', {'uri': file.uri});
   }
