@@ -504,10 +504,13 @@ class CleanupSession {
   int get pendingCount =>
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
 
-  int get pendingDiscardBytes => pendingDiscards.fold(
-    0,
-    (sum, item) => sum + (item.file.sizeBytes > 0 ? item.file.sizeBytes : 0),
-  );
+  int get pendingDiscardBytes => pendingDiscards
+      .where((item) => item.executionStatus != ExecutionStatus.unavailable)
+      .fold(
+        0,
+        (sum, item) =>
+            sum + (item.file.sizeBytes > 0 ? item.file.sizeBytes : 0),
+      );
 
   bool get hasUnresolvedFailures => items.any(
     (i) =>
