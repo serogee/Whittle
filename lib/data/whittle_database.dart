@@ -18,7 +18,6 @@ class WhittleSettingsData {
     this.galleryDensity = GalleryDensity.standard,
     this.deletionPreference = DeletionPreference.trashWhenAvailable,
     this.themeMode = 'system',
-    this.demoModeEnabled,
     this.onboardingCompleted = false,
     this.proceedInTopBar = false,
     this.activeQuickMovePresetId,
@@ -33,7 +32,6 @@ class WhittleSettingsData {
   final GalleryDensity galleryDensity;
   final DeletionPreference deletionPreference;
   final String themeMode;
-  final bool? demoModeEnabled;
   final bool onboardingCompleted;
   final bool proceedInTopBar;
   final String? activeQuickMovePresetId;
@@ -48,7 +46,6 @@ class WhittleSettingsData {
     GalleryDensity? galleryDensity,
     DeletionPreference? deletionPreference,
     String? themeMode,
-    bool? demoModeEnabled,
     bool? onboardingCompleted,
     bool? proceedInTopBar,
     String? activeQuickMovePresetId,
@@ -63,7 +60,6 @@ class WhittleSettingsData {
       galleryDensity: galleryDensity ?? this.galleryDensity,
       deletionPreference: deletionPreference ?? this.deletionPreference,
       themeMode: themeMode ?? this.themeMode,
-      demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
       proceedInTopBar: proceedInTopBar ?? this.proceedInTopBar,
       activeQuickMovePresetId:
@@ -741,16 +737,12 @@ class WhittleDatabase implements FileHashCache {
   /// One row per session with the counts the Home resume card and the
   /// sessions list need, in two queries regardless of session count.
   ///
-  /// [kind] keeps sample and real sessions apart ('sample' or 'real').
-  /// Untagged sessions from before v3 count as sample when their files are
-  /// plain paths (the sample gateway) and real when they are content URIs.
+  /// Excludes any legacy archived rows marked `kind = 'sample'` from older installs.
   Future<List<SessionSummary>> loadSessionSummaries({String? kind}) async {
     final db = await database;
     final where = kind == null
-        ? ''
-        : '''WHERE COALESCE(s.kind, CASE WHEN EXISTS (
-              SELECT 1 FROM session_items x WHERE x.session_id = s.id
-              AND x.file_json LIKE '%"uri":"content://%') THEN 'real' ELSE 'sample' END) = ?''';
+        ? "WHERE COALESCE(s.kind, 'real') != 'sample'"
+        : 'WHERE COALESCE(s.kind, \'real\') = ?';
     final rows = await db.rawQuery('''
       SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
         COUNT(i.item_id) AS total,
@@ -1242,9 +1234,6 @@ class WhittleDatabase implements FileHashCache {
             DeletionPreference.trashWhenAvailable.name,
       ),
       themeMode: map['theme_mode'] ?? 'system',
-      demoModeEnabled: map.containsKey('demo_mode')
-          ? map['demo_mode'] == 'true'
-          : null,
       onboardingCompleted: map['onboarding_completed'] == 'true',
       proceedInTopBar: map['proceed_in_top_bar'] == 'true',
       activeQuickMovePresetId: map['active_quick_move_preset_id'],

@@ -1,12 +1,13 @@
 import 'package:flutter/services.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/storage_gateway.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 
-/// A demo gateway whose file operations can be scripted per file name, so
-/// tests can reproduce Android failures (thrown platform errors, refusals,
+import 'local_storage_gateway.dart';
+
+/// A local test gateway whose file operations can be scripted per file name,
+/// so tests can reproduce Android failures (thrown platform errors, refusals,
 /// lost access) without a device.
-class ScriptedGateway extends DemoStorageGateway {
+class ScriptedGateway extends LocalTestStorageGateway {
   ScriptedGateway({super.customRoot});
 
   /// File names whose move/trash/delete call throws a PlatformException.
@@ -41,7 +42,10 @@ class ScriptedGateway extends DemoStorageGateway {
   bool usesMediaBatch(FileEntry file) => mediaBatchMode;
 
   @override
-  Future<MediaBatchResult> mediaBatch(MediaBatchOp op, List<String> uris) async {
+  Future<MediaBatchResult> mediaBatch(
+    MediaBatchOp op,
+    List<String> uris,
+  ) async {
     batchCalls.add('${op.name}:${uris.length}');
     final files = await listAllAccessibleFiles(excludeProtected: false);
     final byUri = {for (final f in files) f.uri: f};
@@ -98,22 +102,23 @@ class ScriptedGateway extends DemoStorageGateway {
     FileEntry source,
     String destinationFolderUri, {
     ConflictStrategy conflict = ConflictStrategy.ask,
-  }) =>
-      _scripted('move', source, () async {
-        if (!mediaBatchMode) {
-          return super.moveEntry(source, destinationFolderUri,
-              conflict: conflict);
-        }
-        // Copy only; the original waits for the consent batch.
-        final copy =
-            await copyEntry(source, destinationFolderUri, conflict: conflict);
-        if (copy.outcome != FileOpOutcome.succeeded) return copy;
-        return FileOperationResult(
-          outcome: FileOpOutcome.copiedPendingSourceRemoval,
-          resultUri: copy.resultUri,
-          resultName: copy.resultName,
-        );
-      });
+  }) => _scripted('move', source, () async {
+    if (!mediaBatchMode) {
+      return super.moveEntry(source, destinationFolderUri, conflict: conflict);
+    }
+    // Copy only; the original waits for the consent batch.
+    final copy = await copyEntry(
+      source,
+      destinationFolderUri,
+      conflict: conflict,
+    );
+    if (copy.outcome != FileOpOutcome.succeeded) return copy;
+    return FileOperationResult(
+      outcome: FileOpOutcome.copiedPendingSourceRemoval,
+      resultUri: copy.resultUri,
+      resultName: copy.resultName,
+    );
+  });
 
   @override
   Future<FileOperationResult> trashEntry(FileEntry entry) =>

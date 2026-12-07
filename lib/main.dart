@@ -34,8 +34,8 @@ class _BootstrapState extends State<_Bootstrap> {
   WhittleAppState? _state;
   Object? _error;
 
-  /// Boot is usually instant. When it isn't (the first sample-file set is
-  /// being drawn), say so after a moment instead of showing a blank page.
+  /// Boot is usually instant. If startup takes longer than expected, show a
+  /// subtle progress state instead of leaving a blank page.
   bool _slow = false;
   Timer? _slowTimer;
 

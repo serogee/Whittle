@@ -39,97 +39,78 @@ class ManageAccessScreen extends StatelessWidget {
                 ],
               ),
             ),
-            if (state.isDemoMode)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  WSpace.gutter,
-                  WSpace.sm,
-                  WSpace.gutter,
-                  0,
-                ),
-                child: WBanner(
-                  message:
-                      "You're looking at sample files. Leave them to "
-                      'choose what Whittle can see on this phone.',
-                  icon: Symbols.science_rounded,
-                  actionLabel: 'Leave',
-                  onAction: () => state.setDemoMode(false),
-                ),
-              )
-            else ...[
-              const WSectionHeader(title: 'Photos and videos'),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
-                child: WCard(
-                  padding: EdgeInsets.zero,
-                  child: WListRow(
-                    leading: const WRowIcon(Symbols.photo_library_rounded),
-                    title: access.hasMediaAccess ? 'Allowed' : 'Not allowed',
-                    subtitle: access.hasMediaAccess
-                        ? 'Screenshots, camera photos, videos and audio'
-                        : 'Whittle cannot see your photos or videos yet',
-                    trailing: access.hasMediaAccess
-                        ? null
-                        : WButton.secondary(
-                            label: 'Allow',
-                            onPressed: () => state.requestMediaPermissions(),
-                          ),
-                  ),
-                ),
-              ),
-              WSectionHeader(
-                title: 'Folders',
-                value: folders.isEmpty ? null : '${folders.length}',
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
-                child: WCard(
-                  padding: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      for (final f in folders)
-                        WListRow(
-                          leading: WRowIcon(
-                            f.isConnected
-                                ? Symbols.folder_rounded
-                                : Symbols.folder_off_rounded,
-                            color: f.isConnected ? null : c.warning,
-                            background: f.isConnected ? null : c.warningTint,
-                          ),
-                          title: f.label,
-                          subtitle: f.isConnected
-                              ? f.displayPath
-                              : 'Disconnected. Choose it again to reconnect.',
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (!f.isConnected)
-                                WButton.text(
-                                  label: 'Reconnect',
-                                  onPressed: () => state.addLocalFolder(),
-                                ),
-                              WIconButton(
-                                icon: Symbols.close_rounded,
-                                tooltip: 'Remove ${f.label}',
-                                onPressed: () =>
-                                    _confirmRemove(context, state, f),
-                              ),
-                            ],
-                          ),
+            const WSectionHeader(title: 'Photos and videos'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+              child: WCard(
+                padding: EdgeInsets.zero,
+                child: WListRow(
+                  leading: const WRowIcon(Symbols.photo_library_rounded),
+                  title: access.hasMediaAccess ? 'Allowed' : 'Not allowed',
+                  subtitle: access.hasMediaAccess
+                      ? 'Screenshots, camera photos, videos and audio'
+                      : 'Whittle cannot see your photos or videos yet',
+                  trailing: access.hasMediaAccess
+                      ? null
+                      : WButton.secondary(
+                          label: 'Allow',
+                          onPressed: () => state.requestMediaPermissions(),
                         ),
+                ),
+              ),
+            ),
+            WSectionHeader(
+              title: 'Folders',
+              value: folders.isEmpty ? null : '${folders.length}',
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+              child: WCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (final f in folders)
                       WListRow(
-                        leading: const WRowIcon(
-                          Symbols.create_new_folder_rounded,
+                        leading: WRowIcon(
+                          f.isConnected
+                              ? Symbols.folder_rounded
+                              : Symbols.folder_off_rounded,
+                          color: f.isConnected ? null : c.warning,
+                          background: f.isConnected ? null : c.warningTint,
                         ),
-                        title: 'Add folder',
-                        subtitle: 'Downloads, documents, anything you pick',
-                        onTap: () => state.addLocalFolder(),
+                        title: f.label,
+                        subtitle: f.isConnected
+                            ? f.displayPath
+                            : 'Disconnected. Choose it again to reconnect.',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!f.isConnected)
+                              WButton.text(
+                                label: 'Reconnect',
+                                onPressed: () => state.addLocalFolder(),
+                              ),
+                            WIconButton(
+                              icon: Symbols.close_rounded,
+                              tooltip: 'Remove ${f.label}',
+                              onPressed: () =>
+                                  _confirmRemove(context, state, f),
+                            ),
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
+                    WListRow(
+                      leading: const WRowIcon(
+                        Symbols.create_new_folder_rounded,
+                      ),
+                      title: 'Add folder',
+                      subtitle: 'Downloads, documents, anything you pick',
+                      onTap: () => state.addLocalFolder(),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ],
         ),
       ),

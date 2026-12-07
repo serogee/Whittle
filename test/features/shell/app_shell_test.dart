@@ -3,12 +3,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/app.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 import 'package:whittle/widgets/tab_visibility.dart';
+
+import '../../support/local_storage_gateway.dart';
 
 void main() {
   testWidgets(
@@ -21,7 +22,7 @@ void main() {
       await tester.runAsync(() async {
         tempDir = await Directory.systemTemp.createTemp('whittle_shell_');
         await tempDir.delete(recursive: true);
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         db = WhittleDatabase(inMemory: true);
         appState = WhittleAppState(database: db, gatewayOverride: gateway);
         await appState.initialize();
@@ -252,7 +253,7 @@ void main() {
     final dbPath = '${dbDir.path}/tabs.db';
 
     try {
-      final gateway1 = DemoStorageGateway(customRoot: tempDir);
+      final gateway1 = LocalTestStorageGateway(customRoot: tempDir);
       final db1 = WhittleDatabase(pathOverride: dbPath);
       final state1 = WhittleAppState(database: db1, gatewayOverride: gateway1);
       await state1.initialize();
@@ -266,7 +267,7 @@ void main() {
         WorkspaceTabKind.folder,
         folderUri: disappearingDir.path,
         folderTitle: 'TempFolder',
-        folderDisplayPath: 'Demo Storage/TempFolder',
+        folderDisplayPath: 'Internal Storage/TempFolder',
         forceNewFolder: true,
       );
       // Wait for serialized tab persistence writes to complete before closing DB.
@@ -277,7 +278,7 @@ void main() {
       // Remove the folder before next launch to test missing-folder fallback.
       await disappearingDir.delete(recursive: true);
 
-      final gateway2 = DemoStorageGateway(customRoot: tempDir);
+      final gateway2 = LocalTestStorageGateway(customRoot: tempDir);
       final db2 = WhittleDatabase(pathOverride: dbPath);
       final state2 = WhittleAppState(database: db2, gatewayOverride: gateway2);
       await state2.initialize();
@@ -288,13 +289,13 @@ void main() {
         WorkspaceTabKind.groupCleanup,
         WorkspaceTabKind.folder,
       ]);
-      // Missing folder fell back cleanly to Demo Storage root!
+      // Missing folder fell back cleanly to Internal Storage root.
       final restoredFolderTab = state2.folderTabById(
         state2.workspaceTabs.last.folderTabId,
       );
       expect(restoredFolderTab, isNotNull);
       expect(restoredFolderTab!.currentUri, gateway2.internalStorageRoot);
-      expect(restoredFolderTab.title, 'Demo Storage');
+      expect(restoredFolderTab.title, 'Internal Storage');
 
       await state2.libraryIndex.settled;
       await db2.close();

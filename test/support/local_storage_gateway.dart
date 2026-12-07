@@ -5,20 +5,21 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'package:whittle/data/storage_gateway.dart';
+import 'package:whittle/domain/file_classifier.dart';
+import 'package:whittle/domain/models/cleanup_session.dart';
+import 'package:whittle/domain/models/file_entry.dart';
+import 'package:whittle/state/whittle_app_state.dart';
 
-import '../domain/file_classifier.dart';
-import '../domain/models/file_entry.dart';
-import 'sample_media.dart';
-import 'storage_gateway.dart';
+import 'test_media.dart';
 
-/// Built-in offline sandbox filesystem with real generated PNGs, an animated
-/// GIF, text/code/CSV/SRT documents, exact byte-identical duplicates across
-/// folders, backups/databases for safety warning checks, and a real local Trash.
-class DemoStorageGateway extends StorageGateway {
-  DemoStorageGateway({Directory? customRoot, bool? compact})
+/// Test-only local filesystem gateway with generated PNGs, an animated GIF,
+/// text/code/CSV/SRT documents, exact duplicates across folders, and a local
+/// Trash directory for unit and widget tests.
+class LocalTestStorageGateway extends StorageGateway {
+  LocalTestStorageGateway({Directory? customRoot, bool? compact})
     : _rootOverride = customRoot,
-      compact = compact ?? customRoot != null;
+      compact = compact ?? true;
 
   final Directory? _rootOverride;
 
@@ -28,9 +29,6 @@ class DemoStorageGateway extends StorageGateway {
   late Directory _trashDir;
   bool _initialized = false;
 
-  @override
-  bool get isDemoMode => true;
-
   String get rootPath => _rootDir.path;
 
   @override
@@ -39,8 +37,7 @@ class DemoStorageGateway extends StorageGateway {
     if (_rootOverride != null) {
       _rootDir = _rootOverride;
     } else {
-      final base = await getApplicationSupportDirectory();
-      _rootDir = Directory(p.join(base.path, 'whittle_demo_storage'));
+      _rootDir = await Directory.systemTemp.createTemp('whittle_test_storage_');
     }
     _trashDir = Directory(p.join(_rootDir.path, '.whittle_trash'));
     final marker = File(p.join(_rootDir.path, '.whittle_seed'));
@@ -50,8 +47,7 @@ class DemoStorageGateway extends StorageGateway {
     if (!current) {
       if (await _rootDir.exists()) await _rootDir.delete(recursive: true);
       await _rootDir.create(recursive: true);
-      await _seedDemoFiles();
-      reseeded = true;
+      await _seedFixtureFiles();
     }
     if (!await _trashDir.exists()) {
       await _trashDir.create(recursive: true);
@@ -59,14 +55,9 @@ class DemoStorageGateway extends StorageGateway {
     _initialized = true;
   }
 
-  /// Bump when the sample set changes: older sample folders are replaced.
   static const _seedVersion = 2;
 
-  /// True when this launch created or replaced the sample files, so sample
-  /// sessions that point at the old files should be cleared.
-  bool reseeded = false;
-
-  Future<void> _seedDemoFiles() async {
+  Future<void> _seedFixtureFiles() async {
     final full = !compact;
     final images = await Isolate.run(() => _renderSamples(full: full));
 
@@ -447,8 +438,8 @@ class DemoStorageGateway extends StorageGateway {
 
   String _relativeDisplayPath(String fullPath) {
     final rel = p.relative(fullPath, from: _rootDir.path).replaceAll('\\', '/');
-    if (rel == '.' || rel.isEmpty) return 'Demo Storage';
-    return 'Demo Storage/$rel';
+    if (rel == '.' || rel.isEmpty) return 'Internal Storage';
+    return 'Internal Storage/$rel';
   }
 
   Future<FileEntry> _toEntry(FileSystemEntity entity) async {
@@ -479,7 +470,7 @@ class DemoStorageGateway extends StorageGateway {
         modifiedAt: stat.modified,
         category: FileCategory.other,
         previewCapability: PreviewCapability.metadataCard,
-        sourceType: FileSourceType.demo,
+        sourceType: FileSourceType.directFile,
         isDirectory: true,
         localPath: entity.path,
         childCount: childCount,
@@ -511,7 +502,7 @@ class DemoStorageGateway extends StorageGateway {
       modifiedAt: stat.modified,
       category: classified.category,
       previewCapability: classified.previewCapability,
-      sourceType: FileSourceType.demo,
+      sourceType: FileSourceType.directFile,
       isDirectory: false,
       safetyWarning: classified.safetyWarning,
       localPath: entity.path,
@@ -529,7 +520,6 @@ class DemoStorageGateway extends StorageGateway {
       hasMediaAccess: true,
       hasAllFilesAccess: true,
       locations: locs,
-      isDemoMode: true,
     );
   }
 
@@ -578,7 +568,7 @@ class DemoStorageGateway extends StorageGateway {
       label: p.basename(newFolder.path),
       uri: newFolder.path,
       displayPath: _relativeDisplayPath(newFolder.path),
-      sourceType: FileSourceType.demo,
+      sourceType: FileSourceType.directFile,
       isConnected: true,
       isWritable: true,
     );
@@ -601,10 +591,10 @@ class DemoStorageGateway extends StorageGateway {
     final locs = <StorageLocation>[
       StorageLocation(
         id: _rootDir.path,
-        label: 'Demo Storage',
+        label: 'Internal Storage',
         uri: _rootDir.path,
-        displayPath: 'Demo Storage',
-        sourceType: FileSourceType.demo,
+        displayPath: 'Internal Storage',
+        sourceType: FileSourceType.directFile,
         isConnected: true,
         isWritable: true,
       ),
@@ -617,7 +607,7 @@ class DemoStorageGateway extends StorageGateway {
           label: p.basename(d.path),
           uri: d.path,
           displayPath: _relativeDisplayPath(d.path),
-          sourceType: FileSourceType.demo,
+          sourceType: FileSourceType.directFile,
           isConnected: true,
           isWritable: true,
         ),
@@ -1013,43 +1003,9 @@ class DemoStorageGateway extends StorageGateway {
 
   @override
   Future<bool> openWith(FileEntry entry) async {
-    // In Demo mode on desktop/test, opening externally is simulated cleanly.
     return File(entry.uri).exists();
   }
 
-  @override
-  Future<List<FileEntry>> listTrashItems() async {
-    await initialize();
-    if (!await _trashDir.exists()) return const [];
-    final items = <FileEntry>[];
-    await for (final entity in _trashDir.list()) {
-      if (entity is File && !entity.path.endsWith('.meta.json')) {
-        items.add(await _toEntry(entity));
-      }
-    }
-    return items;
-  }
-
-  @override
-  Future<bool> restoreFromTrash(FileEntry entry) async {
-    final f = File(entry.uri);
-    final meta = File('${f.path}.meta.json');
-    if (!await f.exists()) return false;
-    String restorePath = p.join(_rootDir.path, 'Restored_${entry.name}');
-    if (await meta.exists()) {
-      final json =
-          jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
-      final orig = json['originalPath'] as String?;
-      if (orig != null) restorePath = orig;
-    }
-    await Directory(p.dirname(restorePath)).create(recursive: true);
-    await f.copy(restorePath);
-    await f.delete();
-    if (await meta.exists()) await meta.delete();
-    return true;
-  }
-
-  @override
   Future<List<StorageLocation>> defaultPresetCandidates() async {
     await initialize();
     final names = [
@@ -1070,10 +1026,57 @@ class DemoStorageGateway extends StorageGateway {
         label: name,
         uri: path,
         displayPath: _relativeDisplayPath(path),
-        sourceType: FileSourceType.demo,
+        sourceType: FileSourceType.directFile,
         isConnected: true,
         isWritable: true,
       );
     }).toList();
+  }
+
+  /// Seeds default General and Study Quick Move presets for widget tests.
+  Future<void> seedTestPresets(WhittleAppState state) async {
+    final defaults = await defaultPresetCandidates();
+    const general = QuickMovePreset(
+      id: QuickMovePreset.defaultPresetId,
+      name: 'General',
+      sortOrder: 0,
+    );
+    await state.db.upsertQuickMovePreset(general);
+    for (var i = 0; i < defaults.length; i++) {
+      final d = defaults[i];
+      await state.db.upsertQuickMoveFolder(
+        QuickMoveFolder(
+          id: 'preset_test_$i',
+          presetId: general.id,
+          label: d.label,
+          uri: d.uri,
+          displayPath: d.displayPath,
+          visibleInReview: true,
+          sortOrder: i,
+        ),
+      );
+    }
+    const study = QuickMovePreset(
+      id: 'preset_group_study',
+      name: 'Study',
+      sortOrder: 1,
+    );
+    await state.db.upsertQuickMovePreset(study);
+    final studyOrder = defaults.reversed.take(5).toList();
+    for (var i = 0; i < studyOrder.length; i++) {
+      final d = studyOrder[i];
+      await state.db.upsertQuickMoveFolder(
+        QuickMoveFolder(
+          id: 'preset_test_study_$i',
+          presetId: study.id,
+          label: d.label,
+          uri: d.uri,
+          displayPath: d.displayPath,
+          visibleInReview: true,
+          sortOrder: i,
+        ),
+      );
+    }
+    await state.refreshAccessAndData();
   }
 }

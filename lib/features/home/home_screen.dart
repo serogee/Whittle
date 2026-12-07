@@ -57,21 +57,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     index: index,
                     onMore: () => _showMenu(context, state),
                   ),
-                  if (state.isDemoMode)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        WSpace.gutter,
-                        0,
-                        WSpace.gutter,
-                        WSpace.xs,
-                      ),
-                      child: WBanner(
-                        message: "You're looking at sample files.",
-                        icon: Symbols.science_rounded,
-                        actionLabel: 'Exit',
-                        onAction: () => state.setDemoMode(false),
-                      ),
-                    ),
                   if (sessions.isNotEmpty) ...[
                     WSectionHeader(
                       title: 'In progress',
@@ -267,19 +252,6 @@ class _HomeScreenState extends State<HomeScreen> {
             onTap: () {
               Navigator.of(ctx).pop();
               _push(context, const SettingsScreen());
-            },
-          ),
-          WListRow(
-            leading: const WRowIcon(Symbols.science_rounded),
-            title: state.isDemoMode
-                ? 'Leave sample files'
-                : 'Try with sample files',
-            subtitle: state.isDemoMode
-                ? 'Go back to the files on this phone'
-                : 'Practise on made-up files. Nothing real is touched.',
-            onTap: () {
-              Navigator.of(ctx).pop();
-              state.setDemoMode(!state.isDemoMode);
             },
           ),
         ],

@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/app.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
+
+import 'support/local_storage_gateway.dart';
+
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/features/review/final_review_screen.dart';
 import 'package:whittle/features/review/review_screen.dart';
@@ -21,7 +23,7 @@ void main() {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_onboard_');
       await tempDir.delete(recursive: true);
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       db = WhittleDatabase(inMemory: true);
       appState = WhittleAppState(database: db, gatewayOverride: gateway);
       await appState.initialize();
@@ -88,7 +90,7 @@ void main() {
       await tester.runAsync(() async {
         tempDir = await Directory.systemTemp.createTemp('whittle_widget_');
         await tempDir.delete(recursive: true);
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         db = WhittleDatabase(inMemory: true);
         appState = WhittleAppState(database: db, gatewayOverride: gateway);
         await appState.initialize();
@@ -107,7 +109,7 @@ void main() {
       // One Home, no bottom nav bar.
       expect(find.text('Whittle'), findsOneWidget);
       expect(find.text('Fast Cleanup'), findsNothing);
-      expect(find.text("You're looking at sample files."), findsOneWidget);
+      expect(find.text("You're looking at sample files."), findsNothing);
       expect(find.text('Screenshots'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Browse files'),
@@ -157,7 +159,7 @@ void main() {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_review_');
       await tempDir.delete(recursive: true);
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       db = WhittleDatabase(inMemory: true);
       appState = WhittleAppState(database: db, gatewayOverride: gateway);
       await appState.initialize();
@@ -249,7 +251,7 @@ void main() {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_final_');
       await tempDir.delete(recursive: true);
-      final gateway = DemoStorageGateway(customRoot: tempDir);
+      final gateway = LocalTestStorageGateway(customRoot: tempDir);
       db = WhittleDatabase(inMemory: true);
       appState = WhittleAppState(database: db, gatewayOverride: gateway);
       await appState.initialize();

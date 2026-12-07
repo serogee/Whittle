@@ -19,7 +19,12 @@ class SampleMedia {
     // Sky.
     for (var y = 0; y < s.height; y++) {
       final t = (y / horizon).clamp(0.0, 1.0);
-      c.hline(y, 0, s.width, _mix(s.skyTop, s.skyBottom, math.pow(t, 0.8).toDouble()));
+      c.hline(
+        y,
+        0,
+        s.width,
+        _mix(s.skyTop, s.skyBottom, math.pow(t, 0.8).toDouble()),
+      );
     }
 
     // Sun with a soft glow.
@@ -50,8 +55,11 @@ class SampleMedia {
       final haze = 0.55 - k * (0.55 / s.ridges.length);
       final colour = _mix(s.ridges[k], s.skyBottom, haze);
       for (var x = 0; x < s.width; x++) {
-        final top = base -
-            amp * (math.sin(x * f1 + p1) * 0.7 + math.sin(x * f2 + p2) * 0.3).abs() -
+        final top =
+            base -
+            amp *
+                (math.sin(x * f1 + p1) * 0.7 + math.sin(x * f2 + p2) * 0.3)
+                    .abs() -
             amp * 0.4 * math.sin(x * f2 * 3.1 + p1).abs();
         for (var y = top.round().clamp(0, s.height); y < horizon; y++) {
           // Slightly lighter towards the ridge line.
@@ -65,7 +73,10 @@ class SampleMedia {
     for (var y = horizon; y < s.height; y++) {
       final t = (y - horizon) / (s.height - horizon);
       if (s.lake) {
-        final mirror = (horizon - (y - horizon) * 1.2).round().clamp(0, s.height - 1);
+        final mirror = (horizon - (y - horizon) * 1.2).round().clamp(
+          0,
+          s.height - 1,
+        );
         for (var x = 0; x < s.width; x++) {
           final ripple = (math.sin(y * 0.9 + x * 0.02) * 6).round();
           final src = c.get((x + ripple).clamp(0, s.width - 1), mirror);
@@ -82,8 +93,17 @@ class SampleMedia {
         final tx = rnd.nextDouble() * s.width;
         final th = s.height * (0.12 + rnd.nextDouble() * 0.18);
         final tw = th * 0.35;
-        final ty = horizon + (s.height - horizon) * (0.2 + rnd.nextDouble() * 0.6);
-        c.triangle(tx, ty - th, tx - tw / 2, ty, tx + tw / 2, ty, _darken(s.ground, 0.55));
+        final ty =
+            horizon + (s.height - horizon) * (0.2 + rnd.nextDouble() * 0.6);
+        c.triangle(
+          tx,
+          ty - th,
+          tx - tw / 2,
+          ty,
+          tx + tw / 2,
+          ty,
+          _darken(s.ground, 0.55),
+        );
       }
     }
 
@@ -117,8 +137,14 @@ class SampleMedia {
           final x = mine ? w - bw - 32 : 32.0;
           c.rrect(x, y, bw, bh, 26, mine ? s.accent : card);
           for (var l = 0; l < (bh - 30) ~/ 40 + 1; l++) {
-            c.rrect(x + 24, y + 24 + l * 40, bw * (0.5 + rnd.nextDouble() * 0.4) - 24, 14, 7,
-                mine ? _mix(s.accent, 0xFFFFFFFF, 0.6) : muted);
+            c.rrect(
+              x + 24,
+              y + 24 + l * 40,
+              bw * (0.5 + rnd.nextDouble() * 0.4) - 24,
+              14,
+              7,
+              mine ? _mix(s.accent, 0xFFFFFFFF, 0.6) : muted,
+            );
           }
           y += bh + 22;
         }
@@ -136,8 +162,22 @@ class SampleMedia {
           while (y < s.height - 200) {
             final h = 110.0 * (1 + rnd.nextInt(2)) - 10;
             final colour = s.palette[rnd.nextInt(s.palette.length)];
-            c.rrect(100 + d * colW + 4, y + 4, colW - 8, h, 14, _mix(colour, bg, 0.25));
-            c.rrect(100 + d * colW + 18, y + 22, colW * 0.6, 12, 6, _darken(colour, 0.35));
+            c.rrect(
+              100 + d * colW + 4,
+              y + 4,
+              colW - 8,
+              h,
+              14,
+              _mix(colour, bg, 0.25),
+            );
+            c.rrect(
+              100 + d * colW + 18,
+              y + 22,
+              colW * 0.6,
+              12,
+              6,
+              _darken(colour, 0.35),
+            );
             y += h + 110.0 * (1 + rnd.nextInt(3));
           }
         }
@@ -149,11 +189,23 @@ class SampleMedia {
         c.rrect(px + pw * 0.3, 190, pw * 0.4, 28, 14, 0xFF2B2B2E);
         var y = 290.0;
         for (var i = 0; i < 14; i++) {
-          c.rrect(px + 40, y, pw * (0.3 + rnd.nextDouble() * 0.25), 14, 7, 0xFFB5B2AA);
+          c.rrect(
+            px + 40,
+            y,
+            pw * (0.3 + rnd.nextDouble() * 0.25),
+            14,
+            7,
+            0xFFB5B2AA,
+          );
           c.rrect(px + pw - 140, y, 100, 14, 7, 0xFFB5B2AA);
           y += 52;
         }
-        c.hline(y.round() + 10, (px + 40).round(), (px + pw - 40).round(), 0xFF2B2B2E);
+        c.hline(
+          y.round() + 10,
+          (px + 40).round(),
+          (px + pw - 40).round(),
+          0xFF2B2B2E,
+        );
         c.rrect(px + 40, y + 40, pw * 0.3, 22, 11, 0xFF2B2B2E);
         c.rrect(px + pw - 180, y + 40, 140, 22, 11, 0xFF2B2B2E);
       case ScreenKind.settings:
@@ -163,8 +215,20 @@ class SampleMedia {
           c.rrect(24, y, w - 48, rows * 104.0, 24, card);
           for (var r = 0; r < rows; r++) {
             final ry = y + r * 104 + 30;
-            c.circle(80, ry + 22, 24, s.palette[(g * 3 + r) % s.palette.length]);
-            c.rrect(130, ry + 4, w * (0.3 + rnd.nextDouble() * 0.25), 16, 8, ink);
+            c.circle(
+              80,
+              ry + 22,
+              24,
+              s.palette[(g * 3 + r) % s.palette.length],
+            );
+            c.rrect(
+              130,
+              ry + 4,
+              w * (0.3 + rnd.nextDouble() * 0.25),
+              16,
+              8,
+              ink,
+            );
             c.rrect(130, ry + 30, w * 0.25, 12, 6, muted);
           }
           y += rows * 104.0 + 48;
@@ -178,10 +242,23 @@ class SampleMedia {
         }
         for (var i = 0; i < 6; i++) {
           final x0 = rnd.nextDouble() * w;
-          c.line(x0, 0, x0 + (rnd.nextDouble() - 0.5) * 400, s.height.toDouble(), 10,
-              s.dark ? 0xFF30363D : 0xFFFFFFFF);
+          c.line(
+            x0,
+            0,
+            x0 + (rnd.nextDouble() - 0.5) * 400,
+            s.height.toDouble(),
+            10,
+            s.dark ? 0xFF30363D : 0xFFFFFFFF,
+          );
         }
-        c.rrect(w * 0.1, s.height * 0.3, w * 0.3, s.height * 0.12, 30, _mix(0xFF9FD3A0, bg, 0.2));
+        c.rrect(
+          w * 0.1,
+          s.height * 0.3,
+          w * 0.3,
+          s.height * 0.12,
+          30,
+          _mix(0xFF9FD3A0, bg, 0.2),
+        );
         c.line(w * 0.2, s.height * 0.8, w * 0.7, s.height * 0.35, 12, s.accent);
         c.circle(w * 0.7, s.height * 0.35, 30, s.accent);
         c.circle(w * 0.7, s.height * 0.35, 12, 0xFFFFFFFF);
@@ -218,7 +295,13 @@ class ScreenSpec {
     this.dark = false,
     this.width = 720,
     this.height = 1600,
-    this.palette = const [0xFF2F6FDE, 0xFFE0703A, 0xFF3BA55C, 0xFFB259D9, 0xFFE0B03A],
+    this.palette = const [
+      0xFF2F6FDE,
+      0xFFE0703A,
+      0xFF3BA55C,
+      0xFFB259D9,
+      0xFFE0B03A,
+    ],
   });
 
   final ScreenKind kind;
@@ -267,7 +350,8 @@ class LandscapeSpec {
 int _mix(int a, int b, double t) {
   final u = t.clamp(0.0, 1.0);
   int ch(int s) =>
-      (((a >> s) & 0xFF) + ((((b >> s) & 0xFF) - ((a >> s) & 0xFF)) * u)).round();
+      (((a >> s) & 0xFF) + ((((b >> s) & 0xFF) - ((a >> s) & 0xFF)) * u))
+          .round();
   return 0xFF000000 | (ch(16) << 16) | (ch(8) << 8) | ch(0);
 }
 
@@ -275,8 +359,8 @@ int _darken(int c, double t) => _mix(c, 0xFF000000, t);
 
 class _Canvas {
   _Canvas(this.w, this.h, int seed)
-      : px = Uint8List(w * h * 3),
-        _rnd = math.Random(seed);
+    : px = Uint8List(w * h * 3),
+      _rnd = math.Random(seed);
 
   final int w;
   final int h;
@@ -322,8 +406,12 @@ class _Canvas {
     final rr = math.min(r, math.min(rw, rh) / 2);
     for (var yy = y0; yy < y1; yy++) {
       for (var xx = x0; xx < x1; xx++) {
-        final dx = xx < x0 + rr ? x0 + rr - xx : (xx > x1 - rr ? xx - (x1 - rr) : 0.0);
-        final dy = yy < y0 + rr ? y0 + rr - yy : (yy > y1 - rr ? yy - (y1 - rr) : 0.0);
+        final dx = xx < x0 + rr
+            ? x0 + rr - xx
+            : (xx > x1 - rr ? xx - (x1 - rr) : 0.0);
+        final dy = yy < y0 + rr
+            ? y0 + rr - yy
+            : (yy > y1 - rr ? yy - (y1 - rr) : 0.0);
         final d = math.sqrt(dx * dx + dy * dy);
         if (d <= rr - 1) {
           set(xx, yy, c);
@@ -344,15 +432,31 @@ class _Canvas {
       final t = i / steps;
       final x = x0 + (x1 - x0) * t;
       final y = y0 + (y1 - y0) * t;
-      for (var yy = (y - thick / 2).round(); yy < (y + thick / 2).round(); yy++) {
-        for (var xx = (x - thick / 2).round(); xx < (x + thick / 2).round(); xx++) {
+      for (
+        var yy = (y - thick / 2).round();
+        yy < (y + thick / 2).round();
+        yy++
+      ) {
+        for (
+          var xx = (x - thick / 2).round();
+          xx < (x + thick / 2).round();
+          xx++
+        ) {
           set(xx, yy, c);
         }
       }
     }
   }
 
-  void triangle(double ax, double ay, double bx, double by, double cx, double cy, int c) {
+  void triangle(
+    double ax,
+    double ay,
+    double bx,
+    double by,
+    double cx,
+    double cy,
+    int c,
+  ) {
     final minY = math.min(ay, math.min(by, cy)).floor();
     final maxY = math.max(ay, math.max(by, cy)).ceil();
     for (var y = minY; y <= maxY; y++) {
@@ -399,7 +503,12 @@ class _Canvas {
   }
 }
 
-List<int> _u32(int v) => [(v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF];
+List<int> _u32(int v) => [
+  (v >> 24) & 0xFF,
+  (v >> 16) & 0xFF,
+  (v >> 8) & 0xFF,
+  v & 0xFF,
+];
 
 final List<int> _crcTable = List<int>.generate(256, (n) {
   var c = n;

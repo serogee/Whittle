@@ -74,8 +74,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
         await state.libraryIndex.refresh();
         files = await state.libraryIndex.allFiles();
       }
-      final kind = state.isDemoMode ? 'demo' : 'real';
-      final progress = await state.db.loadReviewedProgressKeys(kind: kind);
+      final progress = await state.db.loadReviewedProgressKeys();
       if (!mounted) return;
       setState(() {
         _allFiles = files;

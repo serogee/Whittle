@@ -300,8 +300,7 @@ class FileClassifier {
       start = 3; // /storage/emulated/<user>/...
     } else if (segments.length >= 2 && segments[0] == 'storage') {
       start = 2; // /storage/<volume>/...
-    } else if (segments[0] == 'internal storage' ||
-        segments[0] == 'demo storage') {
+    } else if (segments[0] == 'internal storage') {
       start = 1;
     }
     if (segments.length - start < 2) return false;

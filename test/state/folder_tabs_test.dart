@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
+
+import '../support/local_storage_gateway.dart';
+
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
@@ -14,7 +16,7 @@ void main() {
     await dir.delete(recursive: true);
     state = WhittleAppState(
       database: WhittleDatabase(inMemory: true),
-      gatewayOverride: DemoStorageGateway(customRoot: dir),
+      gatewayOverride: LocalTestStorageGateway(customRoot: dir),
     );
     await state.initialize();
   });
@@ -26,15 +28,26 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  test('closing a tab left of the active one keeps the same tab active', () async {
-    final root = state.folderTabs.first;
-    state.openNewFolderTab(uri: root.currentUri, title: 'B', displayPath: 'B');
-    state.openNewFolderTab(uri: root.currentUri, title: 'C', displayPath: 'C');
-    expect(state.activeTab!.title, 'C');
+  test(
+    'closing a tab left of the active one keeps the same tab active',
+    () async {
+      final root = state.folderTabs.first;
+      state.openNewFolderTab(
+        uri: root.currentUri,
+        title: 'B',
+        displayPath: 'B',
+      );
+      state.openNewFolderTab(
+        uri: root.currentUri,
+        title: 'C',
+        displayPath: 'C',
+      );
+      expect(state.activeTab!.title, 'C');
 
-    state.closeTab(0);
-    expect(state.activeTab!.title, 'C');
-  });
+      state.closeTab(0);
+      expect(state.activeTab!.title, 'C');
+    },
+  );
 
   test('a slow older folder load cannot overwrite a newer one', () async {
     final tab = state.folderTabs.first;
