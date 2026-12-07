@@ -31,7 +31,6 @@ class LibraryIndex extends ChangeNotifier {
 
   final WhittleDatabase db;
 
-  /// Read on every scan: the gateway changes when sample mode is toggled.
   final StorageGateway Function() gateway;
   final DateTime Function() _clock;
 
@@ -66,7 +65,7 @@ class LibraryIndex extends ChangeNotifier {
     return _inFlight ??= _scan().whenComplete(() => _inFlight = null);
   }
 
-  /// Drops everything (e.g. when switching between sample and real files).
+  /// Clears the cached library index and notifies listeners.
   Future<void> reset() async {
     await _inFlight;
     await db.clearLibrary();
@@ -156,7 +155,10 @@ class LibraryIndex extends ChangeNotifier {
     totalBytes = all.bytes;
     final out = <Suggestion>[];
     for (final rule in SuggestionRules.all) {
-      final agg = await db.libraryAggregate(rule.where(now), rule.whereArgs(now));
+      final agg = await db.libraryAggregate(
+        rule.where(now),
+        rule.whereArgs(now),
+      );
       if (agg.count > 0) {
         out.add(Suggestion(rule: rule, count: agg.count, bytes: agg.bytes));
       }

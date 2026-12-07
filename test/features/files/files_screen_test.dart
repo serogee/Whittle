@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
@@ -10,7 +9,9 @@ import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/features/files/files_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
-class _GatedStorageGateway extends DemoStorageGateway {
+import '../../support/local_storage_gateway.dart';
+
+class _GatedStorageGateway extends LocalTestStorageGateway {
   _GatedStorageGateway({
     required super.customRoot,
     required this.fakeSdkInt,
@@ -21,9 +22,6 @@ class _GatedStorageGateway extends DemoStorageGateway {
   final bool grantOnRequest;
   bool allFilesGranted = false;
   int requestAllFilesCalls = 0;
-
-  @override
-  bool get isDemoMode => false;
 
   @override
   int get sdkInt => fakeSdkInt;
@@ -48,7 +46,6 @@ class _GatedStorageGateway extends DemoStorageGateway {
       hasMediaAccess: true,
       hasAllFilesAccess: allFilesGranted,
       locations: locs,
-      isDemoMode: false,
     );
   }
 
@@ -220,7 +217,7 @@ void main() {
       await tester.runAsync(() async {
         tempDir = await Directory.systemTemp.createTemp('whittle_mix_ui_');
         await tempDir.delete(recursive: true);
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         db = WhittleDatabase(inMemory: true);
         appState = WhittleAppState(database: db, gatewayOverride: gateway);
         await appState.initialize();
@@ -264,8 +261,8 @@ void main() {
       await settle();
       expect(find.text('»'), findsOneWidget);
 
-      // Tap root breadcrumb to jump straight back to Demo Storage.
-      await tester.tap(find.text('Demo Storage').first);
+      // Tap root breadcrumb to jump straight back to Internal Storage.
+      await tester.tap(find.text('Internal Storage').first);
       await settle();
       expect(find.text('»'), findsNothing);
 

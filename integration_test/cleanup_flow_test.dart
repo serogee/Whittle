@@ -1,9 +1,10 @@
-// The whole sample-file journey on a real device or emulator:
+// End-to-end cleanup journey on a real device or emulator using an isolated
+// local test storage directory:
 //
-//   flutter test integration_test/demo_flow_test.dart -d emulator-5554
+//   flutter test integration_test/cleanup_flow_test.dart -d emulator-5554
 //
-// Welcome → scan → Home → Screenshots → mark two in the grid → Final
-// Review → free the space → result → Home shows fewer screenshots.
+// Welcome -> scan -> Home -> Screenshots -> mark two in the grid -> Final
+// Review -> free the space -> result -> Home shows fewer screenshots.
 
 import 'dart:io';
 
@@ -12,9 +13,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:whittle/app.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/state/whittle_app_state.dart';
+
+import '../test/support/local_storage_gateway.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -41,9 +43,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  testWidgets('Sample files: from first launch to freed space', (
-    tester,
-  ) async {
+  testWidgets('Cleanup flow: from first launch to freed space', (tester) async {
     final root = Directory(
       '${(await getTemporaryDirectory()).path}/whittle_it_'
       '${DateTime.now().millisecondsSinceEpoch}',
@@ -51,7 +51,7 @@ void main() {
     final db = WhittleDatabase(inMemory: true);
     final state = WhittleAppState(
       database: db,
-      gatewayOverride: DemoStorageGateway(customRoot: root),
+      gatewayOverride: LocalTestStorageGateway(customRoot: root),
     );
     await state.initialize();
 
@@ -76,7 +76,7 @@ void main() {
     await tapWhenShown(tester, find.text('Review'));
     await waitFor(tester, find.text('will be freed'));
     await tapWhenShown(tester, find.textContaining(RegExp(r'^Free ')));
-    // Sample files may need a confirmation (no Trash, important files).
+    // Local test files may need confirmation when permanent delete is used.
     for (var i = 0; i < 20 && find.text('Done').evaluate().isEmpty; i++) {
       for (final label in ['Discard them too', 'Delete them for good']) {
         final button = find.text(label);
@@ -96,7 +96,7 @@ void main() {
     await state.libraryIndex.settled;
     await tester.pump(const Duration(milliseconds: 300));
     expect(
-      find.textContaining(RegExp(r'^4 · ')),
+      find.textContaining(RegExp(r'^4 \(')),
       findsOneWidget,
       reason: 'Screenshots went from 6 to 4',
     );

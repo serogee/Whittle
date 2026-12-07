@@ -2,11 +2,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/features/review/review_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
+
+import '../../support/local_storage_gateway.dart';
 
 void main() {
   testWidgets(
@@ -20,10 +21,11 @@ void main() {
       await tester.runAsync(() async {
         tempDir = await Directory.systemTemp.createTemp('whittle_indiv_');
         await tempDir.delete(recursive: true);
-        final gateway = DemoStorageGateway(customRoot: tempDir);
+        final gateway = LocalTestStorageGateway(customRoot: tempDir);
         db = WhittleDatabase(inMemory: true);
         appState = WhittleAppState(database: db, gatewayOverride: gateway);
         await appState.initialize();
+        await gateway.seedTestPresets(appState);
         await appState.completeOnboarding();
         // Suppress the coach mark so interactions run directly.
         await db.saveSetting('coach_cards_seen', 'true');

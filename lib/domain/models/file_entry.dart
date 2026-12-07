@@ -98,13 +98,12 @@ enum SafetyWarningLevel {
 enum FileSourceType {
   mediaStore,
   saf,
-  directFile,
-  demo;
+  directFile;
 
   static FileSourceType fromName(String value) {
     return FileSourceType.values.firstWhere(
       (e) => e.name == value,
-      orElse: () => FileSourceType.demo,
+      orElse: () => FileSourceType.directFile,
     );
   }
 }
@@ -165,8 +164,7 @@ class FileEntry {
       : extension.toUpperCase();
 
   bool get isTrashSupported {
-    if (sourceType == FileSourceType.mediaStore ||
-        sourceType == FileSourceType.demo) {
+    if (sourceType == FileSourceType.mediaStore) {
       return true;
     }
     if (sourceType == FileSourceType.directFile) {
@@ -270,7 +268,7 @@ class FileEntry {
         (json['previewCapability'] as String?) ?? 'metadataCard',
       ),
       sourceType: FileSourceType.fromName(
-        (json['sourceType'] as String?) ?? 'demo',
+        (json['sourceType'] as String?) ?? 'directFile',
       ),
       isDirectory: (json['isDirectory'] as bool?) ?? false,
       isAccessible: (json['isAccessible'] as bool?) ?? true,

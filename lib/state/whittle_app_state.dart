@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../data/android_storage_gateway.dart';
-import '../data/demo_storage_gateway.dart';
 import '../data/storage_gateway.dart';
 import '../data/whittle_database.dart';
 import '../domain/models/cleanup_session.dart';
@@ -121,17 +119,12 @@ class WhittleAppState extends ChangeNotifier {
   late SessionEngine _sessionEngine;
 
   StorageGateway get gateway => _gateway;
-  bool get isDemoMode => _gateway.isDemoMode;
-
-  /// Sample and real sessions are listed apart.
-  String get _sessionKind => isDemoMode ? 'sample' : 'real';
   SessionEngine get sessionEngine => _sessionEngine;
 
   bool isInitialized = false;
   AccessStatus accessStatus = const AccessStatus(
     hasMediaAccess: false,
     locations: [],
-    isDemoMode: false,
   );
   WhittleSettingsData settings = const WhittleSettingsData();
   List<SessionSummary> sessions = const [];
@@ -149,7 +142,7 @@ class WhittleAppState extends ChangeNotifier {
   /// Completes once any queued workspace tab persistence writes finish.
   Future<void> get tabsPersisted => _pendingTabSave;
 
-  bool get hasAllFilesAccess => isDemoMode || accessStatus.hasAllFilesAccess;
+  bool get hasAllFilesAccess => accessStatus.hasAllFilesAccess;
 
   WorkspaceTab get activeWorkspaceTab => workspaceTabs.firstWhere(
     (t) => t.id == activeWorkspaceTabId,
@@ -214,16 +207,9 @@ class WhittleAppState extends ChangeNotifier {
 
   Future<void> initialize() async {
     settings = await db.loadSettings();
-    final useDemo = _injectedGateway != null
-        ? _injectedGateway.isDemoMode
-        : (settings.demoModeEnabled ?? !Platform.isAndroid);
-
-    _gateway =
-        _injectedGateway ??
-        (useDemo ? DemoStorageGateway() : AndroidStorageGateway());
+    _gateway = _injectedGateway ?? AndroidStorageGateway();
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
-    await _dropStaleSampleSessions();
 
     await refreshAccessAndData();
     isInitialized = true;
@@ -244,7 +230,7 @@ class WhittleAppState extends ChangeNotifier {
       unawaited(libraryIndex.refresh());
     }
     _accessSignature = signature;
-    sessions = await db.loadSessionSummaries(kind: _sessionKind);
+    sessions = await db.loadSessionSummaries();
     activeQuickMovePresetId = settings.activeQuickMovePresetId;
     await _loadAndVerifyPresets();
 
@@ -274,14 +260,6 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   ({String uri, String title, String displayPath})? _defaultFolderRoot() {
-    if (isDemoMode) {
-      final rootPath = _gateway.internalStorageRoot;
-      return (
-        uri: rootPath,
-        title: 'Demo Storage',
-        displayPath: 'Demo Storage',
-      );
-    }
     if (accessStatus.hasAllFilesAccess) {
       return (
         uri: _gateway.internalStorageRoot,
@@ -436,41 +414,7 @@ class WhittleAppState extends ChangeNotifier {
     });
   }
 
-  // ---------------- Storage Access & Mode ----------------
-
-  Future<void> setDemoMode(bool enabled) async {
-    await db.saveSetting('demo_mode', enabled.toString());
-    settings = settings.copyWith(demoModeEnabled: enabled);
-    _gateway = enabled ? DemoStorageGateway() : AndroidStorageGateway();
-    await _gateway.initialize();
-    _sessionEngine = SessionEngine(db: db, gateway: _gateway);
-    await _dropStaleSampleSessions();
-    folderTabs.clear();
-    activeTabIndex = 0;
-    workspaceTabs
-      ..clear()
-      ..add(WorkspaceTab.home);
-    activeWorkspaceTabId = WorkspaceTab.homeId;
-    _workspaceTabsRestored = true;
-    // Sample and real files never share an index.
-    _accessSignature = null;
-    await libraryIndex.reset();
-    await refreshAccessAndData();
-    unawaited(_persistWorkspaceTabs());
-    unawaited(libraryIndex.refresh());
-  }
-
-  /// New sample files replace the old ones, so sessions that point at the
-  /// old ones (and the cached index of them) go too.
-  Future<void> _dropStaleSampleSessions() async {
-    final g = _gateway;
-    if (g is! DemoStorageGateway || !g.reseeded) return;
-    g.reseeded = false;
-    for (final s in await db.loadSessionSummaries(kind: 'sample')) {
-      await db.deleteSession(s.id);
-    }
-    await libraryIndex.reset();
-  }
+  // ---------------- Storage Access ----------------
 
   Future<bool> requestMediaPermissions() async {
     final granted = await _gateway.requestMediaPermissions();
@@ -948,7 +892,7 @@ class WhittleAppState extends ChangeNotifier {
       files: files,
       originTabId: originTabId,
       recursive: recursive,
-      kind: _sessionKind,
+      kind: 'real',
     );
     await refreshSessions();
     return session;
@@ -967,7 +911,7 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   Future<void> refreshSessions() async {
-    sessions = await db.loadSessionSummaries(kind: _sessionKind);
+    sessions = await db.loadSessionSummaries();
     notifyListeners();
   }
 
@@ -980,56 +924,7 @@ class WhittleAppState extends ChangeNotifier {
   // ---------------- Quick Move Presets & Settings ----------------
 
   Future<void> _loadAndVerifyPresets() async {
-    var loaded = await db.loadQuickMovePresets();
-
-    if (loaded.isEmpty && _gateway.isDemoMode) {
-      final defaults = await _gateway.defaultPresetCandidates();
-      if (defaults.isNotEmpty) {
-        const general = QuickMovePreset(
-          id: QuickMovePreset.defaultPresetId,
-          name: 'General',
-          sortOrder: 0,
-        );
-        await db.upsertQuickMovePreset(general);
-        for (int i = 0; i < defaults.length; i++) {
-          final d = defaults[i];
-          await db.upsertQuickMoveFolder(
-            QuickMoveFolder(
-              id: 'preset_demo_$i',
-              presetId: general.id,
-              label: d.label,
-              uri: d.uri,
-              displayPath: d.displayPath,
-              visibleInReview: true,
-              sortOrder: i,
-            ),
-          );
-        }
-
-        const study = QuickMovePreset(
-          id: 'preset_group_study',
-          name: 'Study',
-          sortOrder: 1,
-        );
-        await db.upsertQuickMovePreset(study);
-        final studyOrder = defaults.reversed.take(5).toList();
-        for (int i = 0; i < studyOrder.length; i++) {
-          final d = studyOrder[i];
-          await db.upsertQuickMoveFolder(
-            QuickMoveFolder(
-              id: 'preset_demo_study_$i',
-              presetId: study.id,
-              label: d.label,
-              uri: d.uri,
-              displayPath: d.displayPath,
-              visibleInReview: true,
-              sortOrder: i,
-            ),
-          );
-        }
-        loaded = await db.loadQuickMovePresets();
-      }
-    }
+    final loaded = await db.loadQuickMovePresets();
 
     final checked = <QuickMovePreset>[];
     for (final preset in loaded) {

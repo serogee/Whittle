@@ -56,20 +56,17 @@ class SettingsScreen extends StatelessWidget {
                 WListRow(
                   leading: const WRowIcon(Symbols.photo_library_rounded),
                   title: 'Photos and videos',
-                  value: state.isDemoMode
-                      ? 'Sample files'
-                      : (access.hasMediaAccess ? 'Allowed' : 'Off'),
+                  value: access.hasMediaAccess ? 'Allowed' : 'Off',
                   chevron: true,
                   onTap: () => push(const ManageAccessScreen()),
                 ),
-                if (!state.isDemoMode)
-                  WListRow(
-                    leading: const WRowIcon(Symbols.folder_open_rounded),
-                    title: 'Folders',
-                    value: _count(folders, 'folder'),
-                    chevron: true,
-                    onTap: () => push(const ManageAccessScreen()),
-                  ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.folder_open_rounded),
+                  title: 'Folders',
+                  value: _count(folders, 'folder'),
+                  chevron: true,
+                  onTap: () => push(const ManageAccessScreen()),
+                ),
               ],
             ),
 
@@ -132,14 +129,6 @@ class SettingsScreen extends StatelessWidget {
                     s.copyWith(proceedInTopBar: !s.proceedInTopBar),
                   ),
                 ),
-                if (state.isDemoMode)
-                  WListRow(
-                    leading: const WRowIcon(Symbols.restore_from_trash_rounded),
-                    title: 'Trash',
-                    subtitle: 'Restore sample files you discarded',
-                    chevron: true,
-                    onTap: () => _showTrash(context, state),
-                  ),
               ],
             ),
 
@@ -250,19 +239,6 @@ class SettingsScreen extends StatelessWidget {
                   subtitle: 'No account, no internet, nothing uploaded.',
                 ),
                 WListRow(
-                  leading: const WRowIcon(Symbols.science_rounded),
-                  title: state.isDemoMode
-                      ? 'Leave sample files'
-                      : 'Try with sample files',
-                  subtitle: state.isDemoMode
-                      ? 'Go back to the files on this phone'
-                      : 'Practice on made-up files. Yours stay untouched.',
-                  onTap: () async {
-                    await state.setDemoMode(!state.isDemoMode);
-                    if (context.mounted) Navigator.of(context).maybePop();
-                  },
-                ),
-                WListRow(
                   leading: const WRowIcon(Symbols.replay_rounded),
                   title: 'Replay intro',
                   chevron: true,
@@ -284,46 +260,6 @@ class SettingsScreen extends StatelessWidget {
     'dark' => 'Dark',
     _ => 'Same as phone',
   };
-
-  Future<void> _showTrash(BuildContext context, WhittleAppState state) async {
-    final items = await state.gateway.listTrashItems();
-    if (!context.mounted) return;
-    await showWBottomSheet<void>(
-      context: context,
-      title: 'Trash',
-      builder: (ctx) {
-        if (items.isEmpty) {
-          return const Padding(
-            padding: EdgeInsets.symmetric(vertical: WSpace.lg),
-            child: WEmptyState(message: 'Trash is empty.'),
-          );
-        }
-        return StatefulBuilder(
-          builder: (ctx, setSheet) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final item in List.of(items))
-                WListRow(
-                  title: item.name,
-                  subtitle: formatBytes(item.sizeBytes),
-                  trailing: WButton.text(
-                    label: 'Restore',
-                    onPressed: () async {
-                      final ok = await state.gateway.restoreFromTrash(item);
-                      if (ok) {
-                        await state.refreshAccessAndData();
-                        await state.libraryIndex.refresh();
-                        setSheet(() => items.remove(item));
-                      }
-                    },
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
 }
 
 class _Group extends StatelessWidget {

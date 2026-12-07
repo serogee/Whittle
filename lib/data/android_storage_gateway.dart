@@ -9,9 +9,6 @@ import 'storage_gateway.dart';
 class AndroidStorageGateway extends StorageGateway {
   static const MethodChannel _channel = MethodChannel('dev.whittle/storage');
 
-  @override
-  bool get isDemoMode => false;
-
   int _sdkInt = 0;
 
   @override
@@ -74,7 +71,6 @@ class AndroidStorageGateway extends StorageGateway {
       hasMediaAccess: hasMedia,
       hasAllFilesAccess: hasAllFiles,
       locations: locations,
-      isDemoMode: false,
     );
   }
 
@@ -485,15 +481,6 @@ class AndroidStorageGateway extends StorageGateway {
     });
     return ok ?? false;
   }
-
-  @override
-  Future<List<FileEntry>> listTrashItems() async => const [];
-
-  @override
-  Future<bool> restoreFromTrash(FileEntry entry) async => false;
-
-  @override
-  Future<List<StorageLocation>> defaultPresetCandidates() async => const [];
 
   FileOperationResult _parseOp(Map<String, dynamic>? map) {
     final outcomeName = (map?['outcome'] as String?) ?? 'failed';

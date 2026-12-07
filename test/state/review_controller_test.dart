@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:whittle/data/demo_storage_gateway.dart';
+
+import '../support/local_storage_gateway.dart';
+
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/session_engine.dart';
@@ -16,7 +18,7 @@ void main() {
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('whittle_rc_test_');
     await tempDir.delete(recursive: true);
-    final gateway = DemoStorageGateway(customRoot: tempDir);
+    final gateway = LocalTestStorageGateway(customRoot: tempDir);
     await gateway.initialize();
     db = WhittleDatabase(inMemory: true);
     final files = (await gateway.listAllAccessibleFiles()).take(6).toList();
@@ -49,9 +51,7 @@ void main() {
         pending.add(controller.undo());
       } else {
         pending.add(controller.openCardsAt(rng.nextInt(6)));
-        pending.add(controller.decide(
-          DecisionType.values[rng.nextInt(3)],
-        ));
+        pending.add(controller.decide(DecisionType.values[rng.nextInt(3)]));
       }
     }
     await Future.wait(pending);
@@ -74,8 +74,12 @@ void main() {
     await controller.cycle(0);
     await controller.cycle(1);
     expect(controller.discardCount, 2);
-    expect(controller.discardBytes,
-        controller.session!.items.take(2).fold<int>(0, (s, i) => s + i.file.sizeBytes));
+    expect(
+      controller.discardBytes,
+      controller.session!.items
+          .take(2)
+          .fold<int>(0, (s, i) => s + i.file.sizeBytes),
+    );
     await controller.undo();
     expect(controller.discardCount, 1);
   });
