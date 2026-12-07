@@ -739,7 +739,9 @@ class SessionEngine {
     required Set<String> confirmedPermanentFallbackIds,
     required _Deferred deferred,
   }) async {
-    // Keep requires no filesystem mutation; confirm and retire its undo entries.
+    // Keep requires no filesystem mutation; confirm and retire its undo entries,
+    // and record the file as applied-reviewed so Group Cleanup progress persists
+    // even after the session finishes and is deleted.
     if (item.decision == DecisionType.keep) {
       await _db.updateItemExecution(
         itemId: item.itemId,
@@ -747,6 +749,7 @@ class SessionEngine {
         applied: true,
         retireUndo: true,
       );
+      await _db.markFilesAppliedReviewed([item.file]);
       return _outcome(item, ExecutionStatus.succeeded);
     }
 
