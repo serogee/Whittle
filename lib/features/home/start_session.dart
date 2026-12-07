@@ -25,7 +25,7 @@ Future<void> startCleanupSession(
   );
   final session = await state.createSession(
     title: title,
-    subtitle: subtitle ?? '${files.length} files · ${formatBytes(bytes)}',
+    subtitle: subtitle ?? '${files.length} files, ${formatBytes(bytes)}',
     files: files,
   );
   if (!context.mounted) return;

@@ -127,7 +127,7 @@ class _SessionRow extends StatelessWidget {
       '${s.reviewedCount} of ${s.totalCount}',
       if (s.discardBytes > 0) '${formatBytes(s.discardBytes)} to free',
       formatShortDate(s.updatedAt),
-    ].join(' · ');
+    ].join(', ');
     return WListRow(
       leading: SizedBox.square(
         dimension: WSize.leading,

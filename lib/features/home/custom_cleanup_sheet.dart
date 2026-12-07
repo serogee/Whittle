@@ -27,8 +27,8 @@ Future<void> showCustomCleanupSheet(BuildContext context) async {
             ? 'Counting files…'
             : n == 0
             ? 'No files match'
-            : 'Review $n ${n == 1 ? 'file' : 'files'} · '
-                  '${formatBytes(model.matchedBytes)}';
+            : 'Review $n ${n == 1 ? 'file' : 'files'} '
+                  '(${formatBytes(model.matchedBytes)})';
         return WButton.primary(
           label: label,
           expand: true,
@@ -179,7 +179,7 @@ class CustomCleanupModel extends ChangeNotifier {
       if (!selection.allTypesSelected) selection.summaryLabel(),
       if (datePreset != DateRangePreset.any) datePreset.label.toLowerCase(),
     ].where((p) => p.isNotEmpty).toList();
-    return parts.join(' · ');
+    return parts.join(', ');
   }
 
   void _update(void Function() change) {

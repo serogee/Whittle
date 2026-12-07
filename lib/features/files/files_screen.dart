@@ -85,8 +85,10 @@ class _FilesScreenState extends State<FilesScreen> {
                 elevation: 2,
                 shape: const StadiumBorder(),
                 icon: const Icon(Symbols.cleaning_services_rounded),
-                label: Text('Clean this folder',
-                    style: WType.label.copyWith(color: c.onInk)),
+                label: Text(
+                  'Clean this folder',
+                  style: WType.label.copyWith(color: c.onInk),
+                ),
               ),
         bottomNavigationBar: selecting
             ? _SelectionBar(
@@ -123,7 +125,9 @@ class _FilesScreenState extends State<FilesScreen> {
                   onBack: () => inSubfolder
                       ? state.navigateTabBack(state.activeTabIndex)
                       : Navigator.of(context).maybePop(),
-                  onTitle: tab == null ? null : () => _jumpSheet(context, state, tab),
+                  onTitle: tab == null
+                      ? null
+                      : () => _jumpSheet(context, state, tab),
                   onSearch: () => setState(() => _searching = true),
                   onMenu: tab == null ? null : () => _menu(context, state, tab),
                 ),
@@ -169,7 +173,11 @@ class _FilesScreenState extends State<FilesScreen> {
         : tab.entries.where((e) => e.name.toLowerCase().contains(q)).toList();
   }
 
-  Widget _content(BuildContext context, WhittleAppState state, FolderTabState tab) {
+  Widget _content(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+  ) {
     final c = WColors.of(context);
     if (tab.isLoading && tab.entries.isEmpty) return const SizedBox.shrink();
     if (tab.loadError != null) {
@@ -197,7 +205,7 @@ class _FilesScreenState extends State<FilesScreen> {
         [
           if (folders > 0) '$folders ${folders == 1 ? 'folder' : 'folders'}',
           if (files > 0) '$files ${files == 1 ? 'file' : 'files'}',
-        ].join(' · '),
+        ].join(', '),
         textAlign: TextAlign.center,
         style: WType.figures(WType.caption).copyWith(color: c.inkSubtle),
       ),
@@ -355,7 +363,8 @@ class _FilesScreenState extends State<FilesScreen> {
           ),
           WListRow(
             leading: WRowIcon(
-                tab.isGridView ? Symbols.list_rounded : Symbols.grid_view_rounded),
+              tab.isGridView ? Symbols.list_rounded : Symbols.grid_view_rounded,
+            ),
             title: tab.isGridView ? 'Show as list' : 'Show as grid',
             onTap: () => Navigator.of(ctx).pop('view'),
           ),
@@ -392,7 +401,9 @@ class _FilesScreenState extends State<FilesScreen> {
                 WListRow(
                   title: f.label,
                   subtitle: tab.sortField == f
-                      ? (tab.sortAscending ? 'Ascending · tap to flip' : 'Descending · tap to flip')
+                      ? (tab.sortAscending
+                            ? 'Ascending, tap to flip'
+                            : 'Descending, tap to flip')
                       : null,
                   trailing: tab.sortField == f
                       ? Icon(Symbols.check_rounded, color: c.ink)
@@ -412,7 +423,9 @@ class _FilesScreenState extends State<FilesScreen> {
         state.toggleTabViewMode(state.activeTabIndex);
       case 'select':
         final first = _visible(tab).firstOrNull;
-        if (first != null) state.toggleTabSelection(state.activeTabIndex, first.uri);
+        if (first != null) {
+          state.toggleTabSelection(state.activeTabIndex, first.uri);
+        }
       case 'folder':
         final name = await _askName(context, 'New folder', '');
         if (name == null) return;
@@ -476,7 +489,9 @@ class _FilesScreenState extends State<FilesScreen> {
       state,
       tab,
       files,
-      recursive ? '${files.length} files · with subfolders' : '${files.length} files',
+      recursive
+          ? '${files.length} files, with subfolders'
+          : '${files.length} files',
       recursive: recursive,
     );
   }
@@ -514,7 +529,9 @@ class _FilesScreenState extends State<FilesScreen> {
     );
     if (!context.mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => ReviewScreen(sessionId: session.id)),
+      MaterialPageRoute<void>(
+        builder: (_) => ReviewScreen(sessionId: session.id),
+      ),
     );
     state.restoreTabById(tab.id);
     await state.refreshSessions();
@@ -526,7 +543,9 @@ class _FilesScreenState extends State<FilesScreen> {
     WhittleAppState state,
     FolderTabState tab,
   ) async {
-    final entry = tab.entries.firstWhere((e) => e.uri == tab.selectedUris.first);
+    final entry = tab.entries.firstWhere(
+      (e) => e.uri == tab.selectedUris.first,
+    );
     final name = await _askName(context, 'Rename', entry.name);
     if (name == null || name == entry.name) return;
     final res = await state.gateway.renameEntry(entry, name);
@@ -630,8 +649,9 @@ class _FilesScreenState extends State<FilesScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
           final c = WColors.of(ctx);
-          ({ConflictStrategy strategy, bool applyToAll}) r(ConflictStrategy s) =>
-              (strategy: s, applyToAll: all);
+          ({ConflictStrategy strategy, bool applyToAll}) r(
+            ConflictStrategy s,
+          ) => (strategy: s, applyToAll: all);
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -644,26 +664,31 @@ class _FilesScreenState extends State<FilesScreen> {
               WButton.primary(
                 label: 'Keep both',
                 expand: true,
-                onPressed: () => Navigator.of(ctx).pop(r(ConflictStrategy.keepBoth)),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(r(ConflictStrategy.keepBoth)),
               ),
               const SizedBox(height: WSpace.xs),
               WButton.secondary(
                 label: 'Replace the one there',
                 expand: true,
-                onPressed: () => Navigator.of(ctx).pop(r(ConflictStrategy.replace)),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(r(ConflictStrategy.replace)),
               ),
               WButton.text(
                 label: 'Skip this file',
                 expand: true,
-                onPressed: () => Navigator.of(ctx).pop(r(ConflictStrategy.skip)),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(r(ConflictStrategy.skip)),
               ),
               CheckboxListTile(
                 value: all,
                 onChanged: (v) => setSheet(() => all = v ?? false),
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
-                title: Text('Do this for the rest',
-                    style: WType.body.copyWith(color: c.ink)),
+                title: Text(
+                  'Do this for the rest',
+                  style: WType.body.copyWith(color: c.ink),
+                ),
               ),
             ],
           );
@@ -738,7 +763,9 @@ class _TopBar extends StatelessWidget {
                 hint: 'Jump to a parent folder',
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                      horizontal: WSpace.xs, vertical: WSpace.xxs),
+                    horizontal: WSpace.xs,
+                    vertical: WSpace.xxs,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -753,7 +780,10 @@ class _TopBar extends StatelessWidget {
                             ),
                           ),
                           if (onTitle != null)
-                            Icon(Symbols.arrow_drop_down_rounded, color: c.inkMuted),
+                            Icon(
+                              Symbols.arrow_drop_down_rounded,
+                              color: c.inkMuted,
+                            ),
                         ],
                       ),
                       if (t != null)
@@ -869,8 +899,10 @@ class _SelectionTopBar extends StatelessWidget {
           Expanded(
             child: Semantics(
               liveRegion: true,
-              child: Text('$count selected',
-                  style: WType.title.copyWith(color: c.ink)),
+              child: Text(
+                '$count selected',
+                style: WType.title.copyWith(color: c.ink),
+              ),
             ),
           ),
           WButton.text(label: 'Select all', onPressed: onSelectAll),
@@ -907,7 +939,11 @@ class _SelectionBar extends StatelessWidget {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(
-              WSpace.gutter, WSpace.sm, WSpace.xs, WSpace.sm),
+            WSpace.gutter,
+            WSpace.sm,
+            WSpace.xs,
+            WSpace.sm,
+          ),
           child: Row(
             children: [
               Expanded(
@@ -995,8 +1031,8 @@ class _EntryRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final meta = entry.isDirectory
-        ? 'Folder · ${formatShortDate(entry.modifiedAt)}'
-        : '${formatBytes(entry.sizeBytes)} · ${formatShortDate(entry.modifiedAt)}';
+        ? 'Folder, ${formatShortDate(entry.modifiedAt)}'
+        : '${formatBytes(entry.sizeBytes)}, ${formatShortDate(entry.modifiedAt)}';
     final thumb = entry.isDirectory
         ? const WRowIcon(Symbols.folder_rounded)
         : WRowThumbnail(
@@ -1079,7 +1115,11 @@ class _GridTile extends StatelessWidget {
                     child: ColoredBox(
                       color: c.sunken,
                       child: entry.isDirectory
-                          ? Icon(Symbols.folder_rounded, size: 40, color: c.inkMuted)
+                          ? Icon(
+                              Symbols.folder_rounded,
+                              size: 40,
+                              color: c.inkMuted,
+                            )
                           : FileThumbnail(
                               entry: entry,
                               gateway: gateway,
@@ -1098,7 +1138,9 @@ class _GridTile extends StatelessWidget {
                             : Symbols.radio_button_unchecked_rounded,
                         fill: selected ? 1 : 0,
                         color: selected ? c.ink : c.onInk,
-                        shadows: const [Shadow(blurRadius: 4, color: Color(0x66000000))],
+                        shadows: const [
+                          Shadow(blurRadius: 4, color: Color(0x66000000)),
+                        ],
                       ),
                     ),
                   if (selected)

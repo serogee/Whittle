@@ -24,9 +24,10 @@ Every decision is safe until Final Review. Whittle queues Discard, Keep and Move
 
 ## Operating Context
 
-- Core loop: pick a batch (a suggested cleanup, a custom filter or a folder), review it in Grid or Cards, check Final Review, apply, see what was freed.
+- Core loop: pick a batch (a suggested cleanup, a grouped or filtered set, or a folder), review it in Grid or Individual mode, check Final Review, apply, see what was freed.
 - Sessions persist; the user resumes a half-finished batch later.
-- Quick Move folders are user-saved destinations for one-tap Move.
+- Quick Move presets organize user-saved destination folders into named groups, with 4 pinned slots per preset for one-tap Move.
+- Duplicate scanning supports Photos (default), Videos, Documents, Archives, and All files with head-and-tail pre-hashing and byte-for-byte verification.
 - Files come from Android MediaStore (photos, videos) and Storage Access Framework folders the user grants.
 - Sample-file (demo) mode runs every flow on bundled files without touching real storage.
 
