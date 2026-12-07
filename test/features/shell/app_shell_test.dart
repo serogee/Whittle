@@ -175,8 +175,8 @@ void main() {
         folderDisplayPath: 'Demo Storage/TempFolder',
         forceNewFolder: true,
       );
-      // Wait for async persistence write to settle.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Wait for serialized tab persistence writes to complete before closing DB.
+      await state1.tabsPersisted;
       await state1.libraryIndex.settled;
       await db1.close();
 

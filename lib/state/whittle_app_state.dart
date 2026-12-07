@@ -140,6 +140,10 @@ class WhittleAppState extends ChangeNotifier {
   final List<WorkspaceTab> workspaceTabs = [WorkspaceTab.home];
   String activeWorkspaceTabId = WorkspaceTab.homeId;
   bool _workspaceTabsRestored = false;
+  Future<void> _pendingTabSave = Future.value();
+
+  /// Completes once any queued workspace tab persistence writes finish.
+  Future<void> get tabsPersisted => _pendingTabSave;
 
   bool get hasAllFilesAccess => isDemoMode || accessStatus.hasAllFilesAccess;
 
@@ -389,7 +393,7 @@ class WhittleAppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistWorkspaceTabs() async {
+  Future<void> _persistWorkspaceTabs() {
     final encoded = jsonEncode([
       for (final t in workspaceTabs)
         if (t.kind != WorkspaceTabKind.home)
@@ -399,12 +403,19 @@ class WhittleAppState extends ChangeNotifier {
                 : folderTabs.where((f) => f.id == t.folderTabId).firstOrNull,
           ),
     ]);
+    final activeId = activeWorkspaceTabId;
     settings = settings.copyWith(
       savedWorkspaceTabsJson: encoded,
-      activeWorkspaceTabId: activeWorkspaceTabId,
+      activeWorkspaceTabId: activeId,
     );
-    await db.saveSetting('saved_workspace_tabs_json', encoded);
-    await db.saveSetting('active_workspace_tab_id', activeWorkspaceTabId);
+    return _pendingTabSave = _pendingTabSave.then((_) async {
+      try {
+        await db.saveSetting('saved_workspace_tabs_json', encoded);
+        await db.saveSetting('active_workspace_tab_id', activeId);
+      } catch (_) {
+        // Ignore shutdown races if the database was already closed.
+      }
+    });
   }
 
   // ---------------- Storage Access & Mode ----------------

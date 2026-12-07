@@ -1417,8 +1417,9 @@ class WhittleStorageBridge(
         val sourceFile = if (sourceIsPlain) toPlainFile(sourceUriStr) else null
         val sourceUri = if (sourceIsPlain) null else Uri.parse(sourceUriStr)
         val originalName = sourceFile?.name
-            ?: DocumentFile.fromSingleUri(activity, sourceUri!!)?.name
-            ?: queryDisplayName(sourceUri)
+            ?: sourceUri?.let {
+                DocumentFile.fromSingleUri(activity, it)?.name ?: queryDisplayName(it)
+            }
             ?: "file"
 
         var targetName = originalName
