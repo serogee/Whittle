@@ -68,7 +68,8 @@ class WhittleAppState extends ChangeNotifier {
   );
   WhittleSettingsData settings = const WhittleSettingsData();
   List<SessionSummary> sessions = const [];
-  List<MovePreset> movePresets = const [];
+  List<QuickMovePreset> quickMovePresets = const [];
+  String? activeQuickMovePresetId;
   final List<FolderTabState> folderTabs = [];
   int activeTabIndex = 0;
 
@@ -109,8 +110,24 @@ class WhittleAppState extends ChangeNotifier {
     }
   }
 
-  List<MovePreset> get visibleMovePresets =>
-      movePresets.where((p) => p.visibleInReview).toList();
+  QuickMovePreset? get activeQuickMovePreset {
+    if (quickMovePresets.isEmpty) return null;
+    final id = activeQuickMovePresetId ?? settings.activeQuickMovePresetId;
+    if (id != null) {
+      for (final p in quickMovePresets) {
+        if (p.id == id) return p;
+      }
+    }
+    return quickMovePresets.first;
+  }
+
+  /// All configured Quick Move folders across every preset.
+  List<QuickMoveFolder> get movePresets => [
+    for (final p in quickMovePresets) ...p.folders,
+  ];
+
+  List<QuickMoveFolder> get visibleMovePresets =>
+      activeQuickMovePreset?.visibleFolders ?? const [];
 
   Future<void> initialize() async {
     settings = await db.loadSettings();
@@ -144,36 +161,8 @@ class WhittleAppState extends ChangeNotifier {
     }
     _accessSignature = signature;
     sessions = await db.loadSessionSummaries(kind: _sessionKind);
-    movePresets = await db.loadMovePresets();
-
-    if (movePresets.isEmpty && _gateway.isDemoMode) {
-      final defaults = await _gateway.defaultPresetCandidates();
-      for (int i = 0; i < defaults.length; i++) {
-        final d = defaults[i];
-        await db.upsertMovePreset(
-          MovePreset(
-            id: 'preset_demo_$i',
-            label: d.label,
-            uri: d.uri,
-            displayPath: d.displayPath,
-            visibleInReview: true,
-            sortOrder: i,
-          ),
-        );
-      }
-      movePresets = await db.loadMovePresets();
-    }
-
-    // Verify availability of every move preset
-    final checkedPresets = <MovePreset>[];
-    for (final preset in movePresets) {
-      var ok = false;
-      try {
-        ok = await _gateway.checkDestinationAvailable(preset.uri);
-      } catch (_) {}
-      checkedPresets.add(preset.copyWith(isAvailable: ok));
-    }
-    movePresets = checkedPresets;
+    activeQuickMovePresetId = settings.activeQuickMovePresetId;
+    await _loadAndVerifyPresets();
 
     if (folderTabs.isEmpty && accessStatus.locations.isNotEmpty) {
       final first = accessStatus.locations.first;
@@ -471,35 +460,163 @@ class WhittleAppState extends ChangeNotifier {
     await refreshSessions();
   }
 
-  // ---------------- Move Presets & Settings ----------------
+  // ---------------- Quick Move Presets & Settings ----------------
+
+  Future<void> _loadAndVerifyPresets() async {
+    var loaded = await db.loadQuickMovePresets();
+
+    if (loaded.isEmpty && _gateway.isDemoMode) {
+      final defaults = await _gateway.defaultPresetCandidates();
+      if (defaults.isNotEmpty) {
+        const general = QuickMovePreset(
+          id: QuickMovePreset.defaultPresetId,
+          name: 'General',
+          sortOrder: 0,
+        );
+        await db.upsertQuickMovePreset(general);
+        for (int i = 0; i < defaults.length; i++) {
+          final d = defaults[i];
+          await db.upsertQuickMoveFolder(
+            QuickMoveFolder(
+              id: 'preset_demo_$i',
+              presetId: general.id,
+              label: d.label,
+              uri: d.uri,
+              displayPath: d.displayPath,
+              visibleInReview: true,
+              sortOrder: i,
+            ),
+          );
+        }
+
+        const study = QuickMovePreset(
+          id: 'preset_group_study',
+          name: 'Study',
+          sortOrder: 1,
+        );
+        await db.upsertQuickMovePreset(study);
+        final studyOrder = defaults.reversed.take(5).toList();
+        for (int i = 0; i < studyOrder.length; i++) {
+          final d = studyOrder[i];
+          await db.upsertQuickMoveFolder(
+            QuickMoveFolder(
+              id: 'preset_demo_study_$i',
+              presetId: study.id,
+              label: d.label,
+              uri: d.uri,
+              displayPath: d.displayPath,
+              visibleInReview: true,
+              sortOrder: i,
+            ),
+          );
+        }
+        loaded = await db.loadQuickMovePresets();
+      }
+    }
+
+    final checked = <QuickMovePreset>[];
+    for (final preset in loaded) {
+      final checkedFolders = <QuickMoveFolder>[];
+      for (final folder in preset.folders) {
+        var ok = false;
+        try {
+          ok = await _gateway.checkDestinationAvailable(folder.uri);
+        } catch (_) {}
+        checkedFolders.add(folder.copyWith(isAvailable: ok));
+      }
+      checked.add(preset.copyWith(folders: checkedFolders));
+    }
+    quickMovePresets = checked;
+    if (activeQuickMovePresetId == null ||
+        !quickMovePresets.any((p) => p.id == activeQuickMovePresetId)) {
+      activeQuickMovePresetId = quickMovePresets.firstOrNull?.id;
+    }
+  }
+
+  Future<void> selectQuickMovePreset(String presetId) async {
+    if (!quickMovePresets.any((p) => p.id == presetId)) return;
+    activeQuickMovePresetId = presetId;
+    settings = settings.copyWith(activeQuickMovePresetId: presetId);
+    await db.saveSetting('active_quick_move_preset_id', presetId);
+    notifyListeners();
+  }
+
+  Future<QuickMovePreset> addQuickMovePreset(String name) async {
+    final trimmed = name.trim().isEmpty ? 'Preset' : name.trim();
+    final preset = QuickMovePreset(
+      id: 'preset_group_${DateTime.now().microsecondsSinceEpoch}',
+      name: trimmed,
+      sortOrder: quickMovePresets.length,
+    );
+    await db.upsertQuickMovePreset(preset);
+    await _loadAndVerifyPresets();
+    await selectQuickMovePreset(preset.id);
+    return quickMovePresets.firstWhere((p) => p.id == preset.id);
+  }
+
+  Future<void> renameQuickMovePreset(String presetId, String name) async {
+    final existing = quickMovePresets
+        .where((p) => p.id == presetId)
+        .firstOrNull;
+    if (existing == null || name.trim().isEmpty) return;
+    await db.upsertQuickMovePreset(existing.copyWith(name: name.trim()));
+    await _loadAndVerifyPresets();
+    notifyListeners();
+  }
+
+  Future<void> deleteQuickMovePreset(String presetId) async {
+    await db.deleteQuickMovePreset(presetId);
+    await _loadAndVerifyPresets();
+    notifyListeners();
+  }
 
   Future<void> addMovePreset({
     required String label,
     required StorageLocation location,
+    String? presetId,
   }) async {
-    final preset = MovePreset(
+    var targetPresetId = presetId ?? activeQuickMovePreset?.id;
+    if (targetPresetId == null) {
+      const general = QuickMovePreset(
+        id: QuickMovePreset.defaultPresetId,
+        name: 'General',
+        sortOrder: 0,
+      );
+      await db.upsertQuickMovePreset(general);
+      targetPresetId = general.id;
+    }
+    final existingCount =
+        quickMovePresets
+            .where((p) => p.id == targetPresetId)
+            .firstOrNull
+            ?.folders
+            .length ??
+        0;
+    final folder = QuickMoveFolder(
       id: 'preset_${DateTime.now().microsecondsSinceEpoch}',
+      presetId: targetPresetId,
       label: label.trim().isEmpty ? location.label : label.trim(),
       uri: location.uri,
       displayPath: location.displayPath,
       visibleInReview: true,
       isAvailable: true,
-      sortOrder: movePresets.length,
+      sortOrder: existingCount,
     );
-    await db.upsertMovePreset(preset);
-    movePresets = await db.loadMovePresets();
+    await db.upsertQuickMoveFolder(folder);
+    await _loadAndVerifyPresets();
+    activeQuickMovePresetId ??= targetPresetId;
     notifyListeners();
   }
 
-  Future<void> updateMovePreset(MovePreset preset) async {
-    await db.upsertMovePreset(preset);
-    movePresets = await db.loadMovePresets();
+  Future<void> updateMovePreset(QuickMoveFolder folder) async {
+    await db.upsertQuickMoveFolder(folder);
+    await _loadAndVerifyPresets();
     notifyListeners();
   }
 
-  Future<void> deleteMovePreset(String presetId) async {
-    await db.deleteMovePreset(presetId);
-    movePresets = await db.loadMovePresets();
+  Future<void> deleteMovePreset(String folderId) async {
+    await db.deleteQuickMoveFolder(folderId);
+    await _loadAndVerifyPresets();
     notifyListeners();
   }
 
@@ -522,6 +639,13 @@ class WhittleAppState extends ChangeNotifier {
     await db.saveSetting('gallery_density', next.galleryDensity.name);
     await db.saveSetting('deletion_preference', next.deletionPreference.name);
     await db.saveSetting('theme_mode', next.themeMode);
+    await db.saveSetting('proceed_in_top_bar', next.proceedInTopBar.toString());
+    if (next.activeQuickMovePresetId != null) {
+      await db.saveSetting(
+        'active_quick_move_preset_id',
+        next.activeQuickMovePresetId!,
+      );
+    }
     notifyListeners();
   }
 }

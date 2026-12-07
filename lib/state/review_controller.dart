@@ -57,6 +57,17 @@ class ReviewController extends ChangeNotifier {
       session?.items.where((i) => i.decision != DecisionType.unmarked).length ??
       0;
 
+  List<SessionItem> get unavailableItems =>
+      session?.items
+          .where(
+            (i) =>
+                !i.applied && i.executionStatus == ExecutionStatus.unavailable,
+          )
+          .toList() ??
+      const [];
+
+  int get unavailableCount => unavailableItems.length;
+
   Future<void> load() => _run(() async {
     var loaded = await db.loadSession(sessionId);
     if (loaded != null) loaded = await engine.reconcileOnResume(loaded);
@@ -99,13 +110,48 @@ class ReviewController extends ChangeNotifier {
     focusIndex = index;
   });
 
-  /// Opens the cards at [index].
+  /// Opens Individual Review at [index].
   Future<void> openCardsAt(int index) => _run(() async {
     final s = session;
-    if (s == null) return;
-    session = await engine.setCurrentIndex(s, index);
-    currentIndex = index;
+    if (s == null || s.items.isEmpty) return;
+    final clamped = index.clamp(0, s.items.length - 1);
+    session = await engine.setCurrentIndex(s, clamped);
+    currentIndex = clamped;
+    focusIndex = clamped;
     mode = ReviewMode.cards;
+  });
+
+  /// Jumps directly to [index] inside Individual Review (e.g., filmstrip tap)
+  /// without adding an undo entry.
+  Future<void> jumpToIndex(int index) => _run(() async {
+    final s = session;
+    if (s == null || s.items.isEmpty) return;
+    final clamped = index.clamp(0, s.items.length - 1);
+    session = await engine.setCurrentIndex(s, clamped);
+    currentIndex = clamped;
+    focusIndex = clamped;
+  });
+
+  /// Removes all items marked unavailable from the session and retires their
+  /// undo steps cleanly.
+  Future<void> removeUnavailableItems() => _run(() async {
+    var s = session;
+    if (s == null) return;
+    final targets = s.items
+        .where(
+          (i) => !i.applied && i.executionStatus == ExecutionStatus.unavailable,
+        )
+        .map((i) => i.itemId)
+        .toList();
+    for (final id in targets) {
+      s = await engine.removeItem(s!, id);
+    }
+    session = s;
+    if (s != null && s.items.isNotEmpty) {
+      currentIndex = currentIndex.clamp(0, s.items.length - 1);
+    } else {
+      currentIndex = 0;
+    }
   });
 
   /// Cards decision on the current file, then advance. At the last file the

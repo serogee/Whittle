@@ -58,100 +58,242 @@ void main() {
     expect(res.summary.succeededCount, 3);
     expect(res.summary.failedCount, 1);
 
-    final broken =
-        res.session.items.firstWhere((i) => i.file.name == files[1].name);
+    final broken = res.session.items.firstWhere(
+      (i) => i.file.name == files[1].name,
+    );
     // Source is still intact, so it fails cleanly (retryable), never stuck.
     expect(broken.executionStatus, ExecutionStatus.failed);
     expect(broken.applied, isFalse);
     expect(
-      res.session.items.where((i) => i.executionStatus == ExecutionStatus.inProgress),
+      res.session.items.where(
+        (i) => i.executionStatus == ExecutionStatus.inProgress,
+      ),
       isEmpty,
     );
   });
 
-  test('a throw with an unverifiable source is flagged for inspection', () async {
-    final session = await sessionWithDiscards();
-    gateway.throwOn.add(files[0].name);
+  test(
+    'a throw with an unverifiable source is flagged for inspection',
+    () async {
+      final session = await sessionWithDiscards();
+      gateway.throwOn.add(files[0].name);
 
-    // Pre-check passes; after the throw the source can no longer be verified,
-    // so the real outcome is uncertain.
-    gateway.identitySequence[files[0].name] = [
-      IdentityState.verified,
-      IdentityState.unavailable,
-    ];
-    final res = await engine.applyChanges(
-      session: session,
-      deletionPreference: DeletionPreference.permanentlyDelete,
-      confirmedPermanentFallbackIds: const {},
-    );
+      // Pre-check passes; after the throw the source can no longer be verified,
+      // so the real outcome is uncertain.
+      gateway.identitySequence[files[0].name] = [
+        IdentityState.verified,
+        IdentityState.unavailable,
+      ];
+      final res = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+      );
 
-    final item = res.session.items.firstWhere((i) => i.file.name == files[0].name);
-    expect(item.executionStatus, ExecutionStatus.needsInspection);
-    expect(item.applied, isFalse);
-  });
+      final item = res.session.items.firstWhere(
+        (i) => i.file.name == files[0].name,
+      );
+      expect(item.executionStatus, ExecutionStatus.needsInspection);
+      expect(item.applied, isFalse);
+    },
+  );
 
-  test('needsInspection survives undo and decision edits, and is not re-applied',
-      () async {
+  test(
+    'needsInspection survives undo and decision edits, and is not re-applied',
+    () async {
+      var session = await sessionWithDiscards();
+      gateway.outcomeOverride[files[2].name] = FileOpOutcome.needsInspection;
+
+      final first = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+      );
+      session = first.session;
+      final idx = session.items.indexWhere((i) => i.file.name == files[2].name);
+      expect(
+        session.items[idx].executionStatus,
+        ExecutionStatus.needsInspection,
+      );
+
+      // Editing the decision must not reset it to pending.
+      session = await engine.cycleGalleryItem(session, idx); // discard -> keep
+      expect(
+        session.items[idx].executionStatus,
+        ExecutionStatus.needsInspection,
+      );
+
+      // Undo must not reset it either.
+      session = (await engine.undo(session)).session;
+      expect(
+        session.items[idx].executionStatus,
+        ExecutionStatus.needsInspection,
+      );
+
+      // A second apply must leave it alone.
+      gateway.calls.clear();
+      await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+      );
+      expect(gateway.calls.where((c) => c.endsWith(files[2].name)), isEmpty);
+    },
+  );
+
+  test(
+    'access lost on verify reports Reconnect without touching the file',
+    () async {
+      final session = await sessionWithDiscards();
+      gateway.identityOverride[files[3].name] = IdentityState.accessLost;
+
+      final res = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+      );
+      final outcome = res.summary.outcomes.firstWhere(
+        (o) => o.fileName == files[3].name,
+      );
+      expect(outcome.status, ExecutionStatus.failed);
+      expect(outcome.nextStepHint, 'Reconnect');
+      expect(gateway.calls.where((c) => c.endsWith(files[3].name)), isEmpty);
+    },
+  );
+
+  test(
+    'cancel stops before the next item and leaves the rest pending',
+    () async {
+      final session = await sessionWithDiscards();
+      var count = 0;
+      final res = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+        isCancelled: () => count++ >= 2,
+      );
+      expect(res.summary.outcomes, hasLength(2));
+      expect(
+        res.session.items.where(
+          (i) => !i.applied && i.decision == DecisionType.discard,
+        ),
+        hasLength(2),
+      );
+    },
+  );
+
+  test('unavailable discards are excluded from freed bytes and removeItems retires undo', () async {
     var session = await sessionWithDiscards();
-    gateway.outcomeOverride[files[2].name] = FileOpOutcome.needsInspection;
+    final initialBytes = session.pendingDiscardBytes;
+    expect(initialBytes, greaterThan(0));
 
-    final first = await engine.applyChanges(
-      session: session,
-      deletionPreference: DeletionPreference.permanentlyDelete,
-      confirmedPermanentFallbackIds: const {},
-    );
-    session = first.session;
-    final idx = session.items.indexWhere((i) => i.file.name == files[2].name);
-    expect(session.items[idx].executionStatus, ExecutionStatus.needsInspection);
+    gateway.identityOverride[files[0].name] = IdentityState.unavailable;
+    gateway.identityOverride[files[1].name] = IdentityState.unavailable;
+    session = await engine.reconcileOnResume(session);
 
-    // Editing the decision must not reset it to pending.
-    session = await engine.cycleGalleryItem(session, idx); // discard -> keep
-    expect(session.items[idx].executionStatus, ExecutionStatus.needsInspection);
-
-    // Undo must not reset it either.
-    session = (await engine.undo(session)).session;
-    expect(session.items[idx].executionStatus, ExecutionStatus.needsInspection);
-
-    // A second apply must leave it alone.
-    gateway.calls.clear();
-    await engine.applyChanges(
-      session: session,
-      deletionPreference: DeletionPreference.permanentlyDelete,
-      confirmedPermanentFallbackIds: const {},
-    );
-    expect(gateway.calls.where((c) => c.endsWith(files[2].name)), isEmpty);
-  });
-
-  test('access lost on verify reports Reconnect without touching the file',
-      () async {
-    final session = await sessionWithDiscards();
-    gateway.identityOverride[files[3].name] = IdentityState.accessLost;
-
-    final res = await engine.applyChanges(
-      session: session,
-      deletionPreference: DeletionPreference.permanentlyDelete,
-      confirmedPermanentFallbackIds: const {},
-    );
-    final outcome =
-        res.summary.outcomes.firstWhere((o) => o.fileName == files[3].name);
-    expect(outcome.status, ExecutionStatus.failed);
-    expect(outcome.nextStepHint, 'Reconnect');
-    expect(gateway.calls.where((c) => c.endsWith(files[3].name)), isEmpty);
-  });
-
-  test('cancel stops before the next item and leaves the rest pending', () async {
-    final session = await sessionWithDiscards();
-    var count = 0;
-    final res = await engine.applyChanges(
-      session: session,
-      deletionPreference: DeletionPreference.permanentlyDelete,
-      confirmedPermanentFallbackIds: const {},
-      isCancelled: () => count++ >= 2,
-    );
-    expect(res.summary.outcomes, hasLength(2));
+    final unavail = session.items
+        .where((i) => i.executionStatus == ExecutionStatus.unavailable)
+        .toList();
+    expect(unavail, hasLength(2));
+    // Unavailable files must not count in pendingDiscardBytes.
     expect(
-      res.session.items.where((i) => !i.applied && i.decision == DecisionType.discard),
-      hasLength(2),
+      session.pendingDiscardBytes,
+      initialBytes - files[0].sizeBytes - files[1].sizeBytes,
     );
+
+    final afterRemove = await engine.removeItems(
+      session,
+      unavail.map((i) => i.itemId),
+    );
+    expect(afterRemove.items, hasLength(2));
+    expect(afterRemove.activeUndoCount, 2);
   });
+
+  test(
+    'relocateUnavailableInFolder restores moved files matched by name and size',
+    () async {
+      var session = await sessionWithDiscards();
+      final target = files[0];
+      gateway.identityOverride[target.name] = IdentityState.unavailable;
+      session = await engine.reconcileOnResume(session);
+      final unavailItem = session.items.firstWhere(
+        (i) => i.file.name == target.name,
+      );
+      expect(unavailItem.executionStatus, ExecutionStatus.unavailable);
+
+      final parentDir = File(target.uri).parent.path;
+      final relocated = await engine.relocateUnavailableInFolder(
+        session: session,
+        itemIds: [unavailItem.itemId],
+        folderUri: parentDir,
+      );
+      expect(relocated.foundCount, 1);
+      final restored = relocated.session.items.firstWhere(
+        (i) => i.itemId == unavailItem.itemId,
+      );
+      expect(restored.executionStatus, ExecutionStatus.pending);
+    },
+  );
+
+  test(
+    'missing destination folder is flagged on resume and bulk retargetable',
+    () async {
+      var session = await db.createSession(
+        id: 's_move',
+        title: 'Moves',
+        subtitle: '',
+        files: files.take(2).toList(),
+      );
+      const missingPreset = QuickMoveFolder(
+        id: 'p_missing',
+        label: 'Deleted Folder',
+        uri: '/nonexistent/folder/path',
+        displayPath: 'Deleted Folder',
+      );
+      for (final item in session.items) {
+        session = await engine.updatePendingDecisionFromFinalReview(
+          session: session,
+          itemId: item.itemId,
+          newDecision: DecisionType.move,
+          movePreset: missingPreset,
+        );
+      }
+
+      session = await engine.reconcileOnResume(session);
+      expect(
+        session.items.every(
+          (i) =>
+              i.executionStatus == ExecutionStatus.failed &&
+              (i.lastError ?? '').toLowerCase().contains('destination'),
+        ),
+        isTrue,
+      );
+
+      final destDir = File(files.last.uri).parent.path;
+      final retargeted = await engine.updateDestinationForItems(
+        session: session,
+        itemIds: session.items.map((i) => i.itemId),
+        destinationUri: destDir,
+        destinationLabel: 'Restored Dest',
+      );
+      expect(
+        retargeted.items.every(
+          (i) =>
+              i.executionStatus == ExecutionStatus.pending &&
+              i.destinationUri == destDir &&
+              i.destinationLabel == 'Restored Dest',
+        ),
+        isTrue,
+      );
+
+      final unmarked = await engine.unmarkItems(
+        retargeted,
+        retargeted.items.map((i) => i.itemId),
+      );
+      expect(
+        unmarked.items.every((i) => i.decision == DecisionType.unmarked),
+        isTrue,
+      );
+    },
+  );
 }
