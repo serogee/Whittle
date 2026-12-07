@@ -36,6 +36,7 @@ class WorkspaceTab {
     required this.title,
     this.sessionId,
     this.folderTabId,
+    this.openerTabId,
   });
 
   static const String homeId = 'workspace_home';
@@ -50,6 +51,7 @@ class WorkspaceTab {
   final String title;
   final String? sessionId;
   final String? folderTabId;
+  final String? openerTabId;
 
   bool get closable => kind != WorkspaceTabKind.home;
 
@@ -59,6 +61,7 @@ class WorkspaceTab {
     title: title ?? this.title,
     sessionId: sessionId,
     folderTabId: folderTabId,
+    openerTabId: openerTabId,
   );
 
   Map<String, dynamic> toJson({FolderTabState? folder}) => {
@@ -67,6 +70,7 @@ class WorkspaceTab {
     'title': title,
     'sessionId': sessionId,
     'folderTabId': folderTabId,
+    'openerTabId': openerTabId,
     if (folder != null) ...{
       'folderUri': folder.currentUri,
       'folderDisplayPath': folder.displayPath,
@@ -321,7 +325,13 @@ class WhittleAppState extends ChangeNotifier {
           final sid = m['sessionId'] as String?;
           if (sid == null || !sessions.any((s) => s.id == sid)) continue;
           workspaceTabs.add(
-            WorkspaceTab(id: id, kind: kind, title: title, sessionId: sid),
+            WorkspaceTab(
+              id: id,
+              kind: kind,
+              title: title,
+              sessionId: sid,
+              openerTabId: m['openerTabId'] as String?,
+            ),
           );
         } else if (kind == WorkspaceTabKind.folder) {
           var folderUri = (m['folderUri'] as String?) ?? '';
@@ -362,10 +372,18 @@ class WhittleAppState extends ChangeNotifier {
               kind: WorkspaceTabKind.folder,
               title: folderTitle,
               folderTabId: folderTabId,
+              openerTabId: m['openerTabId'] as String?,
             ),
           );
         } else {
-          workspaceTabs.add(WorkspaceTab(id: id, kind: kind, title: title));
+          workspaceTabs.add(
+            WorkspaceTab(
+              id: id,
+              kind: kind,
+              title: title,
+              openerTabId: m['openerTabId'] as String?,
+            ),
+          );
         }
       }
 
@@ -513,6 +531,8 @@ class WhittleAppState extends ChangeNotifier {
       return WorkspaceTab.home;
     }
 
+    final openerId = activeWorkspaceTabId;
+
     // Singleton workspace tabs focus the existing tab when already open.
     if (kind == WorkspaceTabKind.groupCleanup ||
         kind == WorkspaceTabKind.sessions ||
@@ -536,6 +556,7 @@ class WhittleAppState extends ChangeNotifier {
         id: 'ws_${kind.name}_${DateTime.now().microsecondsSinceEpoch}',
         kind: kind,
         title: label,
+        openerTabId: openerId,
       );
       workspaceTabs.add(tab);
       activeWorkspaceTabId = tab.id;
@@ -565,6 +586,7 @@ class WhittleAppState extends ChangeNotifier {
         kind: WorkspaceTabKind.review,
         title: title ?? 'Review',
         sessionId: sessionId,
+        openerTabId: openerId,
       );
       workspaceTabs.add(tab);
       activeWorkspaceTabId = tab.id;
@@ -614,6 +636,7 @@ class WhittleAppState extends ChangeNotifier {
       kind: WorkspaceTabKind.folder,
       title: folderState.title,
       folderTabId: folderState.id,
+      openerTabId: openerId,
     );
     workspaceTabs.add(wsTab);
     activeWorkspaceTabId = wsTab.id;
@@ -636,6 +659,20 @@ class WhittleAppState extends ChangeNotifier {
     unawaited(_persistWorkspaceTabs());
   }
 
+  bool hasOpenReviewTab(String sessionId) => workspaceTabs.any(
+    (t) => t.kind == WorkspaceTabKind.review && t.sessionId == sessionId,
+  );
+
+  void closeWorkspaceTabsForSession(String sessionId) {
+    final matchingIds = [
+      for (final t in workspaceTabs)
+        if (t.kind == WorkspaceTabKind.review && t.sessionId == sessionId) t.id,
+    ];
+    for (final id in matchingIds) {
+      closeWorkspaceTab(id);
+    }
+  }
+
   void closeWorkspaceTab(String tabId) {
     final idx = workspaceTabs.indexWhere((t) => t.id == tabId);
     if (idx <= 0) return; // Home (index 0) is permanent and never closable.
@@ -653,8 +690,11 @@ class WhittleAppState extends ChangeNotifier {
       }
     }
     if (activeWorkspaceTabId == tabId) {
+      final opener = removed.openerTabId == null
+          ? null
+          : workspaceTabs.where((t) => t.id == removed.openerTabId).firstOrNull;
       final fallbackIdx = (idx - 1).clamp(0, workspaceTabs.length - 1);
-      final next = workspaceTabs[fallbackIdx];
+      final next = opener ?? workspaceTabs[fallbackIdx];
       activeWorkspaceTabId = next.id;
       if (next.kind == WorkspaceTabKind.folder && next.folderTabId != null) {
         final fIdx = folderTabs.indexWhere((f) => f.id == next.folderTabId);
@@ -933,6 +973,7 @@ class WhittleAppState extends ChangeNotifier {
 
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);
+    closeWorkspaceTabsForSession(sessionId);
     await refreshSessions();
   }
 

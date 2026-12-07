@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../data/storage_gateway.dart';
 import '../domain/models/file_entry.dart';
 import '../design/design.dart';
+import 'tab_visibility.dart';
 
 /// Modular preview surface decoupled from browsing/review/deletion logic.
 /// Corrupted, unreadable, or unsupported files gracefully fall back to a
@@ -45,11 +46,21 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   bool _loading = true;
   bool _decodeFailed = false;
   VideoPlayerController? _videoController;
+  FileMetadata? _lazyMeta;
 
   @override
   void initState() {
     super.initState();
     _loadPreview();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!AppTabVisibility.isActiveOf(context) &&
+        _videoController?.value.isPlaying == true) {
+      _videoController!.pause();
+    }
   }
 
   @override
@@ -81,6 +92,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       _textContent = '';
       _nextTextOffset = 0;
       _hasMoreText = false;
+      _lazyMeta = null;
     });
 
     if (!widget.file.isAccessible) {
@@ -116,6 +128,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
           await _initVideo();
         case PreviewCapability.metadataCard:
           if (mounted) setState(() => _loading = false);
+          await _loadMetadataIfNeeded();
       }
     } catch (_) {
       if (!mounted) return;
@@ -123,6 +136,24 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
         _decodeFailed = true;
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMetadataIfNeeded() async {
+    final f = widget.file;
+    final needsDuration =
+        (f.category == FileCategory.audio ||
+            f.category == FileCategory.videos) &&
+        (f.durationMs == null || f.durationMs! <= 0);
+    final needsApkMeta =
+        f.category == FileCategory.appPackages &&
+        (f.extraMeta == null || f.extraMeta!.isEmpty);
+    if (!needsDuration && !needsApkMeta) return;
+    final meta = await widget.gateway.loadFileMetadata(f);
+    if (!mounted || widget.file.uri != f.uri) return;
+    if (meta.durationMs != null ||
+        (meta.extraMeta != null && meta.extraMeta!.isNotEmpty)) {
+      setState(() => _lazyMeta = meta);
     }
   }
 
@@ -202,6 +233,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     if (!widget.file.isAccessible || _decodeFailed) {
       return _MetadataFallbackCard(
         file: widget.file,
+        lazyMeta: _lazyMeta,
         reason: !widget.file.isAccessible
             ? "Whittle can't open this file. Choose its folder in "
                   'Settings, or open it in another app.'
@@ -222,6 +254,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       case PreviewCapability.metadataCard:
         return _MetadataFallbackCard(
           file: widget.file,
+          lazyMeta: _lazyMeta,
           onOpenWith: widget.onOpenWith,
         );
     }
@@ -476,23 +509,33 @@ class _Tag extends StatelessWidget {
 class _MetadataFallbackCard extends StatelessWidget {
   const _MetadataFallbackCard({
     required this.file,
+    this.lazyMeta,
     this.reason,
     this.onOpenWith,
   });
 
   final FileEntry file;
+  final FileMetadata? lazyMeta;
   final String? reason;
   final VoidCallback? onOpenWith;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final durationMs = lazyMeta?.durationMs ?? file.durationMs;
+    final extraMeta = lazyMeta?.extraMeta ?? file.extraMeta;
     final facts = [
       file.category.label,
       formatBytes(file.sizeBytes),
-      if (file.durationMs != null && file.durationMs! > 0)
-        formatDurationMs(file.durationMs!),
+      if (durationMs != null && durationMs > 0) formatDurationMs(durationMs),
       formatShortDate(file.modifiedAt),
+    ].join(', ');
+    final appSummary = [
+      if (extraMeta?['appLabel']?.isNotEmpty == true) extraMeta!['appLabel']!,
+      if (extraMeta?['versionName']?.isNotEmpty == true)
+        'v${extraMeta!['versionName']}',
+      if (extraMeta?['packageName']?.isNotEmpty == true)
+        extraMeta!['packageName']!,
     ].join(', ');
     return Center(
       child: SingleChildScrollView(
@@ -515,6 +558,14 @@ class _MetadataFallbackCard extends StatelessWidget {
               textAlign: TextAlign.center,
               style: WType.body.copyWith(color: c.inkMuted),
             ),
+            if (appSummary.isNotEmpty) ...[
+              const SizedBox(height: WSpace.xxs),
+              Text(
+                appSummary,
+                textAlign: TextAlign.center,
+                style: WType.caption.copyWith(color: c.inkMuted),
+              ),
+            ],
             if (file.safetyWarning != SafetyWarningLevel.none) ...[
               const SizedBox(height: WSpace.md),
               _SafetyBanner(level: file.safetyWarning),
