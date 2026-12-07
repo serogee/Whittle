@@ -479,6 +479,8 @@ class CleanupSession {
     this.sourceKind,
     this.sourceLabel,
     this.activeReviewMs = 0,
+    this.appliedReviewMs = 0,
+    this.completedCounted = false,
   });
 
   final String id;
@@ -494,6 +496,8 @@ class CleanupSession {
   final String? sourceKind;
   final String? sourceLabel;
   final int activeReviewMs;
+  final int appliedReviewMs;
+  final bool completedCounted;
 
   List<SessionItem> get pendingMoves => items
       .where((i) => !i.applied && i.decision == DecisionType.move)
@@ -542,6 +546,8 @@ class CleanupSession {
     String? sourceKind,
     String? sourceLabel,
     int? activeReviewMs,
+    int? appliedReviewMs,
+    bool? completedCounted,
   }) {
     return CleanupSession(
       id: id ?? this.id,
@@ -557,6 +563,8 @@ class CleanupSession {
       sourceKind: sourceKind ?? this.sourceKind,
       sourceLabel: sourceLabel ?? this.sourceLabel,
       activeReviewMs: activeReviewMs ?? this.activeReviewMs,
+      appliedReviewMs: appliedReviewMs ?? this.appliedReviewMs,
+      completedCounted: completedCounted ?? this.completedCounted,
     );
   }
 }

@@ -129,6 +129,64 @@ String localDayKey(DateTime dt) {
   return '$y-$m-$d';
 }
 
+/// Calendar month key (`YYYY-MM`) in local time for persistent monthly charts.
+String localMonthKey(DateTime dt) {
+  final local = dt.toLocal();
+  final y = local.year.toString().padLeft(4, '0');
+  final m = local.month.toString().padLeft(2, '0');
+  return '$y-$m';
+}
+
+/// Formats a folder URI (plain path or Android SAF `content://` tree URI) into
+/// a readable display path so breadcrumbs never expose raw `content://` strings.
+String formatFolderDisplayPath(
+  String uri, {
+  String? fallbackLabel,
+  String storageRoot = '/storage/emulated/0',
+}) {
+  final trimmed = uri.trim();
+  if (trimmed.isEmpty) return fallbackLabel ?? 'Internal Storage';
+  if (trimmed.startsWith('content://')) {
+    final decoded = Uri.decodeFull(trimmed);
+    final treeIdx = decoded.indexOf('/tree/');
+    if (treeIdx >= 0) {
+      var docId = decoded.substring(treeIdx + '/tree/'.length);
+      final docIdx = docId.indexOf('/document/');
+      if (docIdx >= 0) docId = docId.substring(0, docIdx);
+      final qIdx = docId.indexOf('?');
+      if (qIdx >= 0) docId = docId.substring(0, qIdx);
+      if (docId.startsWith('primary:')) {
+        final rel = docId
+            .substring('primary:'.length)
+            .replaceAll(RegExp(r'^/+|/+$'), '');
+        return rel.isEmpty ? 'Internal Storage' : 'Internal Storage/$rel';
+      }
+      if (docId.contains(':')) {
+        final formatted = docId
+            .replaceFirst(':', '/')
+            .replaceAll(RegExp(r'/+$'), '');
+        if (formatted.isNotEmpty) return formatted;
+      }
+    }
+    if (fallbackLabel != null && fallbackLabel.trim().isNotEmpty) {
+      return fallbackLabel.trim();
+    }
+    return folderBucketName(decoded);
+  }
+  final norm = trimmed.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  final normRoot = storageRoot
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'/+$'), '');
+  if (normRoot.isNotEmpty && norm.toLowerCase() == normRoot.toLowerCase()) {
+    return 'Internal Storage';
+  }
+  if (normRoot.isNotEmpty &&
+      norm.toLowerCase().startsWith('${normRoot.toLowerCase()}/')) {
+    return 'Internal Storage/${norm.substring(normRoot.length + 1)}';
+  }
+  return norm;
+}
+
 @immutable
 class HistoryItem {
   const HistoryItem({
@@ -142,6 +200,7 @@ class HistoryItem {
     this.deletionMode,
     this.destinationLabel,
     this.destinationUri,
+    this.destinationDisplayPath,
     required this.succeeded,
     this.errorMessage,
   });
@@ -156,6 +215,7 @@ class HistoryItem {
   final DeletionMode? deletionMode;
   final String? destinationLabel;
   final String? destinationUri;
+  final String? destinationDisplayPath;
   final bool succeeded;
   final String? errorMessage;
 }
@@ -179,6 +239,7 @@ class HistoryBatch {
     required this.freedBytes,
     required this.movedBytes,
     required this.isDuplicateBatch,
+    this.sessionCompleted = true,
     this.items = const [],
   });
 
@@ -198,6 +259,7 @@ class HistoryBatch {
   final int freedBytes;
   final int movedBytes;
   final bool isDuplicateBatch;
+  final bool sessionCompleted;
   final List<HistoryItem> items;
 
   int get appliedCount => discardedCount + movedCount + keptCount;
@@ -209,7 +271,7 @@ class HistoryBatch {
     return BatchDeletionMode.none;
   }
 
-  HistoryBatch copyWith({List<HistoryItem>? items}) {
+  HistoryBatch copyWith({List<HistoryItem>? items, bool? sessionCompleted}) {
     return HistoryBatch(
       id: id,
       sessionId: sessionId,
@@ -227,6 +289,7 @@ class HistoryBatch {
       freedBytes: freedBytes,
       movedBytes: movedBytes,
       isDuplicateBatch: isDuplicateBatch,
+      sessionCompleted: sessionCompleted ?? this.sessionCompleted,
       items: items ?? this.items,
     );
   }
@@ -251,6 +314,8 @@ class LifetimeStatsSnapshot {
     this.categoryFreedBytes = const {},
     this.folderFreedBytes = const {},
     this.destinationMoveCounts = const {},
+    this.monthlyFreedBytes = const {},
+    this.monthlyFilesSorted = const {},
   });
 
   final int freedBytes;
@@ -269,6 +334,8 @@ class LifetimeStatsSnapshot {
   final Map<String, int> categoryFreedBytes;
   final Map<String, int> folderFreedBytes;
   final Map<String, int> destinationMoveCounts;
+  final Map<String, int> monthlyFreedBytes;
+  final Map<String, int> monthlyFilesSorted;
 
   bool get isEmpty => filesSorted == 0 && sessionsCompleted == 0;
 }
