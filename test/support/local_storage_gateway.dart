@@ -513,6 +513,34 @@ class LocalTestStorageGateway extends StorageGateway {
   String get internalStorageRoot => _rootDir.path;
 
   @override
+  Future<Map<String, ({int totalBytes, int itemCount})>> measureFolderSizes(
+    List<String> folderPaths,
+  ) async {
+    final out = <String, ({int totalBytes, int itemCount})>{};
+    for (final folderPath in folderPaths) {
+      final dir = Directory(folderPath);
+      if (!await dir.exists()) continue;
+      var bytes = 0;
+      var count = 0;
+      try {
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (p.basename(entity.path).startsWith('.')) continue;
+          if (entity is File) {
+            count++;
+            final sz = await entity.length();
+            if (sz > 0) bytes += sz;
+          }
+        }
+      } catch (_) {}
+      out[folderPath] = (totalBytes: bytes, itemCount: count);
+    }
+    return out;
+  }
+
+  @override
   Future<AccessStatus> getAccessStatus() async {
     await initialize();
     final locs = await listAccessibleLocations();

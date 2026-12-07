@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -6,6 +8,7 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
+import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../review/review_screen.dart';
@@ -13,8 +16,9 @@ import '../shell/app_shell.dart';
 import 'file_preview_screen.dart';
 
 /// Tabbed file browser with All Files Access gate, interactive folder-only
-/// breadcrumbs, List view with folder child counts, compact 4-column Grid
-/// view, multi-select Copy/Move/Rename, and persistent 6-icon bottom toolbar.
+/// breadcrumbs, Compact/Detailed/Grid/Gallery views with fast folder sizes,
+/// multi-token and recursive search, multi-select Copy/Move/Rename, and a
+/// persistent 6-icon bottom toolbar.
 class FilesScreen extends StatefulWidget {
   const FilesScreen({
     super.key,
@@ -34,6 +38,15 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   final TextEditingController _search = TextEditingController();
   bool _searching = false;
   bool _requestingAccess = false;
+  FilesSearchScope _searchScope = FilesSearchScope.thisFolder;
+  bool _searchRegex = false;
+  FileCategory? _searchCategory;
+  int _searchMinBytes = 0;
+  Timer? _searchDebounce;
+  int _searchGen = 0;
+  bool _searchRunning = false;
+  List<FileEntry> _indexedSearchResults = const [];
+  String? _lastIndexedTabUri;
 
   @override
   void initState() {
@@ -44,6 +57,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _searchDebounce?.cancel();
     for (final c in _scroll.values) {
       c.dispose();
     }
@@ -122,6 +136,21 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       );
     }
 
+    if (tab != null &&
+        _isIndexedSearch &&
+        _lastIndexedTabUri != tab.currentUri) {
+      _lastIndexedTabUri = tab.currentUri;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scheduleIndexedSearch(state, tab, immediate: true);
+      });
+    }
+
+    final matcher = tab == null
+        ? SearchMatcher.empty
+        : _activeMatcher(tab.searchQuery);
+    final visibleEntries = tab == null ? const <FileEntry>[] : _visible(tab);
+    final visibleFileCount = visibleEntries.where((e) => !e.isDirectory).length;
+
     // Back leaves selection, then search, then walks up the folder history.
     final inSubfolder = tab != null && tab.history.isNotEmpty;
     final canLeave = !selecting && !_searching && !inSubfolder;
@@ -152,11 +181,13 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
             : tab == null
             ? null
             : _FilesBottomToolbar(
-                isGridView: tab.isGridView,
+                viewMode: tab.viewMode,
                 onSearch: () => setState(() => _searching = true),
-                onToggleView: () => state.toggleTabViewMode(tabIdx),
+                onOpenViewMenu: () =>
+                    _openViewModeSheet(context, state, tab, tabIdx),
                 onAdd: () => _openAddSheet(context, state, tab, tabIdx),
-                onRefresh: () => state.loadTabEntries(tabIdx),
+                onRefresh: () =>
+                    state.loadTabEntries(tabIdx, forceMetrics: true),
                 onSort: () => _openSortSheet(context, state, tab, tabIdx),
                 onClean: () => _cleanFolder(context, state, tab),
               ),
@@ -172,14 +203,85 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                   onClose: () => state.clearTabSelection(tabIdx),
                   onSelectAll: () => _selectAll(state, tab, tabIdx),
                 )
-              else if (_searching && tab != null)
+              else if (_searching && tab != null) ...[
                 _SearchBar(
                   controller: _search,
-                  hint: 'Search in ${tab.title}',
-                  onChanged: (v) => state.setTabSearch(tabIdx, v),
+                  hint: _searchHint(tab),
+                  regexEnabled: _searchRegex,
+                  hasRegexError: matcher.hasError,
+                  onToggleRegex: () {
+                    setState(() => _searchRegex = !_searchRegex);
+                    _scheduleIndexedSearch(state, tab, immediate: true);
+                  },
+                  onChanged: (v) {
+                    state.setTabSearch(tabIdx, v);
+                    _scheduleIndexedSearch(state, tab);
+                  },
                   onClose: () => _closeSearch(state, tabIdx),
-                )
-              else ...[
+                ),
+                if (matcher.hasError)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      WSpace.gutter,
+                      0,
+                      WSpace.gutter,
+                      WSpace.xs,
+                    ),
+                    child: Text(
+                      'Invalid regex: ${matcher.regexError}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.caption.copyWith(color: c.warning),
+                    ),
+                  ),
+                _SearchControlsBar(
+                  scope: _searchScope,
+                  category: _searchCategory,
+                  minBytes: _searchMinBytes,
+                  onSelectScope: (scope) {
+                    if (_searchScope == scope) return;
+                    setState(() {
+                      _searchScope = scope;
+                      _lastIndexedTabUri = tab.currentUri;
+                      if (scope == FilesSearchScope.thisFolder) {
+                        _searchDebounce?.cancel();
+                        _searchGen++;
+                        _searchRunning = false;
+                        _indexedSearchResults = const [];
+                      }
+                    });
+                    if (scope != FilesSearchScope.thisFolder) {
+                      _scheduleIndexedSearch(state, tab, immediate: true);
+                    }
+                  },
+                  onPickCategory: () =>
+                      _openSearchCategorySheet(context, state, tab),
+                  onClearCategory: () {
+                    setState(() => _searchCategory = null);
+                    _scheduleIndexedSearch(state, tab, immediate: true);
+                  },
+                  onPickMinSize: () =>
+                      _openSearchMinSizeSheet(context, state, tab),
+                  onClearMinSize: () {
+                    setState(() => _searchMinBytes = 0);
+                    _scheduleIndexedSearch(state, tab, immediate: true);
+                  },
+                ),
+                if ((_hasActiveSearchQuery(tab) || _hasActiveSearchFilters) &&
+                    !_searchRunning &&
+                    !matcher.hasError &&
+                    visibleFileCount > 0)
+                  _SearchResultsBar(
+                    totalCount: visibleEntries.length,
+                    fileCount: visibleFileCount,
+                    onClean: () => _cleanSearchResults(
+                      context,
+                      state,
+                      tab,
+                      visibleEntries.where((e) => !e.isDirectory).toList(),
+                    ),
+                  ),
+              ] else ...[
                 if (!widget.embeddedInShell)
                   _StandaloneHeader(
                     title: tab?.title ?? 'Files',
@@ -212,8 +314,13 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                         state.navigateTabToBreadcrumb(tabIdx, historyIndex),
                   ),
               ],
-              if (tab != null && tab.isLoading)
-                const WProgressBar(value: null, semanticLabel: 'Opening folder')
+              if ((tab != null && tab.isLoading) || _searchRunning)
+                WProgressBar(
+                  value: null,
+                  semanticLabel: _searchRunning
+                      ? 'Searching files'
+                      : 'Opening folder',
+                )
               else
                 const SizedBox(height: 2),
               Expanded(
@@ -223,7 +330,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                         actionLabel: 'Open storage',
                         onAction: () => state.refreshAccessAndData(),
                       )
-                    : _content(context, state, tab, tabIdx),
+                    : _content(context, state, tab, tabIdx, matcher),
               ),
             ],
           ),
@@ -232,9 +339,90 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     );
   }
 
+  bool get _isIndexedSearch =>
+      _searching && _searchScope != FilesSearchScope.thisFolder;
+
+  bool get _hasActiveSearchFilters =>
+      _searchCategory != null || _searchMinBytes > 0;
+
+  bool _hasActiveSearchQuery(FolderTabState tab) =>
+      tab.searchQuery.trim().isNotEmpty;
+
+  SearchMatcher _activeMatcher(String query) =>
+      SearchMatcher.parse(query, useRegex: _searchRegex);
+
+  String _searchHint(FolderTabState tab) => switch (_searchScope) {
+    FilesSearchScope.thisFolder => 'Search in ${tab.title}',
+    FilesSearchScope.subfolders => 'Search subfolders of ${tab.title}',
+    FilesSearchScope.everywhere => 'Search everywhere',
+  };
+
+  void _scheduleIndexedSearch(
+    WhittleAppState state,
+    FolderTabState tab, {
+    bool immediate = false,
+  }) {
+    _searchDebounce?.cancel();
+    if (!_isIndexedSearch) {
+      if (_searchRunning) setState(() => _searchRunning = false);
+      return;
+    }
+
+    final matcher = _activeMatcher(tab.searchQuery);
+    if (matcher.hasError || (matcher.isEmpty && !_hasActiveSearchFilters)) {
+      _searchGen++;
+      setState(() {
+        _searchRunning = false;
+        _indexedSearchResults = const [];
+      });
+      return;
+    }
+
+    final gen = ++_searchGen;
+    setState(() => _searchRunning = true);
+
+    Future<void> run() async {
+      final results = await state.db.searchLibraryFiles(
+        matcher: matcher,
+        scopeFolderPath: _searchScope == FilesSearchScope.subfolders
+            ? tab.currentUri
+            : null,
+        storageRoot: state.gateway.internalStorageRoot,
+        categories: _searchCategory == null ? null : {_searchCategory!},
+        minBytes: _searchMinBytes,
+        limit: 250,
+      );
+      if (!mounted || gen != _searchGen) return;
+      setState(() {
+        _indexedSearchResults = results;
+        _searchRunning = false;
+      });
+    }
+
+    if (immediate) {
+      unawaited(run());
+    } else {
+      _searchDebounce = Timer(
+        const Duration(milliseconds: 140),
+        () => unawaited(run()),
+      );
+    }
+  }
+
   void _closeSearch(WhittleAppState state, int tabIdx) {
+    _searchDebounce?.cancel();
+    _searchGen++;
     if (tabIdx >= 0) state.setTabSearch(tabIdx, '');
-    setState(() => _searching = false);
+    setState(() {
+      _searching = false;
+      _searchScope = FilesSearchScope.thisFolder;
+      _searchRegex = false;
+      _searchCategory = null;
+      _searchMinBytes = 0;
+      _searchRunning = false;
+      _indexedSearchResults = const [];
+      _lastIndexedTabUri = null;
+    });
   }
 
   void _selectAll(WhittleAppState state, FolderTabState tab, int tabIdx) {
@@ -259,10 +447,37 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   }
 
   List<FileEntry> _visible(FolderTabState tab) {
-    final q = tab.searchQuery.trim().toLowerCase();
-    return q.isEmpty
-        ? tab.entries
-        : tab.entries.where((e) => e.name.toLowerCase().contains(q)).toList();
+    if (_isIndexedSearch) return _indexedSearchResults;
+    final matcher = _activeMatcher(tab.searchQuery);
+    if (!_searching && matcher.isEmpty) return tab.entries;
+    if (matcher.hasError) return const [];
+    if (matcher.isEmpty && !_hasActiveSearchFilters) return tab.entries;
+
+    final matches = <FileEntry>[];
+    for (final e in tab.entries) {
+      if (!matcher.isEmpty && !matcher.matches(e.name)) continue;
+      if (_searchCategory != null &&
+          (e.isDirectory || e.category != _searchCategory)) {
+        continue;
+      }
+      if (_searchMinBytes > 0 &&
+          (e.isDirectory || e.sizeBytes < _searchMinBytes)) {
+        continue;
+      }
+      matches.add(e);
+    }
+    if (!matcher.isEmpty && matches.length > 1) {
+      final scores = <String, int>{
+        for (final e in matches) e.uri: matcher.relevanceScore(e.name),
+      };
+      matches.sort((a, b) {
+        final byScore = (scores[b.uri] ?? 0).compareTo(scores[a.uri] ?? 0);
+        if (byScore != 0) return byScore;
+        if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    }
+    return matches;
   }
 
   Widget _content(
@@ -270,22 +485,44 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     WhittleAppState state,
     FolderTabState tab,
     int tabIdx,
+    SearchMatcher matcher,
   ) {
     final c = WColors.of(context);
     if (tab.isLoading && tab.entries.isEmpty) return const SizedBox.shrink();
-    if (tab.loadError != null) {
+    if (tab.loadError != null && !_isIndexedSearch) {
       return WEmptyState(
         message: "This folder couldn't be opened. ${tab.loadError}",
         actionLabel: 'Try again',
-        onAction: () => state.loadTabEntries(tabIdx),
+        onAction: () => state.loadTabEntries(tabIdx, forceMetrics: true),
+      );
+    }
+    if (_isIndexedSearch &&
+        !_searchRunning &&
+        matcher.isEmpty &&
+        !_hasActiveSearchFilters) {
+      return WEmptyState(
+        message: _searchScope == FilesSearchScope.subfolders
+            ? 'Type to search inside ${tab.title} and its subfolders.'
+            : 'Type to search all indexed files on your phone.',
+      );
+    }
+    if (_searching && matcher.hasError) {
+      return const WEmptyState(
+        message: 'Check the regular expression pattern above.',
       );
     }
     final visible = _visible(tab);
     if (visible.isEmpty) {
+      if (_searchRunning) return const SizedBox.shrink();
+      final queryText = tab.searchQuery.trim();
       return WEmptyState(
-        message: tab.searchQuery.isEmpty
+        message: queryText.isEmpty && !_hasActiveSearchFilters
             ? '${tab.title} is empty.'
-            : 'Nothing called "${tab.searchQuery}" here.',
+            : queryText.isEmpty
+            ? 'No files match those filters.'
+            : _searchScope == FilesSearchScope.thisFolder
+            ? 'Nothing called "$queryText" here.'
+            : 'No indexed files match "$queryText".',
       );
     }
     final selecting = tab.selectedUris.isNotEmpty;
@@ -323,7 +560,9 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
 
     void longPress(FileEntry e) => state.toggleTabSelection(tabIdx, e.uri);
 
-    if (tab.isGridView) {
+    final activeHighlight = _searching && !matcher.isEmpty ? matcher : null;
+
+    if (tab.viewMode == FolderViewMode.grid && !_isIndexedSearch) {
       return CustomScrollView(
         controller: ctrl,
         slivers: [
@@ -345,6 +584,10 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
               itemBuilder: (_, i) => _GridTile(
                 entry: visible[i],
                 gateway: state.gateway,
+                folderMetrics: visible[i].isDirectory
+                    ? state.cachedFolderMetrics(visible[i])
+                    : null,
+                highlightMatcher: activeHighlight,
                 selected: tab.selectedUris.contains(visible[i].uri),
                 selecting: selecting,
                 onTap: () => tap(visible[i]),
@@ -357,15 +600,64 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       );
     }
 
+    if (tab.viewMode == FolderViewMode.gallery && !_isIndexedSearch) {
+      return CustomScrollView(
+        controller: ctrl,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              WSpace.gutter,
+              WSpace.xs,
+              WSpace.gutter,
+              0,
+            ),
+            sliver: SliverGrid.builder(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: WSpace.sm,
+                crossAxisSpacing: WSpace.sm,
+                childAspectRatio: 0.84,
+              ),
+              itemCount: visible.length,
+              itemBuilder: (_, i) => _GalleryTile(
+                entry: visible[i],
+                gateway: state.gateway,
+                folderMetrics: visible[i].isDirectory
+                    ? state.cachedFolderMetrics(visible[i])
+                    : null,
+                highlightMatcher: activeHighlight,
+                selected: tab.selectedUris.contains(visible[i].uri),
+                selecting: selecting,
+                onTap: () => tap(visible[i]),
+                onLongPress: () => longPress(visible[i]),
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(child: footer),
+        ],
+      );
+    }
+
+    final detailed = tab.viewMode == FolderViewMode.detailed;
+    final storageRoot = state.gateway.internalStorageRoot;
     return ListView.builder(
       controller: ctrl,
       itemCount: visible.length + 1,
       itemBuilder: (_, i) {
         if (i == visible.length) return footer;
         final e = visible[i];
+        String? searchSubtitle;
+        if (_isIndexedSearch) {
+          final folderLabel = _displayRelativeFolder(e.parentPath, storageRoot);
+          searchSubtitle = '$folderLabel | ${formatShortDate(e.modifiedAt)}';
+        }
         return _EntryRow(
           entry: e,
           gateway: state.gateway,
+          detailed: detailed,
+          folderMetrics: e.isDirectory ? state.cachedFolderMetrics(e) : null,
+          highlightMatcher: activeHighlight,
+          overrideSubtitle: searchSubtitle,
           selected: tab.selectedUris.contains(e.uri),
           selecting: selecting,
           onTap: () => tap(e),
@@ -376,6 +668,156 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   }
 
   // ------------------------------------------------------------ actions
+
+  Future<void> _openViewModeSheet(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+    int tabIdx,
+  ) async {
+    final c = WColors.of(context);
+    final picked = await showWBottomSheet<FolderViewMode>(
+      context: context,
+      title: 'View mode',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final mode in FolderViewMode.values)
+            WListRow(
+              leading: WRowIcon(_viewModeIcon(mode)),
+              title: mode.label,
+              subtitle: mode.subtitle,
+              trailing: tab.viewMode == mode
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(mode),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) {
+      state.setTabViewMode(tabIdx, picked);
+    }
+  }
+
+  Future<void> _openSearchCategorySheet(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+  ) async {
+    final c = WColors.of(context);
+    const allSentinel = '__all__';
+    final picked = await showWBottomSheet<Object?>(
+      context: context,
+      title: 'File type',
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          WListRow(
+            title: 'All types',
+            trailing: _searchCategory == null
+                ? Icon(Symbols.check_rounded, color: c.ink)
+                : null,
+            onTap: () => Navigator.of(ctx).pop(allSentinel),
+          ),
+          for (final cat in FileCategory.values)
+            WListRow(
+              title: cat.label,
+              trailing: _searchCategory == cat
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(cat),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || picked == null) return;
+    setState(() {
+      _searchCategory = picked == allSentinel ? null : picked as FileCategory;
+    });
+    _scheduleIndexedSearch(state, tab, immediate: true);
+  }
+
+  Future<void> _openSearchMinSizeSheet(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+  ) async {
+    final c = WColors.of(context);
+    const options = <(String, int)>[
+      ('Any size', 0),
+      ('1 MB+', 1024 * 1024),
+      ('10 MB+', 10 * 1024 * 1024),
+      ('50 MB+', 50 * 1024 * 1024),
+    ];
+    final picked = await showWBottomSheet<int>(
+      context: context,
+      title: 'Minimum size',
+      scrollable: false,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (label, bytes) in options)
+            WListRow(
+              title: label,
+              trailing: _searchMinBytes == bytes
+                  ? Icon(Symbols.check_rounded, color: c.ink)
+                  : null,
+              onTap: () => Navigator.of(ctx).pop(bytes),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _searchMinBytes = picked);
+    _scheduleIndexedSearch(state, tab, immediate: true);
+  }
+
+  Future<void> _cleanSearchResults(
+    BuildContext context,
+    WhittleAppState state,
+    FolderTabState tab,
+    List<FileEntry> files,
+  ) async {
+    if (files.isEmpty) return;
+    final queryLabel = tab.searchQuery.trim();
+    final sessionTitle = queryLabel.isEmpty
+        ? '${tab.title} matches'
+        : 'Search: $queryLabel';
+    final session = await state.createSession(
+      title: sessionTitle,
+      subtitle:
+          '${files.length} matching ${files.length == 1 ? 'file' : 'files'}',
+      files: files,
+      originTabId: tab.id,
+      recursive: _searchScope != FilesSearchScope.thisFolder,
+      sourceKind: CleanupSourceKind.files,
+      sourceLabel: 'Files search',
+    );
+    if (!context.mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ReviewScreen(sessionId: session.id),
+      ),
+    );
+    state.restoreTabById(tab.id);
+    await state.refreshSessions();
+    await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
+    if (mounted && _isIndexedSearch) {
+      _scheduleIndexedSearch(state, tab, immediate: true);
+    }
+  }
+
+  List<FileEntry> _selectedEntriesFor(FolderTabState tab) {
+    final pool = <String, FileEntry>{
+      for (final e in tab.entries) e.uri: e,
+      for (final e in _indexedSearchResults) e.uri: e,
+    };
+    return [
+      for (final uri in tab.selectedUris)
+        if (pool[uri] != null) pool[uri]!,
+    ];
+  }
 
   Future<void> _tabMenu(
     BuildContext context,
@@ -463,7 +905,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         final name = await _askName(context, 'New folder', '');
         if (name == null) return;
         final res = await state.gateway.createFolder(tab.currentUri, name);
-        await state.loadTabEntries(tabIdx);
+        state.invalidateFolderMetrics(tab.currentUri);
+        await state.loadTabEntries(tabIdx, forceMetrics: true);
         if (context.mounted && !res.isSuccess) {
           showWSnackbar(context, res.message ?? "Couldn't create the folder.");
         }
@@ -606,8 +1049,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     WhittleAppState state,
     FolderTabState tab,
   ) async {
-    final files = tab.entries
-        .where((e) => tab.selectedUris.contains(e.uri) && !e.isDirectory)
+    final files = _selectedEntriesFor(tab)
+        .where((e) => !e.isDirectory)
         .toList();
     if (files.isEmpty) {
       showWSnackbar(context, 'Select files to clean. Folders are skipped.');
@@ -650,14 +1093,13 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     WhittleAppState state,
     FolderTabState tab,
   ) async {
-    final entry = tab.entries.firstWhere(
-      (e) => e.uri == tab.selectedUris.first,
-    );
+    final entry = _selectedEntriesFor(tab).first;
     final name = await _askName(context, 'Rename', entry.name);
     if (name == null || name == entry.name) return;
     final res = await state.gateway.renameEntry(entry, name);
     state.clearTabSelection(state.activeTabIndex);
-    await state.loadTabEntries(state.activeTabIndex);
+    state.invalidateFolderMetrics(tab.currentUri);
+    await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
     if (context.mounted && !res.isSuccess) {
       showWSnackbar(context, res.message ?? "Couldn't rename it.");
     }
@@ -707,8 +1149,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     );
     if (dest == null || !context.mounted) return;
 
-    final entries = source.entries
-        .where((e) => source.selectedUris.contains(e.uri) && !e.isDirectory)
+    final entries = _selectedEntriesFor(source)
+        .where((e) => !e.isDirectory)
         .toList();
     var done = 0;
     ConflictStrategy? forAll;
@@ -729,8 +1171,10 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     }
 
     state.clearTabSelection(state.activeTabIndex);
+    state.invalidateFolderMetrics(source.currentUri);
+    state.invalidateFolderMetrics(dest);
     for (var i = 0; i < state.folderTabs.length; i++) {
-      await state.loadTabEntries(i);
+      await state.loadTabEntries(i, forceMetrics: true);
     }
     if (context.mounted) {
       final verb = isMove ? 'Moved' : 'Copied';
@@ -1143,20 +1587,44 @@ class _BreadcrumbBar extends StatelessWidget {
   }
 }
 
+IconData _viewModeIcon(FolderViewMode mode) => switch (mode) {
+  FolderViewMode.compact => Symbols.view_list_rounded,
+  FolderViewMode.detailed => Symbols.view_agenda_rounded,
+  FolderViewMode.grid => Symbols.grid_view_rounded,
+  FolderViewMode.gallery => Symbols.window_rounded,
+};
+
+String _displayRelativeFolder(String rawPath, String storageRoot) {
+  var s = rawPath.replaceAll('\\', '/').trim();
+  final normRoot = storageRoot
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'/+$'), '');
+  if (normRoot.isNotEmpty &&
+      s.toLowerCase().startsWith(normRoot.toLowerCase())) {
+    s = s.substring(normRoot.length);
+  }
+  s = s.replaceAll(RegExp(r'^/+|/+$'), '');
+  if (s.toLowerCase() == 'internal storage') return 'Internal Storage';
+  if (s.toLowerCase().startsWith('internal storage/')) {
+    s = s.substring('internal storage/'.length);
+  }
+  return s.isEmpty ? 'Internal Storage' : s;
+}
+
 class _FilesBottomToolbar extends StatelessWidget {
   const _FilesBottomToolbar({
-    required this.isGridView,
+    required this.viewMode,
     required this.onSearch,
-    required this.onToggleView,
+    required this.onOpenViewMenu,
     required this.onAdd,
     required this.onRefresh,
     required this.onSort,
     required this.onClean,
   });
 
-  final bool isGridView;
+  final FolderViewMode viewMode;
   final VoidCallback onSearch;
-  final VoidCallback onToggleView;
+  final VoidCallback onOpenViewMenu;
   final VoidCallback onAdd;
   final VoidCallback onRefresh;
   final VoidCallback onSort;
@@ -1183,11 +1651,9 @@ class _FilesBottomToolbar extends StatelessWidget {
                 onPressed: onSearch,
               ),
               WIconButton(
-                icon: isGridView
-                    ? Symbols.view_list_rounded
-                    : Symbols.grid_view_rounded,
-                tooltip: isGridView ? 'List view' : '4-column grid',
-                onPressed: onToggleView,
+                icon: _viewModeIcon(viewMode),
+                tooltip: 'View mode',
+                onPressed: onOpenViewMenu,
               ),
               WIconButton(
                 icon: Symbols.add_rounded,
@@ -1221,20 +1687,41 @@ class _SearchBar extends StatelessWidget {
   const _SearchBar({
     required this.controller,
     required this.hint,
+    required this.regexEnabled,
+    required this.hasRegexError,
+    required this.onToggleRegex,
     required this.onChanged,
     required this.onClose,
   });
 
   final TextEditingController controller;
   final String hint;
+  final bool regexEnabled;
+  final bool hasRegexError;
+  final VoidCallback onToggleRegex;
   final ValueChanged<String> onChanged;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final regexBg = hasRegexError
+        ? c.warningTint
+        : regexEnabled
+        ? c.ink
+        : c.sunken;
+    final regexFg = hasRegexError
+        ? c.warning
+        : regexEnabled
+        ? c.onInk
+        : c.inkMuted;
     return Padding(
-      padding: const EdgeInsets.all(WSpace.xxs),
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.xxs,
+        WSpace.xxs,
+        WSpace.xs,
+        WSpace.xxs,
+      ),
       child: Row(
         children: [
           WIconButton(
@@ -1266,6 +1753,164 @@ class _SearchBar extends StatelessWidget {
                 onChanged('');
               },
             ),
+          Tooltip(
+            message: 'Regular expression',
+            child: Semantics(
+              button: true,
+              toggled: regexEnabled,
+              label: 'Regular expression',
+              child: InkWell(
+                borderRadius: WRadius.smAll,
+                onTap: onToggleRegex,
+                child: SizedBox(
+                  width: WSize.target,
+                  height: WSize.target,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: regexBg,
+                        borderRadius: WRadius.smAll,
+                        border: Border.all(
+                          color: hasRegexError
+                              ? c.warning
+                              : regexEnabled
+                              ? c.ink
+                              : c.border,
+                        ),
+                      ),
+                      child: Text(
+                        '.*',
+                        style: WType.figures(
+                          WType.label,
+                        ).copyWith(color: regexFg, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SearchControlsBar extends StatelessWidget {
+  const _SearchControlsBar({
+    required this.scope,
+    required this.category,
+    required this.minBytes,
+    required this.onSelectScope,
+    required this.onPickCategory,
+    required this.onClearCategory,
+    required this.onPickMinSize,
+    required this.onClearMinSize,
+  });
+
+  final FilesSearchScope scope;
+  final FileCategory? category;
+  final int minBytes;
+  final ValueChanged<FilesSearchScope> onSelectScope;
+  final VoidCallback onPickCategory;
+  final VoidCallback onClearCategory;
+  final VoidCallback onPickMinSize;
+  final VoidCallback onClearMinSize;
+
+  String get _minSizeLabel {
+    if (minBytes >= 50 * 1024 * 1024) return '50 MB+';
+    if (minBytes >= 10 * 1024 * 1024) return '10 MB+';
+    if (minBytes >= 1024 * 1024) return '1 MB+';
+    return 'Size';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.gutter,
+          vertical: 2,
+        ),
+        child: Row(
+          children: [
+            for (final s in FilesSearchScope.values) ...[
+              WChip(
+                label: s.label,
+                selected: scope == s,
+                onTap: () => onSelectScope(s),
+              ),
+              const SizedBox(width: WSpace.xs),
+            ],
+            Container(width: 1, height: 20, color: c.hairline),
+            const SizedBox(width: WSpace.xs),
+            WChip(
+              label: category?.label ?? 'Type',
+              selected: category != null,
+              onTap: onPickCategory,
+              onRemove: category != null ? onClearCategory : null,
+            ),
+            const SizedBox(width: WSpace.xs),
+            WChip(
+              label: _minSizeLabel,
+              selected: minBytes > 0,
+              onTap: onPickMinSize,
+              onRemove: minBytes > 0 ? onClearMinSize : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchResultsBar extends StatelessWidget {
+  const _SearchResultsBar({
+    required this.totalCount,
+    required this.fileCount,
+    required this.onClean,
+  });
+
+  final int totalCount;
+  final int fileCount;
+  final VoidCallback onClean;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.gutter,
+        WSpace.xxs,
+        WSpace.xs,
+        WSpace.xxs,
+      ),
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '$totalCount ${totalCount == 1 ? 'match' : 'matches'}',
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ),
+          WButton.text(
+            label: 'Clean $fileCount',
+            icon: Symbols.cleaning_services_rounded,
+            onPressed: onClean,
+          ),
         ],
       ),
     );
@@ -1513,18 +2158,129 @@ class _TabStrip extends StatelessWidget {
   }
 }
 
+class _HighlightedText extends StatelessWidget {
+  const _HighlightedText({
+    required this.text,
+    required this.matcher,
+    required this.style,
+    this.maxLines = 1,
+  });
+
+  final String text;
+  final SearchMatcher? matcher;
+  final TextStyle style;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final ranges = matcher == null
+        ? const <({int start, int end})>[]
+        : matcher!.highlightRanges(text);
+    if (ranges.isEmpty) {
+      return Text(
+        text,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final c = WColors.of(context);
+    final spans = <TextSpan>[];
+    var cursor = 0;
+    for (final r in ranges) {
+      if (r.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, r.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: text.substring(r.start, r.end),
+          style: style.copyWith(
+            color: c.ink,
+            fontWeight: FontWeight.w600,
+            backgroundColor: c.ink.withValues(alpha: 0.14),
+          ),
+        ),
+      );
+      cursor = r.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+    return Text.rich(
+      TextSpan(style: style, children: spans),
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+class _FolderIconWithPreview extends StatelessWidget {
+  const _FolderIconWithPreview({required this.gateway, this.previewFile});
+
+  final StorageGateway gateway;
+  final FileEntry? previewFile;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    const base = WRowIcon(Symbols.folder_rounded);
+    if (previewFile == null) return base;
+    const badgeSize = 20.0;
+    return SizedBox(
+      width: WSize.leading,
+      height: WSize.leading,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          base,
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              width: badgeSize,
+              height: badgeSize,
+              decoration: BoxDecoration(
+                color: c.paper,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: c.paper, width: 1.5),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3.5),
+                child: FileThumbnail(
+                  entry: previewFile!,
+                  gateway: gateway,
+                  size: badgeSize,
+                  borderRadius: 0,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _EntryRow extends StatelessWidget {
   const _EntryRow({
     required this.entry,
     required this.gateway,
+    required this.detailed,
     required this.selected,
     required this.selecting,
     required this.onTap,
     required this.onLongPress,
+    this.folderMetrics,
+    this.highlightMatcher,
+    this.overrideSubtitle,
   });
 
   final FileEntry entry;
   final StorageGateway gateway;
+  final bool detailed;
+  final FolderSummaryMetrics? folderMetrics;
+  final SearchMatcher? highlightMatcher;
+  final String? overrideSubtitle;
   final bool selected;
   final bool selecting;
   final VoidCallback onTap;
@@ -1537,8 +2293,25 @@ class _EntryRow extends StatelessWidget {
     final trailingValue = entry.isDirectory
         ? (entry.childCount != null ? '(${entry.childCount})' : null)
         : formatBytes(entry.sizeBytes);
+    final String subtitleText;
+    if (overrideSubtitle != null) {
+      subtitleText = overrideSubtitle!;
+    } else if (detailed && entry.isDirectory) {
+      final m = folderMetrics;
+      subtitleText = m != null
+          ? '$dateText | ${formatBytes(m.totalBytes)} | ${m.recursiveItemCount}'
+          : '$dateText | …';
+    } else if (detailed) {
+      subtitleText = '$dateText | ${entry.category.label}';
+    } else {
+      subtitleText = dateText;
+    }
+
     final thumb = entry.isDirectory
-        ? const WRowIcon(Symbols.folder_rounded)
+        ? _FolderIconWithPreview(
+            gateway: gateway,
+            previewFile: detailed ? folderMetrics?.previewFile : null,
+          )
         : WRowThumbnail(
             child: FileThumbnail(
               entry: entry,
@@ -1547,32 +2320,103 @@ class _EntryRow extends StatelessWidget {
               borderRadius: 0,
             ),
           );
+    final leading = selecting
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                selected
+                    ? Symbols.check_circle_rounded
+                    : Symbols.radio_button_unchecked_rounded,
+                fill: selected ? 1 : 0,
+                color: selected ? c.ink : c.inkSubtle,
+              ),
+              const SizedBox(width: WSpace.sm),
+              thumb,
+            ],
+          )
+        : thumb;
+
+    final useRichRow =
+        detailed || highlightMatcher != null || overrideSubtitle != null;
+    if (!useRichRow) {
+      return Semantics(
+        selected: selecting ? selected : null,
+        child: ColoredBox(
+          color: selected ? c.sunken : Colors.transparent,
+          child: WListRow(
+            leading: leading,
+            title: entry.name,
+            subtitle: subtitleText,
+            value: trailingValue,
+            onTap: onTap,
+            onLongPress: onLongPress,
+          ),
+        ),
+      );
+    }
+
+    final bigText = MediaQuery.textScalerOf(context).scale(1) >= 1.5;
+    final subtitleStyle =
+        (detailed ? WType.figures(WType.caption) : WType.caption).copyWith(
+          color: c.inkMuted,
+        );
+
     return Semantics(
       selected: selecting ? selected : null,
+      button: true,
+      label: [entry.name, subtitleText, ?trailingValue].join(', '),
       child: ColoredBox(
         color: selected ? c.sunken : Colors.transparent,
-        child: WListRow(
-          leading: selecting
-              ? Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      selected
-                          ? Symbols.check_circle_rounded
-                          : Symbols.radio_button_unchecked_rounded,
-                      fill: selected ? 1 : 0,
-                      color: selected ? c.ink : c.inkSubtle,
-                    ),
-                    const SizedBox(width: WSpace.sm),
-                    thumb,
-                  ],
-                )
-              : thumb,
-          title: entry.name,
-          subtitle: dateText,
-          value: trailingValue,
+        child: WPressable(
           onTap: onTap,
           onLongPress: onLongPress,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 72),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: WSpace.gutter,
+                vertical: WSpace.xs,
+              ),
+              child: Row(
+                children: [
+                  leading,
+                  const SizedBox(width: WSpace.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _HighlightedText(
+                          text: entry.name,
+                          matcher: highlightMatcher,
+                          maxLines: bigText ? 2 : 1,
+                          style: WType.body.copyWith(color: c.ink),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitleText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: subtitleStyle,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (trailingValue != null) ...[
+                    const SizedBox(width: WSpace.sm),
+                    Text(
+                      trailingValue,
+                      style: WType.figures(WType.label).copyWith(
+                        color: c.inkMuted,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1587,10 +2431,14 @@ class _GridTile extends StatelessWidget {
     required this.selecting,
     required this.onTap,
     required this.onLongPress,
+    this.folderMetrics,
+    this.highlightMatcher,
   });
 
   final FileEntry entry;
   final StorageGateway gateway;
+  final FolderSummaryMetrics? folderMetrics;
+  final SearchMatcher? highlightMatcher;
   final bool selected;
   final bool selecting;
   final VoidCallback onTap;
@@ -1619,10 +2467,11 @@ class _GridTile extends StatelessWidget {
                     child: ColoredBox(
                       color: c.sunken,
                       child: entry.isDirectory
-                          ? Icon(
-                              Symbols.folder_rounded,
-                              size: 40,
-                              color: c.inkMuted,
+                          ? _FolderGridPreview(
+                              gateway: gateway,
+                              previewFile: folderMetrics?.previewFile,
+                              iconSize: 36,
+                              badgeSize: 22,
                             )
                           : FileThumbnail(
                               entry: entry,
@@ -1658,15 +2507,183 @@ class _GridTile extends StatelessWidget {
               ),
             ),
             const SizedBox(height: WSpace.xxs),
-            Text(
-              entry.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            _HighlightedText(
+              text: entry.name,
+              matcher: highlightMatcher,
               style: WType.caption.copyWith(color: c.ink),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _GalleryTile extends StatelessWidget {
+  const _GalleryTile({
+    required this.entry,
+    required this.gateway,
+    required this.selected,
+    required this.selecting,
+    required this.onTap,
+    required this.onLongPress,
+    this.folderMetrics,
+    this.highlightMatcher,
+  });
+
+  final FileEntry entry;
+  final StorageGateway gateway;
+  final FolderSummaryMetrics? folderMetrics;
+  final SearchMatcher? highlightMatcher;
+  final bool selected;
+  final bool selecting;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final metaText = entry.isDirectory
+        ? (folderMetrics != null
+              ? '${formatBytes(folderMetrics!.totalBytes)} | ${folderMetrics!.recursiveItemCount}'
+              : (entry.childCount != null
+                    ? '${entry.childCount} ${entry.childCount == 1 ? 'item' : 'items'}'
+                    : formatShortDate(entry.modifiedAt)))
+        : '${formatBytes(entry.sizeBytes)} | ${formatShortDate(entry.modifiedAt)}';
+
+    return Semantics(
+      label: '${entry.name}, $metaText',
+      selected: selecting ? selected : null,
+      button: true,
+      child: WPressable(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        borderRadius: WRadius.mdAll,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: WRadius.mdAll,
+                    child: ColoredBox(
+                      color: c.sunken,
+                      child: entry.isDirectory
+                          ? _FolderGridPreview(
+                              gateway: gateway,
+                              previewFile: folderMetrics?.previewFile,
+                              iconSize: 48,
+                              badgeSize: 36,
+                            )
+                          : FileThumbnail(
+                              entry: entry,
+                              gateway: gateway,
+                              size: null,
+                              borderRadius: 0,
+                            ),
+                    ),
+                  ),
+                  if (selecting)
+                    Positioned(
+                      top: WSpace.xs,
+                      right: WSpace.xs,
+                      child: Icon(
+                        selected
+                            ? Symbols.check_circle_rounded
+                            : Symbols.radio_button_unchecked_rounded,
+                        fill: selected ? 1 : 0,
+                        color: selected ? c.ink : c.onInk,
+                        shadows: const [
+                          Shadow(blurRadius: 4, color: Color(0x66000000)),
+                        ],
+                      ),
+                    ),
+                  if (selected)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: WRadius.mdAll,
+                        border: Border.all(color: c.ink, width: 2),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: WSpace.xs),
+            _HighlightedText(
+              text: entry.name,
+              matcher: highlightMatcher,
+              style: WType.label.copyWith(color: c.ink),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              metaText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FolderGridPreview extends StatelessWidget {
+  const _FolderGridPreview({
+    required this.gateway,
+    required this.iconSize,
+    required this.badgeSize,
+    this.previewFile,
+  });
+
+  final StorageGateway gateway;
+  final FileEntry? previewFile;
+  final double iconSize;
+  final double badgeSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    if (previewFile == null) {
+      return Center(
+        child: Icon(Symbols.folder_rounded, size: iconSize, color: c.inkMuted),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: Icon(
+            Symbols.folder_rounded,
+            size: iconSize,
+            color: c.inkMuted,
+          ),
+        ),
+        Positioned(
+          right: WSpace.xs,
+          bottom: WSpace.xs,
+          child: Container(
+            width: badgeSize,
+            height: badgeSize,
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: c.surface, width: 1.5),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4.5),
+              child: FileThumbnail(
+                entry: previewFile!,
+                gateway: gateway,
+                size: badgeSize,
+                borderRadius: 0,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

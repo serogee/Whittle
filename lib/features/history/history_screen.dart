@@ -5,6 +5,7 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
+import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
 import '../shell/app_shell.dart';
 
@@ -71,10 +72,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   List<HistoryBatch> get _filteredBatches {
-    final q = _query.trim().toLowerCase();
+    final matcher = SearchMatcher.parse(_query);
     return [
       for (final b in _batches)
-        if (_matchesFilter(b) && _matchesQuery(b, q)) b,
+        if (_matchesFilter(b) && _matchesQuery(b, matcher)) b,
     ];
   }
 
@@ -86,17 +87,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
     HistoryFilter.issues => b.failedCount > 0,
   };
 
-  bool _matchesQuery(HistoryBatch b, String q) {
-    if (q.isEmpty) return true;
-    if (b.title.toLowerCase().contains(q) ||
-        b.sourceLabel.toLowerCase().contains(q)) {
-      return true;
-    }
-    for (final item in b.items) {
-      if (item.fileName.toLowerCase().contains(q)) return true;
-      if (item.destinationLabel?.toLowerCase().contains(q) == true) return true;
-    }
-    return false;
+  bool _matchesQuery(HistoryBatch b, SearchMatcher matcher) {
+    if (matcher.isEmpty) return true;
+    final fields = <String>[
+      b.title,
+      b.sourceLabel,
+      for (final item in b.items) ...[
+        item.fileName,
+        if (item.destinationLabel != null) item.destinationLabel!,
+      ],
+    ];
+    return matcher.matchesAny(fields);
   }
 
   Future<void> _openClearSheet(BuildContext context) async {

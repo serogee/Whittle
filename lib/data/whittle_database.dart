@@ -11,6 +11,7 @@ import '../domain/duplicate_scanner.dart' show FileHashCache;
 import '../domain/models/cleanup_history.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
+import '../domain/search_query.dart';
 
 class WhittleSettingsData {
   const WhittleSettingsData({
@@ -732,6 +733,221 @@ class WhittleDatabase implements FileHashCache {
       }
     }
     return out;
+  }
+
+  /// Normalizes a folder/file parent path into a comparable lowercase relative
+  /// path (stripping [storageRoot], leading `Internal Storage`, and slashes).
+  static String normalizeFolderRelPath(String rawPath, String storageRoot) {
+    var s = rawPath.replaceAll('\\', '/').trim();
+    final normRoot = storageRoot
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'/+$'), '');
+    if (normRoot.isNotEmpty &&
+        s.toLowerCase().startsWith(normRoot.toLowerCase())) {
+      s = s.substring(normRoot.length);
+    }
+    s = s.replaceAll(RegExp(r'^/+|/+$'), '');
+    if (s.toLowerCase() == 'internal storage') return '';
+    if (s.toLowerCase().startsWith('internal storage/')) {
+      s = s.substring('internal storage/'.length);
+    }
+    return s.toLowerCase();
+  }
+
+  /// Fast indexed search over `library_files` using parameterized SQLite
+  /// pushdown for literal tokens, optional folder-subtree scoping, category
+  /// and minimum-size filters, wildcard/regex refinement, and relevance sort.
+  Future<List<FileEntry>> searchLibraryFiles({
+    required SearchMatcher matcher,
+    String? scopeFolderPath,
+    String storageRoot = '/storage/emulated/0',
+    Set<FileCategory>? categories,
+    int minBytes = 0,
+    int limit = 250,
+  }) async {
+    if (matcher.hasError) return const [];
+    final db = await database;
+
+    final whereClauses = <String>[];
+    final args = <Object?>[];
+
+    for (final token in matcher.sqlLiteralTokens) {
+      final escaped = token
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      whereClauses.add(r"LOWER(name) LIKE ? ESCAPE '\'");
+      args.add('%$escaped%');
+    }
+    if (categories != null && categories.isNotEmpty) {
+      whereClauses.add(
+        'category IN (${List.filled(categories.length, '?').join(',')})',
+      );
+      args.addAll(categories.map((c) => c.name));
+    }
+    if (minBytes > 0) {
+      whereClauses.add('size_bytes >= ?');
+      args.add(minBytes);
+    }
+
+    final scopeRel = scopeFolderPath == null
+        ? null
+        : normalizeFolderRelPath(scopeFolderPath, storageRoot);
+    if (scopeRel != null && scopeRel.isNotEmpty) {
+      final escapedScope = scopeRel
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      whereClauses.add(
+        r"LOWER(REPLACE(parent_path, '\', '/')) LIKE ? ESCAPE '\'",
+      );
+      args.add('%$escapedScope%');
+    }
+
+    final rows = await db.query(
+      'library_files',
+      columns: ['file_json', 'parent_path'],
+      where: whereClauses.isEmpty ? null : whereClauses.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'modified_at DESC',
+      limit: matcher.useRegex || matcher.sqlLiteralTokens.isEmpty
+          ? 2000
+          : limit * 2,
+    );
+
+    final matches = <FileEntry>[];
+    for (final r in rows) {
+      if (scopeRel != null && scopeRel.isNotEmpty) {
+        final rowRel = normalizeFolderRelPath(
+          (r['parent_path'] as String?) ?? '',
+          storageRoot,
+        );
+        if (rowRel != scopeRel && !rowRel.startsWith('$scopeRel/')) continue;
+      }
+      try {
+        final file = FileEntry.fromJson(
+          jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
+        );
+        if (matcher.matches(file.name)) {
+          matches.add(file);
+        }
+      } catch (_) {}
+    }
+
+    if (!matcher.isEmpty) {
+      matches.sort((a, b) {
+        final scoreCmp = matcher
+            .relevanceScore(b.name)
+            .compareTo(matcher.relevanceScore(a.name));
+        if (scoreCmp != 0) return scoreCmp;
+        return b.modifiedAt.compareTo(a.modifiedAt);
+      });
+    }
+    if (matches.length > limit) {
+      return matches.sublist(0, limit);
+    }
+    return matches;
+  }
+
+  /// Instant SQLite rollup for direct child subfolders of [parentPath]:
+  /// computes recursive byte size, recursive file count, and newest media
+  /// preview file per child folder from `library_files`.
+  Future<Map<String, FolderSummaryMetrics>> loadChildFolderMetrics({
+    required String parentPath,
+    required String storageRoot,
+    required List<FileEntry> childFolders,
+  }) async {
+    if (childFolders.isEmpty) return const {};
+    final db = await database;
+
+    final parentRel = normalizeFolderRelPath(parentPath, storageRoot);
+    final childByRel = <String, FileEntry>{};
+    for (final folder in childFolders) {
+      if (!folder.isDirectory) continue;
+      final rel = parentRel.isEmpty
+          ? folder.name.toLowerCase()
+          : '$parentRel/${folder.name.toLowerCase()}';
+      childByRel[rel] = folder;
+    }
+    if (childByRel.isEmpty) return const {};
+
+    final rows = await db.query(
+      'library_files',
+      columns: [
+        'parent_path',
+        'size_bytes',
+        'modified_at',
+        'category',
+        'file_json',
+      ],
+      where: parentRel.isEmpty
+          ? null
+          : r"LOWER(REPLACE(parent_path, '\', '/')) LIKE ? ESCAPE '\'",
+      whereArgs: parentRel.isEmpty
+          ? null
+          : ['%${parentRel.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_')}%'],
+    );
+
+    final totals = <String, int>{};
+    final counts = <String, int>{};
+    final previewMod = <String, int>{};
+    final previewJson = <String, String>{};
+
+    for (final r in rows) {
+      final rowRel = normalizeFolderRelPath(
+        (r['parent_path'] as String?) ?? '',
+        storageRoot,
+      );
+      String? bucketRel;
+      if (parentRel.isEmpty) {
+        if (rowRel.isEmpty) continue;
+        final slash = rowRel.indexOf('/');
+        bucketRel = slash < 0 ? rowRel : rowRel.substring(0, slash);
+      } else {
+        if (!rowRel.startsWith('$parentRel/')) continue;
+        final rest = rowRel.substring(parentRel.length + 1);
+        if (rest.isEmpty) continue;
+        final slash = rest.indexOf('/');
+        final childName = slash < 0 ? rest : rest.substring(0, slash);
+        bucketRel = '$parentRel/$childName';
+      }
+
+      final folder = childByRel[bucketRel];
+      if (folder == null) continue;
+      final uri = folder.uri;
+      final size = (r['size_bytes'] as num?)?.toInt() ?? 0;
+      if (size > 0) totals[uri] = (totals[uri] ?? 0) + size;
+      counts[uri] = (counts[uri] ?? 0) + 1;
+
+      final cat = r['category'] as String?;
+      if (cat == FileCategory.images.name ||
+          cat == FileCategory.animatedImages.name ||
+          cat == FileCategory.videos.name) {
+        final mod = (r['modified_at'] as num?)?.toInt() ?? 0;
+        if (mod >= (previewMod[uri] ?? -1)) {
+          previewMod[uri] = mod;
+          previewJson[uri] = r['file_json'] as String;
+        }
+      }
+    }
+
+    final result = <String, FolderSummaryMetrics>{};
+    for (final folder in childByRel.values) {
+      final uri = folder.uri;
+      FileEntry? preview;
+      final raw = previewJson[uri];
+      if (raw != null) {
+        try {
+          preview = FileEntry.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        } catch (_) {}
+      }
+      result[uri] = FolderSummaryMetrics(
+        totalBytes: totals[uri] ?? 0,
+        recursiveItemCount: counts[uri] ?? 0,
+        previewFile: preview,
+      );
+    }
+    return result;
   }
 
   Future<void> close() async {

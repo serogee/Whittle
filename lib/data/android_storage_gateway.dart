@@ -96,6 +96,31 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<Map<String, ({int totalBytes, int itemCount})>> measureFolderSizes(
+    List<String> folderPaths,
+  ) async {
+    if (folderPaths.isEmpty) return const {};
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'measureFolderSizes',
+        {'paths': folderPaths},
+      );
+      if (raw == null) return const {};
+      final out = <String, ({int totalBytes, int itemCount})>{};
+      raw.forEach((key, value) {
+        if (value is Map) {
+          final bytes = (value['totalBytes'] as num?)?.toInt() ?? 0;
+          final count = (value['itemCount'] as num?)?.toInt() ?? 0;
+          out[key] = (totalBytes: bytes, itemCount: count);
+        }
+      });
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  @override
   Future<StorageLocation?> pickFolderTree() async {
     final map = await _channel.invokeMapMethod<String, dynamic>(
       'pickFolderTree',
