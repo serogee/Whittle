@@ -5,9 +5,10 @@ import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
 import '../review/final_review_screen.dart';
 import '../review/review_screen.dart';
+import '../shell/app_shell.dart';
 
 /// Creates a session from [files] and opens it in review. Returns once the
-/// user leaves review, with session cards refreshed.
+/// user leaves review (or opens a closable Review tab when app-wide tabs are on).
 Future<void> startCleanupSession(
   BuildContext context, {
   required String title,
@@ -29,6 +30,12 @@ Future<void> startCleanupSession(
     files: files,
   );
   if (!context.mounted) return;
+  final shell = AppShellScope.maybeOf(context);
+  if (shell != null) {
+    shell.openReview(session.id, session.title);
+    await state.refreshSessions();
+    return;
+  }
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => ReviewScreen(sessionId: session.id),
@@ -43,8 +50,18 @@ Future<void> resumeCleanupSession(
   BuildContext context,
   String sessionId, {
   required bool reviewDone,
+  String? title,
 }) async {
   final state = WhittleScope.read(context);
+  final shell = AppShellScope.maybeOf(context);
+  if (shell != null && !reviewDone) {
+    final label =
+        title ??
+        state.sessions.where((s) => s.id == sessionId).firstOrNull?.title ??
+        'Review';
+    shell.openReview(sessionId, label);
+    return;
+  }
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => reviewDone

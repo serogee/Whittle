@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,68 @@ import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
 import '../domain/session_engine.dart';
 import 'library_index.dart';
+
+enum WorkspaceTabKind {
+  home,
+  groupCleanup,
+  sessions,
+  duplicates,
+  review,
+  folder;
+
+  static WorkspaceTabKind fromName(String value) {
+    return WorkspaceTabKind.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => WorkspaceTabKind.home,
+    );
+  }
+}
+
+class WorkspaceTab {
+  const WorkspaceTab({
+    required this.id,
+    required this.kind,
+    required this.title,
+    this.sessionId,
+    this.folderTabId,
+  });
+
+  static const String homeId = 'workspace_home';
+  static const WorkspaceTab home = WorkspaceTab(
+    id: homeId,
+    kind: WorkspaceTabKind.home,
+    title: 'Home',
+  );
+
+  final String id;
+  final WorkspaceTabKind kind;
+  final String title;
+  final String? sessionId;
+  final String? folderTabId;
+
+  bool get closable => kind != WorkspaceTabKind.home;
+
+  WorkspaceTab copyWith({String? title}) => WorkspaceTab(
+    id: id,
+    kind: kind,
+    title: title ?? this.title,
+    sessionId: sessionId,
+    folderTabId: folderTabId,
+  );
+
+  Map<String, dynamic> toJson({FolderTabState? folder}) => {
+    'id': id,
+    'kind': kind.name,
+    'title': title,
+    'sessionId': sessionId,
+    'folderTabId': folderTabId,
+    if (folder != null) ...{
+      'folderUri': folder.currentUri,
+      'folderDisplayPath': folder.displayPath,
+      'isGridView': folder.isGridView,
+    },
+  };
+}
 
 class FolderTabState {
   FolderTabState({
@@ -72,6 +135,18 @@ class WhittleAppState extends ChangeNotifier {
   String? activeQuickMovePresetId;
   final List<FolderTabState> folderTabs = [];
   int activeTabIndex = 0;
+
+  /// App-wide workspace tabs. `Home` is always pinned at index 0.
+  final List<WorkspaceTab> workspaceTabs = [WorkspaceTab.home];
+  String activeWorkspaceTabId = WorkspaceTab.homeId;
+  bool _workspaceTabsRestored = false;
+
+  bool get hasAllFilesAccess => isDemoMode || accessStatus.hasAllFilesAccess;
+
+  WorkspaceTab get activeWorkspaceTab => workspaceTabs.firstWhere(
+    (t) => t.id == activeWorkspaceTabId,
+    orElse: () => workspaceTabs.first,
+  );
 
   /// Drives MaterialApp's themeMode without rebuilding the app on every change.
   final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier(
@@ -152,6 +227,7 @@ class WhittleAppState extends ChangeNotifier {
     accessStatus = await _gateway.getAccessStatus();
     final signature = [
       accessStatus.hasMediaAccess,
+      accessStatus.hasAllFilesAccess,
       for (final l in accessStatus.locations) '${l.uri}:${l.isConnected}',
     ].join('|');
     // New or lost access changes what can be cleaned: rescan in the
@@ -164,21 +240,171 @@ class WhittleAppState extends ChangeNotifier {
     activeQuickMovePresetId = settings.activeQuickMovePresetId;
     await _loadAndVerifyPresets();
 
-    if (folderTabs.isEmpty && accessStatus.locations.isNotEmpty) {
-      final first = accessStatus.locations.first;
-      openNewFolderTab(
-        uri: first.uri,
-        title: first.label,
-        displayPath: first.displayPath,
-        switchTo: true,
-        loadImmediately: false,
-      );
-      await loadTabEntries(0);
-    } else if (folderTabs.isNotEmpty) {
+    if (!_workspaceTabsRestored) {
+      _workspaceTabsRestored = true;
+      await _restoreSavedWorkspaceTabs();
+    }
+
+    if (folderTabs.isEmpty) {
+      final root = _defaultFolderRoot();
+      if (root != null) {
+        openNewFolderTab(
+          uri: root.uri,
+          title: root.title,
+          displayPath: root.displayPath,
+          switchTo: true,
+          loadImmediately: false,
+          persist: false,
+        );
+        await loadTabEntries(0);
+      }
+    } else {
       await loadTabEntries(activeTabIndex);
     }
 
     notifyListeners();
+  }
+
+  ({String uri, String title, String displayPath})? _defaultFolderRoot() {
+    if (isDemoMode) {
+      final rootPath = _gateway.internalStorageRoot;
+      return (
+        uri: rootPath,
+        title: 'Demo Storage',
+        displayPath: 'Demo Storage',
+      );
+    }
+    if (accessStatus.hasAllFilesAccess) {
+      return (
+        uri: _gateway.internalStorageRoot,
+        title: 'Internal Storage',
+        displayPath: 'Internal Storage',
+      );
+    }
+    if (accessStatus.locations.isNotEmpty) {
+      final first = accessStatus.locations.first;
+      return (
+        uri: first.uri,
+        title: first.label,
+        displayPath: first.displayPath,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _restoreSavedWorkspaceTabs() async {
+    final raw = settings.savedWorkspaceTabsJson;
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return;
+      workspaceTabs
+        ..clear()
+        ..add(WorkspaceTab.home);
+      folderTabs.clear();
+      final rootFallback = _defaultFolderRoot();
+
+      for (final item in list) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        final kind = WorkspaceTabKind.fromName((m['kind'] as String?) ?? '');
+        if (kind == WorkspaceTabKind.home) continue;
+        final id = (m['id'] as String?) ?? '';
+        final title = (m['title'] as String?) ?? 'Tab';
+        if (id.isEmpty) continue;
+
+        if (kind == WorkspaceTabKind.review) {
+          final sid = m['sessionId'] as String?;
+          if (sid == null || !sessions.any((s) => s.id == sid)) continue;
+          workspaceTabs.add(
+            WorkspaceTab(id: id, kind: kind, title: title, sessionId: sid),
+          );
+        } else if (kind == WorkspaceTabKind.folder) {
+          var folderUri = (m['folderUri'] as String?) ?? '';
+          var folderTitle = title;
+          var folderDisplay = (m['folderDisplayPath'] as String?) ?? title;
+          final isGrid = (m['isGridView'] as bool?) ?? false;
+
+          var available = false;
+          if (folderUri.isNotEmpty) {
+            try {
+              available = await _gateway.checkDestinationAvailable(folderUri);
+            } catch (_) {}
+          }
+          if (!available && rootFallback != null) {
+            folderUri = rootFallback.uri;
+            folderTitle = rootFallback.title;
+            folderDisplay = rootFallback.displayPath;
+          }
+          if (folderUri.isEmpty) continue;
+
+          final folderTabId =
+              (m['folderTabId'] as String?) ??
+              'tab_restored_${folderTabs.length}';
+          folderTabs.add(
+            FolderTabState(
+              id: folderTabId,
+              title: folderTitle,
+              currentUri: folderUri,
+              displayPath: folderDisplay,
+              sortField: settings.sortField,
+              sortAscending: settings.sortAscending,
+              isGridView: isGrid,
+            ),
+          );
+          workspaceTabs.add(
+            WorkspaceTab(
+              id: id,
+              kind: WorkspaceTabKind.folder,
+              title: folderTitle,
+              folderTabId: folderTabId,
+            ),
+          );
+        } else {
+          workspaceTabs.add(WorkspaceTab(id: id, kind: kind, title: title));
+        }
+      }
+
+      final savedActive = settings.activeWorkspaceTabId;
+      if (savedActive != null &&
+          workspaceTabs.any((t) => t.id == savedActive)) {
+        activeWorkspaceTabId = savedActive;
+      } else {
+        activeWorkspaceTabId = WorkspaceTab.homeId;
+      }
+      final activeWs = activeWorkspaceTab;
+      if (activeWs.kind == WorkspaceTabKind.folder &&
+          activeWs.folderTabId != null) {
+        final idx = folderTabs.indexWhere((f) => f.id == activeWs.folderTabId);
+        if (idx >= 0) activeTabIndex = idx;
+      }
+      if (folderTabs.isNotEmpty) {
+        await loadTabEntries(activeTabIndex);
+      }
+    } catch (_) {
+      workspaceTabs
+        ..clear()
+        ..add(WorkspaceTab.home);
+      activeWorkspaceTabId = WorkspaceTab.homeId;
+    }
+  }
+
+  Future<void> _persistWorkspaceTabs() async {
+    final encoded = jsonEncode([
+      for (final t in workspaceTabs)
+        if (t.kind != WorkspaceTabKind.home)
+          t.toJson(
+            folder: t.folderTabId == null
+                ? null
+                : folderTabs.where((f) => f.id == t.folderTabId).firstOrNull,
+          ),
+    ]);
+    settings = settings.copyWith(
+      savedWorkspaceTabsJson: encoded,
+      activeWorkspaceTabId: activeWorkspaceTabId,
+    );
+    await db.saveSetting('saved_workspace_tabs_json', encoded);
+    await db.saveSetting('active_workspace_tab_id', activeWorkspaceTabId);
   }
 
   // ---------------- Storage Access & Mode ----------------
@@ -192,10 +418,16 @@ class WhittleAppState extends ChangeNotifier {
     await _dropStaleSampleSessions();
     folderTabs.clear();
     activeTabIndex = 0;
+    workspaceTabs
+      ..clear()
+      ..add(WorkspaceTab.home);
+    activeWorkspaceTabId = WorkspaceTab.homeId;
+    _workspaceTabsRestored = true;
     // Sample and real files never share an index.
     _accessSignature = null;
     await libraryIndex.reset();
     await refreshAccessAndData();
+    unawaited(_persistWorkspaceTabs());
     unawaited(libraryIndex.refresh());
   }
 
@@ -217,6 +449,12 @@ class WhittleAppState extends ChangeNotifier {
     return granted;
   }
 
+  Future<bool> requestAllFilesAccess() async {
+    final granted = await _gateway.requestAllFilesAccess();
+    await refreshAccessAndData();
+    return granted;
+  }
+
   Future<StorageLocation?> addLocalFolder() async {
     final picked = await _gateway.pickFolderTree();
     if (picked != null) {
@@ -230,17 +468,216 @@ class WhittleAppState extends ChangeNotifier {
     await refreshAccessAndData();
   }
 
-  // ---------------- Folder Tabs (MiXplorer-inspired) ----------------
+  // ---------------- Workspace Tabs & Folder Tabs ----------------
 
   FolderTabState? get activeTab =>
       folderTabs.isEmpty ? null : folderTabs[activeTabIndex];
 
-  void openNewFolderTab({
+  FolderTabState? folderTabById(String? id) {
+    if (id == null) return null;
+    return folderTabs.where((t) => t.id == id).firstOrNull;
+  }
+
+  int folderTabIndexById(String? id) {
+    if (id == null) return -1;
+    return folderTabs.indexWhere((t) => t.id == id);
+  }
+
+  /// Opens or focuses a workspace tab. `Home` is permanent and pinned first;
+  /// `groupCleanup`, `sessions`, and `duplicates` focus an existing tab if open;
+  /// `review` and `folder` support multiple side-by-side tabs.
+  WorkspaceTab openWorkspaceTab(
+    WorkspaceTabKind kind, {
+    String? title,
+    String? sessionId,
+    String? folderUri,
+    String? folderTitle,
+    String? folderDisplayPath,
+    bool forceNewFolder = false,
+  }) {
+    if (kind == WorkspaceTabKind.home) {
+      activeWorkspaceTabId = WorkspaceTab.homeId;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+      return WorkspaceTab.home;
+    }
+
+    // Singleton workspace tabs focus the existing tab when already open.
+    if (kind == WorkspaceTabKind.groupCleanup ||
+        kind == WorkspaceTabKind.sessions ||
+        kind == WorkspaceTabKind.duplicates) {
+      final existing = workspaceTabs.where((t) => t.kind == kind).firstOrNull;
+      if (existing != null) {
+        activeWorkspaceTabId = existing.id;
+        notifyListeners();
+        unawaited(_persistWorkspaceTabs());
+        return existing;
+      }
+      final label =
+          title ??
+          switch (kind) {
+            WorkspaceTabKind.groupCleanup => 'Group cleanup',
+            WorkspaceTabKind.sessions => 'Sessions',
+            WorkspaceTabKind.duplicates => 'Duplicates',
+            _ => 'Tab',
+          };
+      final tab = WorkspaceTab(
+        id: 'ws_${kind.name}_${DateTime.now().microsecondsSinceEpoch}',
+        kind: kind,
+        title: label,
+      );
+      workspaceTabs.add(tab);
+      activeWorkspaceTabId = tab.id;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+      return tab;
+    }
+
+    if (kind == WorkspaceTabKind.review) {
+      final existing = sessionId == null
+          ? null
+          : workspaceTabs
+                .where(
+                  (t) =>
+                      t.kind == WorkspaceTabKind.review &&
+                      t.sessionId == sessionId,
+                )
+                .firstOrNull;
+      if (existing != null) {
+        activeWorkspaceTabId = existing.id;
+        notifyListeners();
+        unawaited(_persistWorkspaceTabs());
+        return existing;
+      }
+      final tab = WorkspaceTab(
+        id: 'ws_review_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
+        kind: WorkspaceTabKind.review,
+        title: title ?? 'Review',
+        sessionId: sessionId,
+      );
+      workspaceTabs.add(tab);
+      activeWorkspaceTabId = tab.id;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+      return tab;
+    }
+
+    // Folder tab
+    if (!forceNewFolder && folderUri == null) {
+      final existingFolderWs = workspaceTabs
+          .where((t) => t.kind == WorkspaceTabKind.folder)
+          .firstOrNull;
+      if (existingFolderWs != null) {
+        selectWorkspaceTab(existingFolderWs.id);
+        return existingFolderWs;
+      }
+    }
+
+    final root = _defaultFolderRoot();
+    final targetUri = folderUri ?? root?.uri ?? _gateway.internalStorageRoot;
+    final targetTitle =
+        folderTitle ?? title ?? root?.title ?? 'Internal Storage';
+    final targetDisplay = folderDisplayPath ?? root?.displayPath ?? targetTitle;
+
+    // Reuse an unattached initial FolderTabState if this is the first folder workspace tab.
+    FolderTabState folderState;
+    if (!forceNewFolder &&
+        folderUri == null &&
+        folderTabs.isNotEmpty &&
+        !workspaceTabs.any((w) => w.folderTabId == folderTabs.first.id)) {
+      folderState = folderTabs.first;
+      activeTabIndex = 0;
+    } else {
+      folderState = openNewFolderTab(
+        uri: targetUri,
+        title: targetTitle,
+        displayPath: targetDisplay,
+        switchTo: true,
+        loadImmediately: true,
+        persist: false,
+      );
+    }
+
+    final wsTab = WorkspaceTab(
+      id: 'ws_folder_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
+      kind: WorkspaceTabKind.folder,
+      title: folderState.title,
+      folderTabId: folderState.id,
+    );
+    workspaceTabs.add(wsTab);
+    activeWorkspaceTabId = wsTab.id;
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+    return wsTab;
+  }
+
+  void selectWorkspaceTab(String tabId) {
+    final target = workspaceTabs.where((t) => t.id == tabId).firstOrNull;
+    if (target == null) return;
+    activeWorkspaceTabId = target.id;
+    if (target.kind == WorkspaceTabKind.folder && target.folderTabId != null) {
+      final idx = folderTabs.indexWhere((f) => f.id == target.folderTabId);
+      if (idx >= 0) {
+        activeTabIndex = idx;
+      }
+    }
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+  }
+
+  void closeWorkspaceTab(String tabId) {
+    final idx = workspaceTabs.indexWhere((t) => t.id == tabId);
+    if (idx <= 0) return; // Home (index 0) is permanent and never closable.
+    final removed = workspaceTabs.removeAt(idx);
+    if (removed.kind == WorkspaceTabKind.folder &&
+        removed.folderTabId != null) {
+      final fIdx = folderTabs.indexWhere((f) => f.id == removed.folderTabId);
+      if (fIdx >= 0 && folderTabs.length > 1) {
+        folderTabs.removeAt(fIdx);
+        if (fIdx < activeTabIndex) {
+          activeTabIndex--;
+        } else if (activeTabIndex >= folderTabs.length) {
+          activeTabIndex = folderTabs.length - 1;
+        }
+      }
+    }
+    if (activeWorkspaceTabId == tabId) {
+      final fallbackIdx = (idx - 1).clamp(0, workspaceTabs.length - 1);
+      final next = workspaceTabs[fallbackIdx];
+      activeWorkspaceTabId = next.id;
+      if (next.kind == WorkspaceTabKind.folder && next.folderTabId != null) {
+        final fIdx = folderTabs.indexWhere((f) => f.id == next.folderTabId);
+        if (fIdx >= 0) activeTabIndex = fIdx;
+      }
+    }
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+  }
+
+  void closeOtherWorkspaceTabs(String keepId) {
+    workspaceTabs.removeWhere((t) => t.closable && t.id != keepId);
+    if (!workspaceTabs.any((t) => t.id == activeWorkspaceTabId)) {
+      activeWorkspaceTabId = workspaceTabs.last.id;
+    }
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+  }
+
+  void _syncWorkspaceTitleForFolder(FolderTabState tab) {
+    for (var i = 0; i < workspaceTabs.length; i++) {
+      if (workspaceTabs[i].folderTabId == tab.id) {
+        workspaceTabs[i] = workspaceTabs[i].copyWith(title: tab.title);
+      }
+    }
+  }
+
+  FolderTabState openNewFolderTab({
     required String uri,
     required String title,
     required String displayPath,
     bool switchTo = true,
     bool loadImmediately = true,
+    bool persist = true,
   }) {
     final tab = FolderTabState(
       id: 'tab_${DateTime.now().microsecondsSinceEpoch}_${folderTabs.length}',
@@ -258,6 +695,10 @@ class WhittleAppState extends ChangeNotifier {
     if (loadImmediately) {
       loadTabEntries(folderTabs.length - 1);
     }
+    if (persist) {
+      unawaited(_persistWorkspaceTabs());
+    }
+    return tab;
   }
 
   void selectTab(int index) {
@@ -280,13 +721,15 @@ class WhittleAppState extends ChangeNotifier {
     if (folderTabs.length <= 1 || index < 0 || index >= folderTabs.length) {
       return;
     }
-    folderTabs.removeAt(index);
+    final removed = folderTabs.removeAt(index);
+    workspaceTabs.removeWhere((w) => w.folderTabId == removed.id);
     if (index < activeTabIndex) {
       activeTabIndex--;
     } else if (activeTabIndex >= folderTabs.length) {
       activeTabIndex = folderTabs.length - 1;
     }
     notifyListeners();
+    unawaited(_persistWorkspaceTabs());
   }
 
   Future<void> navigateTabInto(
@@ -306,7 +749,9 @@ class WhittleAppState extends ChangeNotifier {
     tab.displayPath = displayPath;
     tab.scrollOffset = 0;
     tab.selectedUris.clear();
+    _syncWorkspaceTitleForFolder(tab);
     notifyListeners();
+    unawaited(_persistWorkspaceTabs());
     await loadTabEntries(tabIndex);
   }
 
@@ -319,9 +764,29 @@ class WhittleAppState extends ChangeNotifier {
     tab.displayPath = prev.displayPath;
     tab.scrollOffset = 0;
     tab.selectedUris.clear();
+    _syncWorkspaceTitleForFolder(tab);
     notifyListeners();
+    unawaited(_persistWorkspaceTabs());
     await loadTabEntries(tabIndex);
     return true;
+  }
+
+  /// Jumps directly to an ancestor breadcrumb entry at [historyIndex].
+  Future<void> navigateTabToBreadcrumb(int tabIndex, int historyIndex) async {
+    if (tabIndex < 0 || tabIndex >= folderTabs.length) return;
+    final tab = folderTabs[tabIndex];
+    if (historyIndex < 0 || historyIndex >= tab.history.length) return;
+    final target = tab.history[historyIndex];
+    tab.history.removeRange(historyIndex, tab.history.length);
+    tab.currentUri = target.uri;
+    tab.title = target.title;
+    tab.displayPath = target.displayPath;
+    tab.scrollOffset = 0;
+    tab.selectedUris.clear();
+    _syncWorkspaceTitleForFolder(tab);
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+    await loadTabEntries(tabIndex);
   }
 
   Future<void> loadTabEntries(int tabIndex) async {
@@ -640,6 +1105,11 @@ class WhittleAppState extends ChangeNotifier {
     await db.saveSetting('deletion_preference', next.deletionPreference.name);
     await db.saveSetting('theme_mode', next.themeMode);
     await db.saveSetting('proceed_in_top_bar', next.proceedInTopBar.toString());
+    await db.saveSetting('app_wide_tabs', next.appWideTabs.toString());
+    await db.saveSetting(
+      'hide_tabs_in_individual_review',
+      next.hideTabsInIndividualReview.toString(),
+    );
     if (next.activeQuickMovePresetId != null) {
       await db.saveSetting(
         'active_quick_move_preset_id',
