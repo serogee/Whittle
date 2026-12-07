@@ -34,6 +34,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   String _current = '';
   ApplyBatchSummary? _summary;
   bool _showKeeps = false;
+  bool _expandUnavailable = false;
+  final Set<String> _expandedMissingDestKeys = {};
 
   /// Files the user agreed may be deleted for good when Trash is missing.
   final Set<String> _permanentOk = {};
@@ -58,7 +60,9 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
-  Future<void> _change(Future<CleanupSession> Function(CleanupSession s) op) async {
+  Future<void> _change(
+    Future<CleanupSession> Function(CleanupSession s) op,
+  ) async {
     final s = _session;
     if (s == null) return;
     try {
@@ -84,10 +88,11 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     if (important.isNotEmpty) {
       final ok = await _confirm(
         title: 'Some of these may matter',
-        body: '${important.length} '
+        body:
+            '${important.length} '
             '${important.length == 1 ? 'file is' : 'files are'} a database, '
             'backup or app file:\n'
-            '${important.take(4).map((e) => '· ${e.file.name}').join('\n')}',
+            '${important.take(4).map((e) => '- ${e.file.name}').join('\n')}',
         confirm: 'Discard them too',
         destructive: true,
       );
@@ -96,14 +101,17 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
     if (pref == DeletionPreference.trashWhenAvailable) {
       final noTrash = discards
-          .where((i) =>
-              !i.file.isTrashSupported && !_permanentOk.contains(i.itemId))
+          .where(
+            (i) => !i.file.isTrashSupported && !_permanentOk.contains(i.itemId),
+          )
           .toList();
       if (noTrash.isNotEmpty) {
         final ok = await _confirm(
-          title: 'No Trash for ${noTrash.length} '
+          title:
+              'No Trash for ${noTrash.length} '
               '${noTrash.length == 1 ? 'file' : 'files'}',
-          body: 'Android has no Trash for files in folders you added. '
+          body:
+              'Android has no Trash for files in folders you added. '
               'They would be deleted for good. Leave them out to keep them.',
           confirm: 'Delete them for good',
           cancel: 'Leave them out',
@@ -202,7 +210,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
   Future<void> _finishAndLeave() async {
     final s = _session;
-    if (s != null && s.items.every((i) => i.applied || !i.hasPendingDecision) &&
+    if (s != null &&
+        s.items.every((i) => i.applied || !i.hasPendingDecision) &&
         _issues(s).isEmpty) {
       await _state.finishSession(s.id);
     }
@@ -222,8 +231,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(item.file.parentPath,
-              style: WType.caption.copyWith(color: c.inkMuted)),
+          Text(
+            item.file.parentPath,
+            style: WType.caption.copyWith(color: c.inkMuted),
+          ),
           const SizedBox(height: WSpace.md),
           Wrap(
             spacing: WSpace.xs,
@@ -249,7 +260,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
                 WChip(
                   label: p.label,
                   icon: Symbols.drive_file_move_rounded,
-                  selected: item.decision == DecisionType.move &&
+                  selected:
+                      item.decision == DecisionType.move &&
                       item.destinationPresetId == p.id,
                   onTap: () => Navigator.of(ctx).pop('move:${p.id}'),
                 ),
@@ -269,21 +281,25 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     if (decision == DecisionType.move) {
       preset = state.movePresets.firstWhere((p) => 'move:${p.id}' == choice);
     }
-    await _change((s) => state.sessionEngine.updatePendingDecisionFromFinalReview(
-          session: s,
-          itemId: item.itemId,
-          newDecision: decision,
-          movePreset: preset,
-        ));
+    await _change(
+      (s) => state.sessionEngine.updatePendingDecisionFromFinalReview(
+        session: s,
+        itemId: item.itemId,
+        newDecision: decision,
+        movePreset: preset,
+      ),
+    );
   }
 
   static List<SessionItem> _issues(CleanupSession s) => s.items
-      .where((i) =>
-          !i.applied &&
-          i.decision != DecisionType.unmarked &&
-          i.executionStatus != ExecutionStatus.pending &&
-          i.executionStatus != ExecutionStatus.succeeded &&
-          i.executionStatus != ExecutionStatus.inProgress)
+      .where(
+        (i) =>
+            !i.applied &&
+            i.decision != DecisionType.unmarked &&
+            i.executionStatus != ExecutionStatus.pending &&
+            i.executionStatus != ExecutionStatus.succeeded &&
+            i.executionStatus != ExecutionStatus.inProgress,
+      )
       .toList();
 
   // ------------------------------------------------------------ build
@@ -301,17 +317,17 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     } else {
       body = switch (_phase) {
         _Phase.applying => _ApplyingView(
-            done: _done,
-            total: _total,
-            current: _current,
-            onStop: _cancelled ? null : () => setState(() => _cancelled = true),
-          ),
+          done: _done,
+          total: _total,
+          current: _current,
+          onStop: _cancelled ? null : () => setState(() => _cancelled = true),
+        ),
         _Phase.done => _DoneView(
-            summary: _summary!,
-            issueCount: _issues(session).length,
-            onShowIssues: () => setState(() => _phase = _Phase.review),
-            onDone: _finishAndLeave,
-          ),
+          summary: _summary!,
+          issueCount: _issues(session).length,
+          onShowIssues: () => setState(() => _phase = _Phase.review),
+          onDone: _finishAndLeave,
+        ),
         _Phase.review => _buildReview(session),
       };
     }
@@ -338,9 +354,28 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     final keeps = session.pendingKeeps;
     final issues = _issues(session);
     final issueIds = issues.map((i) => i.itemId).toSet();
+    final unavailableIssues = issues
+        .where((i) => i.executionStatus == ExecutionStatus.unavailable)
+        .toList();
+    final missingDestByKey = <String, List<SessionItem>>{};
+    final otherIssues = <SessionItem>[];
+    for (final issue in issues) {
+      if (issue.executionStatus == ExecutionStatus.unavailable) continue;
+      final err = (issue.lastError ?? '').toLowerCase();
+      if (issue.decision == DecisionType.move && err.contains('destination')) {
+        final key = issue.destinationUri ?? issue.destinationLabel ?? 'missing';
+        missingDestByKey.putIfAbsent(key, () => []).add(issue);
+      } else {
+        otherIssues.add(issue);
+      }
+    }
+    final activeDiscards = discards
+        .where((d) => !issueIds.contains(d.itemId))
+        .toList();
     final bytes = session.pendingDiscardBytes;
     final toTrash =
-        state.settings.deletionPreference == DeletionPreference.trashWhenAvailable;
+        state.settings.deletionPreference ==
+        DeletionPreference.trashWhenAvailable;
     final pending = session.pendingCount;
 
     // Moves grouped by destination.
@@ -358,52 +393,99 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
         child: _TotalHero(
           bytes: bytes,
-          discards: discards.length,
-          moves: moves.length,
+          discards: activeDiscards.length,
+          moves: moves.where((m) => !issueIds.contains(m.itemId)).length,
           keeps: keeps.length,
           toTrash: toTrash,
         ),
       ),
       if (issues.isNotEmpty) ...[
         WSectionHeader(title: 'Needs a look', value: '${issues.length}'),
-        _Group(children: [
-          for (final i in issues)
-            _IssueRow(
-              item: i,
-              gateway: state,
-              onAction: (a) => _resolve(i, a),
+        if (unavailableIssues.length > 1)
+          _BulkUnavailableCard(
+            items: unavailableIssues,
+            expanded: _expandUnavailable,
+            onToggleExpand: () =>
+                setState(() => _expandUnavailable = !_expandUnavailable),
+            onRetryAll: () => _retryAllUnavailable(unavailableIssues),
+            onLocateFolder: () => _locateUnavailableFolder(unavailableIssues),
+            onRemoveAll: () => _removeAllUnavailable(unavailableIssues),
+          ),
+        for (final entry in missingDestByKey.entries)
+          if (entry.value.length > 1)
+            _BulkMissingDestCard(
+              folderLabel: entry.value.first.destinationLabel ?? 'Folder',
+              items: entry.value,
+              expanded: _expandedMissingDestKeys.contains(entry.key),
+              onToggleExpand: () => setState(() {
+                if (!_expandedMissingDestKeys.remove(entry.key)) {
+                  _expandedMissingDestKeys.add(entry.key);
+                }
+              }),
+              onPickFolder: () => _retargetMissingDestGroup(entry.value),
+              onUnmarkAll: () => _unmarkGroup(entry.value),
             ),
-        ]),
+        _Group(
+          children: [
+            if (unavailableIssues.length == 1)
+              _IssueRow(
+                item: unavailableIssues.first,
+                gateway: state,
+                onAction: (a) => _resolve(unavailableIssues.first, a),
+              ),
+            for (final entry in missingDestByKey.entries)
+              if (entry.value.length == 1)
+                _IssueRow(
+                  item: entry.value.first,
+                  gateway: state,
+                  onAction: (a) => _resolve(entry.value.first, a),
+                ),
+            for (final i in otherIssues)
+              _IssueRow(
+                item: i,
+                gateway: state,
+                onAction: (a) => _resolve(i, a),
+              ),
+          ],
+        ),
       ],
-      if (discards.isNotEmpty) ...[
+      if (activeDiscards.isNotEmpty) ...[
         WSectionHeader(
           title: 'Discard',
-          value: '${discards.length} · ${formatBytes(bytes)}',
+          value: '${activeDiscards.length}, ${formatBytes(bytes)}',
         ),
-        _Group(children: [
-          for (final i in discards.where((d) => !issueIds.contains(d.itemId)))
-            _FileRow(
-              item: i,
-              state: state,
-              trailing: formatBytes(i.file.sizeBytes),
-              onTap: () => _editDecision(i),
-            ),
-        ]),
+        _Group(
+          children: [
+            for (final i in activeDiscards)
+              _FileRow(
+                item: i,
+                state: state,
+                trailing: formatBytes(i.file.sizeBytes),
+                badgeLabel: (toTrash && i.file.isTrashSupported)
+                    ? 'Trash'
+                    : 'Permanent',
+                badgeWarning: !(toTrash && i.file.isTrashSupported),
+                onTap: () => _editDecision(i),
+              ),
+          ],
+        ),
       ],
       for (final entry in byDest.entries) ...[
         WSectionHeader(
           title: 'Move to ${entry.key}',
           value: '${entry.value.length}',
         ),
-        _Group(children: [
-          for (final i in entry.value)
-            _FileRow(
-              item: i,
-              state: state,
-              trailing: formatBytes(i.file.sizeBytes),
-              onTap: () => _editDecision(i),
-            ),
-        ]),
+        _Group(
+          children: [
+            for (final i in entry.value)
+              _FileRow(
+                item: i,
+                state: state,
+                trailing: formatBytes(i.file.sizeBytes),
+                onTap: () => _editDecision(i),
+              ),
+          ],
+        ),
       ],
       if (keeps.isNotEmpty) ...[
         WSectionHeader(
@@ -413,10 +495,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           onAction: () => setState(() => _showKeeps = !_showKeeps),
         ),
         if (_showKeeps)
-          _Group(children: [
-            for (final i in keeps)
-              _FileRow(item: i, state: state, onTap: () => _editDecision(i)),
-          ])
+          _Group(
+            children: [
+              for (final i in keeps)
+                _FileRow(item: i, state: state, onTap: () => _editDecision(i)),
+            ],
+          )
         else
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
@@ -454,22 +538,28 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     final engine = _state.sessionEngine;
     switch (fix) {
       case _Fix.retry:
-        await _change((s) => engine.resolveConflictOrDestination(
-              session: s,
-              itemId: item.itemId,
-            ));
+        await _change(
+          (s) => engine.resolveConflictOrDestination(
+            session: s,
+            itemId: item.itemId,
+          ),
+        );
       case _Fix.keepBoth:
-        await _change((s) => engine.resolveConflictOrDestination(
-              session: s,
-              itemId: item.itemId,
-              conflictResolution: 'keepBoth',
-            ));
+        await _change(
+          (s) => engine.resolveConflictOrDestination(
+            session: s,
+            itemId: item.itemId,
+            conflictResolution: 'keepBoth',
+          ),
+        );
       case _Fix.skip:
-        await _change((s) => engine.updatePendingDecisionFromFinalReview(
-              session: s,
-              itemId: item.itemId,
-              newDecision: DecisionType.unmarked,
-            ));
+        await _change(
+          (s) => engine.updatePendingDecisionFromFinalReview(
+            session: s,
+            itemId: item.itemId,
+            newDecision: DecisionType.unmarked,
+          ),
+        );
       case _Fix.remove:
         await _change((s) => engine.removeItem(s, item.itemId));
       case _Fix.checkAgain:
@@ -478,27 +568,86 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         await _change((s) => engine.markDone(s, item.itemId));
       case _Fix.deleteForGood:
         _permanentOk.add(item.itemId);
-        await _change((s) => engine.resolveConflictOrDestination(
-              session: s,
-              itemId: item.itemId,
-            ));
+        await _change(
+          (s) => engine.resolveConflictOrDestination(
+            session: s,
+            itemId: item.itemId,
+          ),
+        );
       case _Fix.keepInstead:
-        await _change((s) => engine.updatePendingDecisionFromFinalReview(
-              session: s,
-              itemId: item.itemId,
-              newDecision: DecisionType.keep,
-            ));
+        await _change(
+          (s) => engine.updatePendingDecisionFromFinalReview(
+            session: s,
+            itemId: item.itemId,
+            newDecision: DecisionType.keep,
+          ),
+        );
       case _Fix.chooseFolder:
       case _Fix.reconnect:
         final picked = await _state.addLocalFolder();
         if (picked == null) return;
-        await _change((s) => engine.resolveConflictOrDestination(
-              session: s,
-              itemId: item.itemId,
-              newDestinationUri: fix == _Fix.chooseFolder ? picked.uri : null,
-              newDestinationLabel: fix == _Fix.chooseFolder ? picked.label : null,
-            ));
+        await _change(
+          (s) => engine.resolveConflictOrDestination(
+            session: s,
+            itemId: item.itemId,
+            newDestinationUri: fix == _Fix.chooseFolder ? picked.uri : null,
+            newDestinationLabel: fix == _Fix.chooseFolder ? picked.label : null,
+          ),
+        );
     }
+  }
+
+  Future<void> _retryAllUnavailable(List<SessionItem> items) async {
+    final ids = items.map((i) => i.itemId).toList();
+    await _change((s) => _state.sessionEngine.recheckItems(s, ids));
+  }
+
+  Future<void> _locateUnavailableFolder(List<SessionItem> items) async {
+    final picked = await _state.addLocalFolder();
+    if (picked == null || !mounted) return;
+    final s = _session;
+    if (s == null) return;
+    try {
+      final result = await _state.sessionEngine.relocateUnavailableInFolder(
+        session: s,
+        itemIds: items.map((i) => i.itemId),
+        folderUri: picked.uri,
+      );
+      if (!mounted) return;
+      setState(() => _session = result.session);
+      showWSnackbar(
+        context,
+        result.foundCount > 0
+            ? 'Found ${result.foundCount} of ${items.length} files in ${picked.label}.'
+            : 'None of those files were found in ${picked.label}.',
+      );
+    } catch (_) {
+      if (mounted) showWSnackbar(context, 'Could not scan that folder.');
+    }
+  }
+
+  Future<void> _removeAllUnavailable(List<SessionItem> items) async {
+    final ids = items.map((i) => i.itemId).toList();
+    await _change((s) => _state.sessionEngine.removeItems(s, ids));
+  }
+
+  Future<void> _retargetMissingDestGroup(List<SessionItem> items) async {
+    final picked = await _state.addLocalFolder();
+    if (picked == null || !mounted) return;
+    final ids = items.map((i) => i.itemId).toList();
+    await _change(
+      (s) => _state.sessionEngine.updateDestinationForItems(
+        session: s,
+        itemIds: ids,
+        destinationUri: picked.uri,
+        destinationLabel: picked.label,
+      ),
+    );
+  }
+
+  Future<void> _unmarkGroup(List<SessionItem> items) async {
+    final ids = items.map((i) => i.itemId).toList();
+    await _change((s) => _state.sessionEngine.unmarkItems(s, ids));
   }
 }
 
@@ -524,8 +673,10 @@ class _ReviewHeader extends StatelessWidget {
           ),
           const SizedBox(width: WSpace.xxs),
           Expanded(
-            child: Text('Check before applying',
-                style: WType.title.copyWith(color: c.ink)),
+            child: Text(
+              'Check before applying',
+              style: WType.title.copyWith(color: c.ink),
+            ),
           ),
           PopupMenuButton<int>(
             tooltip: 'More',
@@ -569,10 +720,14 @@ class _TotalHero extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (discards > 0) ...[
-            Text(formatBytes(bytes),
-                style: WType.figures(WType.display).copyWith(color: c.ink)),
-            Text('will be freed',
-                style: WType.body.copyWith(color: c.inkMuted)),
+            Text(
+              formatBytes(bytes),
+              style: WType.figures(WType.display).copyWith(color: c.ink),
+            ),
+            Text(
+              'will be freed',
+              style: WType.body.copyWith(color: c.inkMuted),
+            ),
           ] else
             Text(
               parts.isEmpty ? 'No changes yet' : 'Nothing will be deleted',
@@ -580,15 +735,19 @@ class _TotalHero extends StatelessWidget {
             ),
           if (parts.isNotEmpty) ...[
             const SizedBox(height: WSpace.sm),
-            Text(parts.join(' · '),
-                style: WType.figures(WType.caption).copyWith(color: c.inkMuted)),
+            Text(
+              parts.join(', '),
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
           ],
           if (discards > 0) ...[
             const SizedBox(height: WSpace.xxs),
             Row(
               children: [
                 Icon(
-                  toTrash ? Symbols.restore_from_trash_rounded : Symbols.warning_rounded,
+                  toTrash
+                      ? Symbols.restore_from_trash_rounded
+                      : Symbols.warning_rounded,
                   size: WSize.iconSmall,
                   color: toTrash ? c.inkMuted : c.warning,
                 ),
@@ -598,8 +757,9 @@ class _TotalHero extends StatelessWidget {
                     toTrash
                         ? 'Discards go to Trash, where you can restore them.'
                         : 'Discards are deleted for good.',
-                    style: WType.caption
-                        .copyWith(color: toTrash ? c.inkMuted : c.warning),
+                    style: WType.caption.copyWith(
+                      color: toTrash ? c.inkMuted : c.warning,
+                    ),
                   ),
                 ),
               ],
@@ -635,18 +795,45 @@ class _FileRow extends StatelessWidget {
     required this.state,
     required this.onTap,
     this.trailing,
+    this.badgeLabel,
+    this.badgeWarning = false,
   });
 
   final SessionItem item;
   final WhittleAppState state;
   final VoidCallback onTap;
   final String? trailing;
+  final String? badgeLabel;
+  final bool badgeWarning;
 
   @override
   Widget build(BuildContext context) {
+    final c = WColors.of(context);
     final warn = item.file.safetyWarning.requiresExtraWarning
         ? (item.file.safetyWarning.warningTitle ?? 'Important file')
         : null;
+    final badge = badgeLabel == null
+        ? null
+        : Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: badgeWarning ? c.warningTint : c.sunken,
+              borderRadius: WRadius.smAll,
+              border: Border.all(
+                color: badgeWarning
+                    ? c.warning.withValues(alpha: 0.35)
+                    : c.hairline,
+              ),
+            ),
+            child: Text(
+              badgeLabel!,
+              style: WType.caption.copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: badgeWarning ? c.warning : c.inkMuted,
+              ),
+            ),
+          );
     return WListRow(
       leading: WRowThumbnail(
         child: FileThumbnail(
@@ -658,8 +845,206 @@ class _FileRow extends StatelessWidget {
       ),
       title: item.file.name,
       subtitle: warn ?? item.file.parentPath,
-      value: trailing,
+      trailing: badge == null
+          ? null
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (trailing != null)
+                  Text(
+                    trailing!,
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
+                  ),
+                const SizedBox(height: 2),
+                badge,
+              ],
+            ),
+      value: badge == null ? trailing : null,
       onTap: onTap,
+    );
+  }
+}
+
+class _BulkUnavailableCard extends StatelessWidget {
+  const _BulkUnavailableCard({
+    required this.items,
+    required this.expanded,
+    required this.onToggleExpand,
+    required this.onRetryAll,
+    required this.onLocateFolder,
+    required this.onRemoveAll,
+  });
+
+  final List<SessionItem> items;
+  final bool expanded;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onRetryAll;
+  final VoidCallback onLocateFolder;
+  final VoidCallback onRemoveAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.gutter,
+        0,
+        WSpace.gutter,
+        WSpace.xs,
+      ),
+      child: WCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Symbols.warning_rounded,
+                  size: WSize.iconSmall,
+                  color: c.warning,
+                ),
+                const SizedBox(width: WSpace.xs),
+                Expanded(
+                  child: Text(
+                    'Unavailable files (${items.length})',
+                    style: WType.label.copyWith(color: c.ink),
+                  ),
+                ),
+                WButton.text(
+                  label: expanded ? 'Hide' : 'Show all',
+                  onPressed: onToggleExpand,
+                ),
+              ],
+            ),
+            const SizedBox(height: WSpace.xxs),
+            Text(
+              'These files were moved, renamed, or deleted outside Whittle. '
+              'They are not counted toward freed space.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+            if (expanded) ...[
+              const SizedBox(height: WSpace.xs),
+              for (final item in items)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    item.file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.caption.copyWith(color: c.ink),
+                  ),
+                ),
+            ],
+            const SizedBox(height: WSpace.sm),
+            Wrap(
+              spacing: WSpace.xs,
+              runSpacing: WSpace.xs,
+              children: [
+                WButton.secondary(label: 'Retry all', onPressed: onRetryAll),
+                WButton.secondary(
+                  label: 'Locate folder',
+                  onPressed: onLocateFolder,
+                ),
+                WButton.text(
+                  label: 'Remove all ${items.length}',
+                  onPressed: onRemoveAll,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BulkMissingDestCard extends StatelessWidget {
+  const _BulkMissingDestCard({
+    required this.folderLabel,
+    required this.items,
+    required this.expanded,
+    required this.onToggleExpand,
+    required this.onPickFolder,
+    required this.onUnmarkAll,
+  });
+
+  final String folderLabel;
+  final List<SessionItem> items;
+  final bool expanded;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onPickFolder;
+  final VoidCallback onUnmarkAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.gutter,
+        0,
+        WSpace.gutter,
+        WSpace.xs,
+      ),
+      child: WCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Symbols.folder_off_rounded,
+                  size: WSize.iconSmall,
+                  color: c.warning,
+                ),
+                const SizedBox(width: WSpace.xs),
+                Expanded(
+                  child: Text(
+                    'Missing folder: $folderLabel (${items.length})',
+                    style: WType.label.copyWith(color: c.ink),
+                  ),
+                ),
+                WButton.text(
+                  label: expanded ? 'Hide' : 'Show all',
+                  onPressed: onToggleExpand,
+                ),
+              ],
+            ),
+            const SizedBox(height: WSpace.xxs),
+            Text(
+              'The destination folder is no longer available for these '
+              '${items.length} files.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+            if (expanded) ...[
+              const SizedBox(height: WSpace.xs),
+              for (final item in items)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    item.file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.caption.copyWith(color: c.ink),
+                  ),
+                ),
+            ],
+            const SizedBox(height: WSpace.sm),
+            Wrap(
+              spacing: WSpace.xs,
+              runSpacing: WSpace.xs,
+              children: [
+                WButton.secondary(
+                  label: 'Pick folder for all ${items.length}',
+                  onPressed: onPickFolder,
+                ),
+                WButton.text(label: 'Unmark all', onPressed: onUnmarkAll),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -688,8 +1073,10 @@ List<_Fix> _fixesFor(SessionItem item) {
     ExecutionStatus.trashUnavailable => [_Fix.deleteForGood, _Fix.keepInstead],
     ExecutionStatus.needsInspection => [_Fix.checkAgain, _Fix.markDone],
     _ when err.contains('destination') => [_Fix.chooseFolder, _Fix.skip],
-    _ when err.contains('access') || err.contains('permission') =>
-      [_Fix.reconnect, _Fix.skip],
+    _ when err.contains('access') || err.contains('permission') => [
+      _Fix.reconnect,
+      _Fix.skip,
+    ],
     _ => [_Fix.retry, _Fix.skip],
   };
 }
@@ -710,19 +1097,30 @@ class _IssueRow extends StatelessWidget {
     final c = WColors.of(context);
     final fixes = _fixesFor(item);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(WSpace.md, WSpace.sm, WSpace.md, WSpace.sm),
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.md,
+        WSpace.sm,
+        WSpace.md,
+        WSpace.sm,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Symbols.error_rounded, size: WSize.iconSmall, color: c.warning),
+              Icon(
+                Symbols.error_rounded,
+                size: WSize.iconSmall,
+                color: c.warning,
+              ),
               const SizedBox(width: WSpace.xs),
               Expanded(
-                child: Text(item.file.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: WType.label.copyWith(color: c.ink)),
+                child: Text(
+                  item.file.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: WType.label.copyWith(color: c.ink),
+                ),
               ),
             ],
           ),
@@ -771,7 +1169,11 @@ class _ApplyBar extends StatelessWidget {
         border: Border(top: BorderSide(color: c.hairline)),
       ),
       padding: const EdgeInsets.fromLTRB(
-          WSpace.gutter, WSpace.sm, WSpace.gutter, WSpace.xs),
+        WSpace.gutter,
+        WSpace.sm,
+        WSpace.gutter,
+        WSpace.xs,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -833,8 +1235,10 @@ class _ApplyingView extends StatelessWidget {
             semanticValue: '$done of $total',
           ),
           const SizedBox(height: WSpace.xs),
-          Text('$done of $total',
-              style: WType.figures(WType.label).copyWith(color: c.ink)),
+          Text(
+            '$done of $total',
+            style: WType.figures(WType.label).copyWith(color: c.ink),
+          ),
           const SizedBox(height: WSpace.xxs),
           Text(
             current,
@@ -843,8 +1247,10 @@ class _ApplyingView extends StatelessWidget {
             style: WType.caption.copyWith(color: c.inkMuted),
           ),
           const SizedBox(height: WSpace.lg),
-          Text('Keep Whittle open until this finishes.',
-              style: WType.caption.copyWith(color: c.inkMuted)),
+          Text(
+            'Keep Whittle open until this finishes.',
+            style: WType.caption.copyWith(color: c.inkMuted),
+          ),
           const SizedBox(height: WSpace.xs),
           WButton.text(
             label: onStop == null ? 'Stopping…' : 'Stop after this file',
@@ -872,7 +1278,9 @@ class _DoneView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
-    final ok = summary.outcomes.where((o) => o.status == ExecutionStatus.succeeded);
+    final ok = summary.outcomes.where(
+      (o) => o.status == ExecutionStatus.succeeded,
+    );
     final moved = ok.where((o) => o.decision == DecisionType.move).length;
     final sorted = summary.succeededCount;
     final freed = summary.reclaimedBytes;
@@ -882,7 +1290,9 @@ class _DoneView extends StatelessWidget {
         children: [
           const Spacer(),
           WhittleBirdMascot(
-            mood: issueCount == 0 ? WhittleBirdMood.happy : WhittleBirdMood.surprised,
+            mood: issueCount == 0
+                ? WhittleBirdMood.happy
+                : WhittleBirdMood.surprised,
             size: 150,
           ),
           const SizedBox(height: WSpace.lg),
@@ -899,7 +1309,7 @@ class _DoneView extends StatelessWidget {
             [
               '$sorted ${sorted == 1 ? 'file' : 'files'} sorted',
               if (moved > 0) '$moved moved',
-            ].join(' · '),
+            ].join(', '),
             style: WType.figures(WType.body).copyWith(color: c.inkMuted),
           ),
           if (issueCount > 0) ...[
@@ -907,9 +1317,13 @@ class _DoneView extends StatelessWidget {
             WCard(
               padding: EdgeInsets.zero,
               child: WListRow(
-                leading: WRowIcon(Symbols.error_rounded,
-                    color: c.warning, background: c.warningTint),
-                title: '$issueCount ${issueCount == 1 ? 'needs' : 'need'} a look',
+                leading: WRowIcon(
+                  Symbols.error_rounded,
+                  color: c.warning,
+                  background: c.warningTint,
+                ),
+                title:
+                    '$issueCount ${issueCount == 1 ? 'needs' : 'need'} a look',
                 subtitle: 'Nothing was lost. See what to do.',
                 chevron: true,
                 onTap: onShowIssues,
