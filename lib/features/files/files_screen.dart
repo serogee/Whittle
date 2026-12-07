@@ -182,17 +182,25 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                 if (!widget.embeddedInShell)
                   _StandaloneHeader(
                     title: tab?.title ?? 'Files',
+                    subtitle: tab == null ? null : _folderSummary(tab),
                     onBack: () => inSubfolder
                         ? state.navigateTabBack(tabIdx)
                         : Navigator.of(context).maybePop(),
                     onTabMenu: tab == null
                         ? null
                         : () => _tabMenu(context, state, tabIdx),
+                  )
+                else if (tab != null)
+                  _EmbeddedHeader(
+                    title: tab.title,
+                    subtitle: _folderSummary(tab),
+                    onOpenDrawer: AppShellScope.maybeOf(context)?.openDrawer,
                   ),
                 if (!widget.embeddedInShell && state.folderTabs.isNotEmpty)
                   _TabStrip(
                     state: state,
                     onOpenMenu: () => _tabMenu(context, state, tabIdx),
+                    onNewTab: () => _newTab(context, state),
                   ),
                 if (tab != null)
                   _BreadcrumbBar(
@@ -234,6 +242,19 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         state.toggleTabSelection(tabIdx, e.uri);
       }
     }
+  }
+
+  String? _folderSummary(FolderTabState tab) {
+    if (tab.isLoading && tab.entries.isEmpty) return null;
+    if (tab.loadError != null) return null;
+    final visible = _visible(tab);
+    if (visible.isEmpty) return 'Empty folder';
+    final folders = visible.where((e) => e.isDirectory).length;
+    final files = visible.length - folders;
+    return [
+      if (folders > 0) '$folders ${folders == 1 ? 'folder' : 'folders'}',
+      if (files > 0) '$files ${files == 1 ? 'file' : 'files'}',
+    ].join(', ');
   }
 
   List<FileEntry> _visible(FolderTabState tab) {
@@ -905,14 +926,76 @@ class _AllFilesAccessGate extends StatelessWidget {
   }
 }
 
+class _EmbeddedHeader extends StatelessWidget {
+  const _EmbeddedHeader({
+    required this.title,
+    required this.subtitle,
+    required this.onOpenDrawer,
+  });
+
+  final String title;
+  final String? subtitle;
+  final VoidCallback? onOpenDrawer;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Container(
+      color: c.surface,
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.xxs,
+        WSpace.xxs,
+        WSpace.gutter,
+        WSpace.xxs,
+      ),
+      child: Row(
+        children: [
+          if (onOpenDrawer != null)
+            WIconButton(
+              icon: Symbols.menu_rounded,
+              tooltip: 'Navigation menu',
+              onPressed: onOpenDrawer!,
+            )
+          else
+            const SizedBox(width: WSpace.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: WType.title.copyWith(color: c.ink),
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _StandaloneHeader extends StatelessWidget {
   const _StandaloneHeader({
     required this.title,
+    this.subtitle,
     required this.onBack,
     required this.onTabMenu,
   });
 
   final String title;
+  final String? subtitle;
   final VoidCallback onBack;
   final VoidCallback? onTabMenu;
 
@@ -930,11 +1013,25 @@ class _StandaloneHeader extends StatelessWidget {
           ),
           const SizedBox(width: WSpace.xxs),
           Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: WType.title.copyWith(color: c.ink),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: WType.title.copyWith(color: c.ink),
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WType.figures(WType.caption)
+                        .copyWith(color: c.inkMuted),
+                  ),
+              ],
             ),
           ),
           if (onTabMenu != null)
@@ -1279,49 +1376,133 @@ class _SelectionBar extends StatelessWidget {
 }
 
 class _TabStrip extends StatelessWidget {
-  const _TabStrip({required this.state, required this.onOpenMenu});
+  const _TabStrip({
+    required this.state,
+    required this.onOpenMenu,
+    required this.onNewTab,
+  });
 
   final WhittleAppState state;
   final VoidCallback onOpenMenu;
+  final VoidCallback onNewTab;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     return Container(
-      height: 44,
+      height: 49,
       decoration: BoxDecoration(
         color: c.surface,
         border: Border(bottom: BorderSide(color: c.hairline)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Semantics(
+            button: true,
+            label: 'Folder tab menu',
+            child: InkWell(
+              onTap: onOpenMenu,
+              child: SizedBox(
+                width: WSize.target,
+                height: WSize.target,
+                child: Icon(
+                  Symbols.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: c.inkMuted,
+                ),
+              ),
+            ),
+          ),
+          Container(width: 1, color: c.hairline),
           Expanded(
-            child: ListView.separated(
+            child: ListView.builder(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
               itemCount: state.folderTabs.length,
-              separatorBuilder: (_, _) => const SizedBox(width: WSpace.xs),
               itemBuilder: (_, i) {
                 final t = state.folderTabs[i];
-                return Center(
-                  child: WChip(
-                    label: t.title,
-                    icon: Symbols.folder_rounded,
-                    selected: i == state.activeTabIndex,
+                final active = i == state.activeTabIndex;
+                final closable = state.folderTabs.length > 1;
+                return Semantics(
+                  selected: active,
+                  button: true,
+                  label: t.title,
+                  child: InkWell(
                     onTap: () => state.selectTab(i),
-                    onRemove: state.folderTabs.length > 1
-                        ? () => state.closeTab(i)
-                        : null,
-                    removeTooltip: 'Close ${t.title} tab',
+                    child: Container(
+                      height: WSize.target,
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: active ? c.ink : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                      ),
+                      padding: EdgeInsets.only(
+                        left: WSpace.sm,
+                        right: closable ? 0 : WSpace.sm,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Symbols.folder_rounded,
+                            size: 16,
+                            color: active ? c.ink : c.inkMuted,
+                          ),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 136),
+                            child: Text(
+                              t.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WType.caption.copyWith(
+                                color: active ? c.ink : c.inkMuted,
+                                fontWeight: active
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (closable)
+                            Semantics(
+                              button: true,
+                              label: 'Close ${t.title} tab',
+                              child: InkWell(
+                                onTap: () => state.closeTab(i),
+                                child: SizedBox(
+                                  width: WSize.target,
+                                  height: WSize.target,
+                                  child: Icon(
+                                    Symbols.close_rounded,
+                                    size: 16,
+                                    color: active ? c.ink : c.inkSubtle,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 );
               },
             ),
           ),
-          WIconButton(
-            icon: Symbols.keyboard_arrow_down_rounded,
-            tooltip: 'Folder tab menu',
-            onPressed: onOpenMenu,
+          Container(width: 1, color: c.hairline),
+          Semantics(
+            button: true,
+            label: 'New folder tab',
+            child: InkWell(
+              onTap: onNewTab,
+              child: SizedBox(
+                width: WSize.target,
+                height: WSize.target,
+                child: Icon(Symbols.add_rounded, size: 20, color: c.inkMuted),
+              ),
+            ),
           ),
         ],
       ),
@@ -1349,12 +1530,10 @@ class _EntryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
-    final folderLabel = entry.childCount != null
-        ? '(${entry.childCount}) ${formatShortDate(entry.modifiedAt)}'
-        : 'Folder, ${formatShortDate(entry.modifiedAt)}';
-    final meta = entry.isDirectory
-        ? folderLabel
-        : '${formatBytes(entry.sizeBytes)}, ${formatShortDate(entry.modifiedAt)}';
+    final dateText = formatShortDate(entry.modifiedAt);
+    final trailingValue = entry.isDirectory
+        ? (entry.childCount != null ? '(${entry.childCount})' : null)
+        : formatBytes(entry.sizeBytes);
     final thumb = entry.isDirectory
         ? const WRowIcon(Symbols.folder_rounded)
         : WRowThumbnail(
@@ -1387,8 +1566,8 @@ class _EntryRow extends StatelessWidget {
                 )
               : thumb,
           title: entry.name,
-          subtitle: meta,
-          chevron: entry.isDirectory && !selecting,
+          subtitle: dateText,
+          value: trailingValue,
           onTap: onTap,
           onLongPress: onLongPress,
         ),

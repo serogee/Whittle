@@ -221,6 +221,66 @@ void main() {
       await settle();
       expect(appState.activeWorkspaceTabId, WorkspaceTab.homeId);
 
+      // Left tab menu button has 48dp touch target and clones / closes folder tabs.
+      final menuFinder = find.byKey(const ValueKey('workspace_tab_menu'));
+      expect(menuFinder, findsOneWidget);
+      expect(tester.getSize(menuFinder).width, greaterThanOrEqualTo(48));
+      expect(tester.getSize(menuFinder).height, greaterThanOrEqualTo(48));
+      await tester.tap(menuFinder);
+      await settle();
+      expect(find.text('New folder tab'), findsOneWidget);
+      final newFolderRow = find.ancestor(
+        of: find.text('New folder tab'),
+        matching: find.byType(WListRow),
+      );
+      tester.widget<WListRow>(newFolderRow.first).onTap?.call();
+      await settle();
+      expect(
+        appState.workspaceTabs
+            .where((t) => t.kind == WorkspaceTabKind.folder)
+            .length,
+        1,
+      );
+
+      // Clone current folder tab from the left tab menu.
+      await tester.tap(menuFinder);
+      await settle();
+      expect(find.text('Clone current folder tab'), findsOneWidget);
+      final cloneRow = find.ancestor(
+        of: find.text('Clone current folder tab'),
+        matching: find.byType(WListRow),
+      );
+      tester.widget<WListRow>(cloneRow.first).onTap?.call();
+      await settle();
+      expect(
+        appState.workspaceTabs
+            .where((t) => t.kind == WorkspaceTabKind.folder)
+            .length,
+        2,
+      );
+
+      // Close other tabs keeps Home + the active folder tab.
+      await tester.tap(menuFinder);
+      await settle();
+      final closeOthersRow = find.ancestor(
+        of: find.text('Close other tabs'),
+        matching: find.byType(WListRow),
+      );
+      tester.widget<WListRow>(closeOthersRow.first).onTap?.call();
+      await settle();
+      expect(appState.workspaceTabs.length, 2);
+
+      // Hamburger drawer opens from any shell screen and navigates cleanly.
+      final drawerBtn = find.byTooltip('Navigation menu');
+      expect(drawerBtn, findsWidgets);
+      await tester.tap(drawerBtn.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Duplicate files'), findsOneWidget);
+      await tester.tap(find.text('Duplicate files'));
+      await settle();
+      expect(appState.activeWorkspaceTab.kind, WorkspaceTabKind.duplicates);
+
       // Disabling appWideTabs removes the app-wide workspace tab bar.
       await tester.runAsync(
         () => appState.updateSettings(

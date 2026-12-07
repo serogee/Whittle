@@ -3,6 +3,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../design/design.dart';
+import '../../state/review_controller.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/tab_visibility.dart';
 import '../cleanup/group_cleanup_screen.dart';
@@ -11,10 +12,12 @@ import '../files/files_screen.dart';
 import '../home/home_screen.dart';
 import '../review/review_screen.dart';
 import '../sessions/sessions_screen.dart';
+import '../settings/settings_screen.dart';
 
-/// Descendant access to app-wide workspace tab navigation when enabled.
+/// Descendant access to app-wide workspace tab navigation and drawer when enabled.
 class AppShellController {
   const AppShellController({
+    required this.openDrawer,
     required this.openGroupCleanup,
     required this.openFiles,
     required this.openDuplicates,
@@ -23,11 +26,13 @@ class AppShellController {
     required this.setIndividualReviewActive,
   });
 
+  final VoidCallback openDrawer;
   final VoidCallback openGroupCleanup;
   final VoidCallback openFiles;
   final VoidCallback openDuplicates;
   final VoidCallback openSessions;
-  final void Function(String sessionId, String title) openReview;
+  final void Function(String sessionId, String title, {bool startInIndividual})
+  openReview;
   final ValueChanged<bool> setIndividualReviewActive;
 }
 
@@ -50,11 +55,12 @@ class AppShellScope extends InheritedWidget {
   bool updateShouldNotify(AppShellScope oldWidget) => false;
 }
 
-/// Unified browser-style app shell.
+/// Unified multi-tab app shell.
 ///
 /// `Home` is the sole permanent pinned tab on the far left; Group Cleanup,
 /// Sessions, Duplicates, Review sessions, and Folder tabs open as closable
-/// workspace tabs with per-tab nested Navigators and Back handling.
+/// flat underline tabs with per-tab nested Navigators, Back handling, a left
+/// tab-actions menu (`⌄`), and a slide-out navigation drawer (`☰`).
 /// When `settings.appWideTabs` is disabled, renders `HomeScreen` directly.
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -64,6 +70,7 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final Map<String, GlobalKey<NavigatorState>> _navKeys = {};
   final Map<String, _ShellRouteObserver> _observers = {};
   final Map<String, bool> _tabInIndividualReview = {};
@@ -108,6 +115,10 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _handleBack(WhittleAppState state) async {
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      _scaffoldKey.currentState!.closeDrawer();
+      return;
+    }
     final activeTab = state.activeWorkspaceTab;
     final nav = _navKeys[activeTab.id]?.currentState;
     if (nav != null) {
@@ -124,6 +135,65 @@ class _AppShellState extends State<AppShell> {
         state.selectWorkspaceTab(WorkspaceTab.homeId);
       }
     }
+  }
+
+  Future<void> _openTabActionsSheet(
+    BuildContext context,
+    WhittleAppState state,
+  ) async {
+    final activeTab = state.activeWorkspaceTab;
+    final isFolder = activeTab.kind == WorkspaceTabKind.folder;
+    final hasOtherClosable = state.workspaceTabs.any(
+      (t) => t.closable && t.id != activeTab.id,
+    );
+    await showWBottomSheet<void>(
+      context: context,
+      title: 'Tabs',
+      scrollable: false,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          WListRow(
+            leading: const WRowIcon(Symbols.add_rounded),
+            title: 'New folder tab',
+            subtitle: 'Open Internal Storage in a new tab',
+            onTap: () {
+              Navigator.of(ctx).pop();
+              state.openWorkspaceTab(
+                WorkspaceTabKind.folder,
+                forceNewFolder: true,
+              );
+            },
+          ),
+          if (isFolder)
+            WListRow(
+              leading: const WRowIcon(Symbols.tab_duplicate_rounded),
+              title: 'Clone current folder tab',
+              subtitle: 'Open another tab at ${activeTab.title}',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                state.cloneFolderWorkspaceTab(activeTab.id);
+              },
+            ),
+          if (hasOtherClosable)
+            WListRow(
+              leading: const WRowIcon(Symbols.close_rounded),
+              title: 'Close other tabs',
+              subtitle: 'Keep Home and ${activeTab.title}',
+              onTap: () {
+                Navigator.of(ctx).pop();
+                state.closeOtherWorkspaceTabs(activeTab.id);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openSettings(BuildContext context, WhittleAppState state) {
+    Navigator.of(context, rootNavigator: true)
+        .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()))
+        .then((_) => state.refreshSessions());
   }
 
   @override
@@ -154,16 +224,19 @@ class _AppShellState extends State<AppShell> {
         activeTab.id == WorkspaceTab.homeId && activeDepth <= 1;
 
     final controller = AppShellController(
+      openDrawer: () => _scaffoldKey.currentState?.openDrawer(),
       openGroupCleanup: () =>
           state.openWorkspaceTab(WorkspaceTabKind.groupCleanup),
       openFiles: () => state.openWorkspaceTab(WorkspaceTabKind.folder),
       openDuplicates: () => state.openWorkspaceTab(WorkspaceTabKind.duplicates),
       openSessions: () => state.openWorkspaceTab(WorkspaceTabKind.sessions),
-      openReview: (sessionId, title) => state.openWorkspaceTab(
-        WorkspaceTabKind.review,
-        sessionId: sessionId,
-        title: title,
-      ),
+      openReview: (sessionId, title, {bool startInIndividual = false}) =>
+          state.openWorkspaceTab(
+            WorkspaceTabKind.review,
+            sessionId: sessionId,
+            title: title,
+            startInIndividual: startInIndividual,
+          ),
       setIndividualReviewActive: (active) =>
           _setIndividualMode(activeTab.id, active),
     );
@@ -177,7 +250,22 @@ class _AppShellState extends State<AppShell> {
           _handleBack(state);
         },
         child: Scaffold(
+          key: _scaffoldKey,
           backgroundColor: c.paper,
+          drawer: _AppShellDrawer(
+            state: state,
+            onSelectHome: () => state.openWorkspaceTab(WorkspaceTabKind.home),
+            onSelectGroupCleanup: controller.openGroupCleanup,
+            onSelectSessions: controller.openSessions,
+            onSelectDuplicates: controller.openDuplicates,
+            onOpenInternalStorage: () =>
+                state.openWorkspaceTab(WorkspaceTabKind.folder),
+            onOpenNewFolderTab: () => state.openWorkspaceTab(
+              WorkspaceTabKind.folder,
+              forceNewFolder: true,
+            ),
+            onOpenSettings: () => _openSettings(context, state),
+          ),
           body: SafeArea(
             bottom: false,
             child: Column(
@@ -188,6 +276,7 @@ class _AppShellState extends State<AppShell> {
                     activeTabId: activeTab.id,
                     onSelect: state.selectWorkspaceTab,
                     onClose: state.closeWorkspaceTab,
+                    onOpenMenu: () => _openTabActionsSheet(context, state),
                     onNewFolderTab: () => state.openWorkspaceTab(
                       WorkspaceTabKind.folder,
                       forceNewFolder: true,
@@ -233,6 +322,7 @@ class _AppShellState extends State<AppShell> {
       ),
       WorkspaceTabKind.review => ReviewScreen(
         sessionId: tab.sessionId ?? '',
+        initialMode: tab.startInIndividual ? ReviewMode.cards : ReviewMode.grid,
         onIndividualModeChanged: (active) => _setIndividualMode(tab.id, active),
       ),
       WorkspaceTabKind.folder => FilesScreen(
@@ -240,6 +330,201 @@ class _AppShellState extends State<AppShell> {
         embeddedInShell: true,
       ),
     };
+  }
+}
+
+class _AppShellDrawer extends StatelessWidget {
+  const _AppShellDrawer({
+    required this.state,
+    required this.onSelectHome,
+    required this.onSelectGroupCleanup,
+    required this.onSelectSessions,
+    required this.onSelectDuplicates,
+    required this.onOpenInternalStorage,
+    required this.onOpenNewFolderTab,
+    required this.onOpenSettings,
+  });
+
+  final WhittleAppState state;
+  final VoidCallback onSelectHome;
+  final VoidCallback onSelectGroupCleanup;
+  final VoidCallback onSelectSessions;
+  final VoidCallback onSelectDuplicates;
+  final VoidCallback onOpenInternalStorage;
+  final VoidCallback onOpenNewFolderTab;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final activeKind = state.activeWorkspaceTab.kind;
+
+    void pick(VoidCallback action) {
+      Navigator.of(context).pop();
+      action();
+    }
+
+    return Drawer(
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                WSpace.gutter,
+                WSpace.md,
+                WSpace.gutter,
+                WSpace.sm,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Whittle', style: WType.title.copyWith(color: c.ink)),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Offline file cleanup',
+                    style: WType.caption.copyWith(color: c.inkMuted),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: c.hairline),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: WSpace.xs),
+                children: [
+                  _DrawerItem(
+                    icon: Symbols.home_rounded,
+                    label: 'Home',
+                    selected: activeKind == WorkspaceTabKind.home,
+                    onTap: () => pick(onSelectHome),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.tune_rounded,
+                    label: 'Group cleanup',
+                    selected: activeKind == WorkspaceTabKind.groupCleanup,
+                    onTap: () => pick(onSelectGroupCleanup),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.layers_rounded,
+                    label: 'Sessions',
+                    trailing: state.sessions.isEmpty
+                        ? null
+                        : '${state.sessions.length}',
+                    selected: activeKind == WorkspaceTabKind.sessions,
+                    onTap: () => pick(onSelectSessions),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.photo_library_rounded,
+                    label: 'Duplicate files',
+                    selected: activeKind == WorkspaceTabKind.duplicates,
+                    onTap: () => pick(onSelectDuplicates),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      WSpace.gutter,
+                      WSpace.md,
+                      WSpace.gutter,
+                      WSpace.xxs,
+                    ),
+                    child: Text(
+                      'Files',
+                      style: WType.caption.copyWith(
+                        color: c.inkSubtle,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.folder_rounded,
+                    label: 'Internal Storage',
+                    selected: activeKind == WorkspaceTabKind.folder,
+                    onTap: () => pick(onOpenInternalStorage),
+                  ),
+                  _DrawerItem(
+                    icon: Symbols.create_new_folder_rounded,
+                    label: 'New folder tab',
+                    onTap: () => pick(onOpenNewFolderTab),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: c.hairline),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: WSpace.xxs),
+              child: _DrawerItem(
+                icon: Symbols.settings_rounded,
+                label: 'Settings',
+                onTap: () => pick(onOpenSettings),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DrawerItem extends StatelessWidget {
+  const _DrawerItem({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.trailing,
+    this.selected = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final String? trailing;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: WSpace.xs, vertical: 2),
+      child: Material(
+        color: selected ? c.sunken : Colors.transparent,
+        borderRadius: WRadius.mdAll,
+        child: InkWell(
+          borderRadius: WRadius.mdAll,
+          onTap: onTap,
+          child: SizedBox(
+            height: 48,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.sm),
+              child: Row(
+                children: [
+                  Icon(icon, size: 20, color: selected ? c.ink : c.inkMuted),
+                  const SizedBox(width: WSpace.sm),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: WType.label.copyWith(
+                        color: selected ? c.ink : c.inkMuted,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (trailing != null)
+                    Text(
+                      trailing!,
+                      style: WType.figures(WType.caption)
+                          .copyWith(color: c.inkMuted),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -289,12 +574,13 @@ class _ShellRouteObserver extends NavigatorObserver {
   }
 }
 
-class _WorkspaceTabBar extends StatelessWidget {
+class _WorkspaceTabBar extends StatefulWidget {
   const _WorkspaceTabBar({
     required this.tabs,
     required this.activeTabId,
     required this.onSelect,
     required this.onClose,
+    required this.onOpenMenu,
     required this.onNewFolderTab,
   });
 
@@ -302,16 +588,46 @@ class _WorkspaceTabBar extends StatelessWidget {
   final String activeTabId;
   final ValueChanged<String> onSelect;
   final ValueChanged<String> onClose;
+  final VoidCallback onOpenMenu;
   final VoidCallback onNewFolderTab;
 
-  static IconData _iconFor(WorkspaceTabKind kind) => switch (kind) {
-    WorkspaceTabKind.home => Symbols.home_rounded,
-    WorkspaceTabKind.groupCleanup => Symbols.tune_rounded,
-    WorkspaceTabKind.sessions => Symbols.layers_rounded,
-    WorkspaceTabKind.duplicates => Symbols.photo_library_rounded,
-    WorkspaceTabKind.review => Symbols.view_carousel_rounded,
-    WorkspaceTabKind.folder => Symbols.folder_rounded,
-  };
+  @override
+  State<_WorkspaceTabBar> createState() => _WorkspaceTabBarState();
+}
+
+class _WorkspaceTabBarState extends State<_WorkspaceTabBar> {
+  final Map<String, GlobalKey> _itemKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleScrollToActive();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WorkspaceTabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final liveIds = widget.tabs.map((t) => t.id).toSet();
+    _itemKeys.removeWhere((id, _) => !liveIds.contains(id));
+    if (oldWidget.activeTabId != widget.activeTabId ||
+        oldWidget.tabs.length != widget.tabs.length) {
+      _scheduleScrollToActive();
+    }
+  }
+
+  void _scheduleScrollToActive() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _itemKeys[widget.activeTabId]?.currentContext;
+      if (ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.5,
+        duration: WMotion.duration(context, WDurations.page),
+        curve: WCurves.standard,
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -324,23 +640,41 @@ class _WorkspaceTabBar extends StatelessWidget {
       ),
       child: Row(
         children: [
+          Semantics(
+            key: const ValueKey('workspace_tab_menu'),
+            button: true,
+            label: 'Tab menu',
+            child: InkWell(
+              onTap: widget.onOpenMenu,
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Icon(
+                  Symbols.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: c.inkMuted,
+                ),
+              ),
+            ),
+          ),
+          Container(width: 1, height: 22, color: c.hairline),
           Expanded(
-            child: ListView.separated(
+            child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
-              itemCount: tabs.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) {
-                final tab = tabs[i];
-                final active = tab.id == activeTabId;
-                return _WorkspaceTabPill(
-                  tab: tab,
-                  icon: _iconFor(tab.kind),
-                  active: active,
-                  onTap: () => onSelect(tab.id),
-                  onClose: tab.closable ? () => onClose(tab.id) : null,
-                );
-              },
+              child: Row(
+                children: [
+                  for (final tab in widget.tabs)
+                    _WorkspaceTabItem(
+                      key: _itemKeys.putIfAbsent(tab.id, GlobalKey.new),
+                      tab: tab,
+                      active: tab.id == widget.activeTabId,
+                      onTap: () => widget.onSelect(tab.id),
+                      onClose: tab.closable
+                          ? () => widget.onClose(tab.id)
+                          : null,
+                    ),
+                ],
+              ),
             ),
           ),
           Container(width: 1, height: 22, color: c.hairline),
@@ -348,7 +682,7 @@ class _WorkspaceTabBar extends StatelessWidget {
             button: true,
             label: 'New folder tab',
             child: InkWell(
-              onTap: onNewFolderTab,
+              onTap: widget.onNewFolderTab,
               child: SizedBox(
                 width: 48,
                 height: 48,
@@ -362,17 +696,16 @@ class _WorkspaceTabBar extends StatelessWidget {
   }
 }
 
-class _WorkspaceTabPill extends StatelessWidget {
-  const _WorkspaceTabPill({
+class _WorkspaceTabItem extends StatelessWidget {
+  const _WorkspaceTabItem({
+    super.key,
     required this.tab,
-    required this.icon,
     required this.active,
     required this.onTap,
     required this.onClose,
   });
 
   final WorkspaceTab tab;
-  final IconData icon;
   final bool active;
   final VoidCallback onTap;
   final VoidCallback? onClose;
@@ -380,23 +713,11 @@ class _WorkspaceTabPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
-    final bg = active ? c.ink : c.sunken;
-    final fg = active ? c.onInk : c.inkMuted;
+    final fg = active ? c.ink : c.inkMuted;
     return SizedBox(
       height: 48,
       child: Stack(
-        alignment: Alignment.center,
         children: [
-          Positioned.fill(
-            top: 6,
-            bottom: 6,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: WRadius.pillAll,
-              ),
-            ),
-          ),
           Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -412,33 +733,28 @@ class _WorkspaceTabPill extends StatelessWidget {
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    borderRadius: WRadius.pillAll,
                     onTap: onTap,
                     child: Padding(
                       padding: EdgeInsets.only(
-                        left: 12,
-                        right: onClose != null ? 0 : 12,
+                        left: 14,
+                        right: onClose != null ? 2 : 14,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(icon, size: 15, color: fg),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 112),
-                            child: Text(
-                              tab.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: WType.caption.copyWith(
-                                color: fg,
-                                fontWeight: active
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                              ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 112),
+                          child: Text(
+                            tab.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: WType.label.copyWith(
+                              fontSize: 13,
+                              color: fg,
+                              fontWeight: active
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -455,7 +771,6 @@ class _WorkspaceTabPill extends StatelessWidget {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      borderRadius: WRadius.pillAll,
                       onTap: onClose,
                       child: SizedBox(
                         width: 48,
@@ -464,7 +779,7 @@ class _WorkspaceTabPill extends StatelessWidget {
                           child: Icon(
                             Symbols.close_rounded,
                             size: 16,
-                            color: fg,
+                            color: active ? c.ink : c.inkSubtle,
                           ),
                         ),
                       ),
@@ -473,6 +788,21 @@ class _WorkspaceTabPill extends StatelessWidget {
                 ),
             ],
           ),
+          if (active)
+            Positioned(
+              left: 8,
+              right: 8,
+              bottom: 0,
+              child: Container(
+                height: 3,
+                decoration: BoxDecoration(
+                  color: c.ink,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(2),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

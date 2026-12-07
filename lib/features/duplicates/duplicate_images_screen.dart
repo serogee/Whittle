@@ -10,6 +10,7 @@ import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../review/final_review_screen.dart';
+import '../shell/app_shell.dart';
 
 /// Finds photos that are exact copies, then lets the user pick which
 /// copies go. The scan starts on open; nothing is selected until the user
@@ -278,6 +279,7 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
       }
     }
 
+    final shell = AppShellScope.maybeOf(context);
     return Scaffold(
       backgroundColor: c.paper,
       body: SafeArea(
@@ -292,6 +294,12 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
                       icon: Symbols.arrow_back_rounded,
                       tooltip: 'Back',
                       onPressed: () => Navigator.of(context).maybePop(),
+                    )
+                  else if (shell != null)
+                    WIconButton(
+                      icon: Symbols.menu_rounded,
+                      tooltip: 'Navigation menu',
+                      onPressed: shell.openDrawer,
                     )
                   else
                     const SizedBox(width: WSpace.sm),
