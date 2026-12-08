@@ -16,6 +16,7 @@ import '../../state/whittle_app_state.dart';
 import '../../theme/whittle_motion.dart';
 import '../../widgets/file_preview_surface.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../../widgets/preview_image_cache.dart';
 import '../../widgets/tab_visibility.dart';
 import '../files/file_preview_screen.dart';
 import '../settings/quick_move_screen.dart';
@@ -885,6 +886,7 @@ class _IndividualViewState extends State<_IndividualView>
   bool _showCoach = false;
   bool _quickMoveExpanded = false;
   int _lastScrolledIndex = -1;
+  int _lastPrefetchedIndex = -1;
 
   ReviewController get c => widget.controller;
 
@@ -973,6 +975,24 @@ class _IndividualViewState extends State<_IndividualView>
           duration: WDurations.state,
           curve: WCurves.standard,
         );
+      }
+    });
+  }
+
+  void _prefetchNeighbors(int index, StorageGateway gateway) {
+    if (index == _lastPrefetchedIndex) return;
+    _lastPrefetchedIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final items = c.session?.items;
+      if (items == null || items.isEmpty) return;
+      for (final offset in const [1, 2, -1]) {
+        final targetIdx = index + offset;
+        if (targetIdx >= 0 && targetIdx < items.length) {
+          unawaited(
+            PreviewImageCache.prefetch(context, items[targetIdx].file, gateway),
+          );
+        }
       }
     });
   }
@@ -1149,6 +1169,7 @@ class _IndividualViewState extends State<_IndividualView>
       return const WEmptyState(message: 'No files in this session.');
     }
     _syncFilmstrip(c.currentIndex);
+    _prefetchNeighbors(c.currentIndex, state.gateway);
 
     final file = item.file;
     final reduced = WMotion.reduced(context);
