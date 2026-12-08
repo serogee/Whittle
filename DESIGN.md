@@ -399,6 +399,14 @@ Sentence-case label step in muted ink, 48dp minimum height, optional mono figure
 ### Mascot
 The Rive bird is not part of the kit. It appears only in empty states, scanning and success, never in routine controls.
 
+## Tabs & Back Navigation
+
+- **Single working tab by default:** `Home` stays pinned on the far left of the workspace tab bar. After one working tab is open, normal navigation from Home, the sidebar, Files, or Group Cleanup reuses and overwrites the current tab (or the last opened tab when launching from Home) instead of stacking extra tabs.
+- **Explicit multi-tab creation:** Additional tabs are created only from the right-hand tab menu (`New folder tab`, `Clone current folder tab`).
+- **Per-tab back history:** Overwriting a non-Home tab pushes its previous page onto that tab's back stack. Pressing Back pops the previous page (so sessions launched from Files return to that exact folder and sessions from Group Cleanup return to Group Cleanup). When the stack is empty, Back closes the tab and returns to `Home` (saved sessions stay in local SQLite).
+- **Home in the sidebar vs Home in the tab bar:** Selecting `Home` in the navigation drawer closes the active tab and goes to `Home`. Tapping the pinned `Home` icon in the tab bar switches to `Home` without closing open tabs.
+- **Review immersion:** The workspace tab strip stays hidden across both Individual and Grid review views, and modal sheets such as File Info never bring it back.
+
 ## Do's and Don'ts
 
 ### Do:
