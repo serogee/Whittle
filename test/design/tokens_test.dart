@@ -21,6 +21,8 @@ void main() {
         }
         expect(contrast(c.inkMuted, c.sunken), greaterThanOrEqualTo(4.5));
         expect(contrast(c.onInk, c.ink), greaterThanOrEqualTo(4.5));
+        final opaqueScrim = Color.alphaBlend(c.scrim, const Color(0xFF000000));
+        expect(contrast(c.onScrim, opaqueScrim), greaterThanOrEqualTo(4.5));
       });
 
       test('each decision meets AA on its tint, the page and its fill', () {

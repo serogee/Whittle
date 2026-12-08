@@ -23,6 +23,7 @@ class WhittleSettingsData {
     this.themeMode = 'system',
     this.onboardingCompleted = false,
     this.proceedInTopBar = false,
+    this.swipeAnimationsEnabled = true,
     this.activeQuickMovePresetId,
     this.appWideTabs = true,
     this.hideTabsInIndividualReview = true,
@@ -37,6 +38,7 @@ class WhittleSettingsData {
   final String themeMode;
   final bool onboardingCompleted;
   final bool proceedInTopBar;
+  final bool swipeAnimationsEnabled;
   final String? activeQuickMovePresetId;
   final bool appWideTabs;
   final bool hideTabsInIndividualReview;
@@ -51,6 +53,7 @@ class WhittleSettingsData {
     String? themeMode,
     bool? onboardingCompleted,
     bool? proceedInTopBar,
+    bool? swipeAnimationsEnabled,
     String? activeQuickMovePresetId,
     bool? appWideTabs,
     bool? hideTabsInIndividualReview,
@@ -65,6 +68,8 @@ class WhittleSettingsData {
       themeMode: themeMode ?? this.themeMode,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
       proceedInTopBar: proceedInTopBar ?? this.proceedInTopBar,
+      swipeAnimationsEnabled:
+          swipeAnimationsEnabled ?? this.swipeAnimationsEnabled,
       activeQuickMovePresetId:
           activeQuickMovePresetId ?? this.activeQuickMovePresetId,
       appWideTabs: appWideTabs ?? this.appWideTabs,
@@ -1985,6 +1990,7 @@ class WhittleDatabase implements FileHashCache {
       themeMode: map['theme_mode'] ?? 'system',
       onboardingCompleted: map['onboarding_completed'] == 'true',
       proceedInTopBar: map['proceed_in_top_bar'] == 'true',
+      swipeAnimationsEnabled: map['swipe_animations_enabled'] != 'false',
       activeQuickMovePresetId: map['active_quick_move_preset_id'],
       appWideTabs: map['app_wide_tabs'] != 'false',
       hideTabsInIndividualReview:

@@ -1732,6 +1732,10 @@ class WhittleAppState extends ChangeNotifier {
     await db.saveSetting('deletion_preference', next.deletionPreference.name);
     await db.saveSetting('theme_mode', next.themeMode);
     await db.saveSetting('proceed_in_top_bar', next.proceedInTopBar.toString());
+    await db.saveSetting(
+      'swipe_animations_enabled',
+      next.swipeAnimationsEnabled.toString(),
+    );
     await db.saveSetting('app_wide_tabs', next.appWideTabs.toString());
     await db.saveSetting(
       'hide_tabs_in_individual_review',
