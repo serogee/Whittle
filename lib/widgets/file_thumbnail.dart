@@ -31,6 +31,25 @@ class FileThumbnail extends StatefulWidget {
     this.fit = BoxFit.cover,
   });
 
+  static String cacheKeyFor(FileEntry entry) =>
+      '${entry.uri}:${entry.modifiedAt.millisecondsSinceEpoch}';
+
+  /// Returns cached thumbnail bytes synchronously if already loaded, so full
+  /// previews can paint an instant placeholder while resolving screen resolution.
+  static Uint8List? cachedBytesFor(FileEntry entry) =>
+      _ThumbCache.get(cacheKeyFor(entry));
+
+  /// Stores thumbnail bytes in the shared thumbnail LRU if not already cached.
+  static void primeCache(FileEntry entry, Uint8List? bytes) {
+    final key = cacheKeyFor(entry);
+    if (!_ThumbCache.contains(key)) {
+      _ThumbCache.put(key, bytes);
+    }
+  }
+
+  /// Clears the thumbnail cache (for isolated tests).
+  static void clearCacheForTests() => _ThumbCache._cache.clear();
+
   final FileEntry entry;
   final StorageGateway gateway;
   final double? size;
@@ -52,8 +71,7 @@ class _FileThumbnailState extends State<FileThumbnail> {
           widget.entry.category == FileCategory.animatedImages ||
           widget.entry.category == FileCategory.videos);
 
-  String get _cacheKey =>
-      '${widget.entry.uri}:${widget.entry.modifiedAt.millisecondsSinceEpoch}';
+  String get _cacheKey => FileThumbnail.cacheKeyFor(widget.entry);
 
   @override
   void initState() {
@@ -140,10 +158,8 @@ class _FileThumbnailState extends State<FileThumbnail> {
                 ),
                 child: Text(
                   formatDurationMs(widget.entry.durationMs!),
-                  style: WType.figures(WType.caption).copyWith(
-                    color: Colors.white,
-                    fontSize: 11,
-                  ),
+                  style: WType.figures(WType.caption)
+                      .copyWith(color: Colors.white, fontSize: 11),
                 ),
               ),
             ),

@@ -34,6 +34,66 @@ enum WorkspaceTabKind {
   }
 }
 
+/// Snapshot of one page shown inside a [WorkspaceTab], used to restore prior
+/// pages on Back without special-casing each parent screen.
+class WorkspacePage {
+  const WorkspacePage({
+    required this.kind,
+    required this.title,
+    this.sessionId,
+    this.folderUri,
+    this.folderDisplayPath,
+    this.folderViewMode,
+    this.folderSortField,
+    this.folderSortAscending,
+    this.startInIndividual = true,
+  });
+
+  final WorkspaceTabKind kind;
+  final String title;
+  final String? sessionId;
+  final String? folderUri;
+  final String? folderDisplayPath;
+  final FolderViewMode? folderViewMode;
+  final SortField? folderSortField;
+  final bool? folderSortAscending;
+  final bool startInIndividual;
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind.name,
+    'title': title,
+    if (sessionId != null) 'sessionId': sessionId,
+    if (folderUri != null) 'folderUri': folderUri,
+    if (folderDisplayPath != null) 'folderDisplayPath': folderDisplayPath,
+    if (folderViewMode != null) 'folderViewMode': folderViewMode!.name,
+    if (folderSortField != null) 'folderSortField': folderSortField!.name,
+    if (folderSortAscending != null) 'folderSortAscending': folderSortAscending,
+    if (startInIndividual) 'startInIndividual': true,
+  };
+
+  static WorkspacePage? fromJson(Map<String, dynamic> m) {
+    final kind = WorkspaceTabKind.fromName((m['kind'] as String?) ?? '');
+    if (kind == WorkspaceTabKind.home) return null;
+    final viewModeName = m['folderViewMode'] as String?;
+    final sortFieldName = m['folderSortField'] as String?;
+    return WorkspacePage(
+      kind: kind,
+      title: (m['title'] as String?) ?? 'Tab',
+      sessionId: m['sessionId'] as String?,
+      folderUri: m['folderUri'] as String?,
+      folderDisplayPath: m['folderDisplayPath'] as String?,
+      folderViewMode: viewModeName == null
+          ? null
+          : FolderViewMode.fromName(viewModeName),
+      folderSortField: sortFieldName == null
+          ? null
+          : SortField.fromName(sortFieldName),
+      folderSortAscending: m['folderSortAscending'] as bool?,
+      startInIndividual: (m['startInIndividual'] as bool?) ?? true,
+    );
+  }
+}
+
 class WorkspaceTab {
   const WorkspaceTab({
     required this.id,
@@ -42,7 +102,9 @@ class WorkspaceTab {
     this.sessionId,
     this.folderTabId,
     this.openerTabId,
-    this.startInIndividual = false,
+    this.startInIndividual = true,
+    this.backStack = const [],
+    this.pageVersion = 0,
   });
 
   static const String homeId = 'workspace_home';
@@ -59,17 +121,47 @@ class WorkspaceTab {
   final String? folderTabId;
   final String? openerTabId;
   final bool startInIndividual;
+  final List<WorkspacePage> backStack;
+
+  /// Incremented whenever the page rendered inside this tab changes so the
+  /// nested navigator mounts the new screen cleanly.
+  final int pageVersion;
 
   bool get closable => kind != WorkspaceTabKind.home;
 
-  WorkspaceTab copyWith({String? title}) => WorkspaceTab(
-    id: id,
+  WorkspacePage toPage({FolderTabState? folder}) => WorkspacePage(
     kind: kind,
-    title: title ?? this.title,
+    title: folder?.title ?? title,
     sessionId: sessionId,
-    folderTabId: folderTabId,
-    openerTabId: openerTabId,
+    folderUri: folder?.currentUri,
+    folderDisplayPath: folder?.displayPath,
+    folderViewMode: folder?.viewMode,
+    folderSortField: folder?.sortField,
+    folderSortAscending: folder?.sortAscending,
     startInIndividual: startInIndividual,
+  );
+
+  WorkspaceTab copyWith({
+    WorkspaceTabKind? kind,
+    String? title,
+    String? sessionId,
+    bool clearSessionId = false,
+    String? folderTabId,
+    bool clearFolderTabId = false,
+    String? openerTabId,
+    bool? startInIndividual,
+    List<WorkspacePage>? backStack,
+    int? pageVersion,
+  }) => WorkspaceTab(
+    id: id,
+    kind: kind ?? this.kind,
+    title: title ?? this.title,
+    sessionId: clearSessionId ? null : (sessionId ?? this.sessionId),
+    folderTabId: clearFolderTabId ? null : (folderTabId ?? this.folderTabId),
+    openerTabId: openerTabId ?? this.openerTabId,
+    startInIndividual: startInIndividual ?? this.startInIndividual,
+    backStack: backStack ?? this.backStack,
+    pageVersion: pageVersion ?? this.pageVersion,
   );
 
   Map<String, dynamic> toJson({FolderTabState? folder}) => {
@@ -80,6 +172,8 @@ class WorkspaceTab {
     'folderTabId': folderTabId,
     'openerTabId': openerTabId,
     if (startInIndividual) 'startInIndividual': true,
+    if (backStack.isNotEmpty)
+      'backStack': [for (final p in backStack) p.toJson()],
     if (folder != null) ...{
       'folderUri': folder.currentUri,
       'folderDisplayPath': folder.displayPath,
@@ -355,6 +449,24 @@ class WhittleAppState extends ChangeNotifier {
         final title = (m['title'] as String?) ?? 'Tab';
         if (id.isEmpty) continue;
 
+        final restoredBackStack = <WorkspacePage>[];
+        final rawStack = m['backStack'];
+        if (rawStack is List) {
+          for (final entry in rawStack) {
+            if (entry is! Map) continue;
+            final page = WorkspacePage.fromJson(
+              Map<String, dynamic>.from(entry),
+            );
+            if (page == null) continue;
+            if (page.kind == WorkspaceTabKind.review &&
+                (page.sessionId == null ||
+                    !sessions.any((s) => s.id == page.sessionId))) {
+              continue;
+            }
+            restoredBackStack.add(page);
+          }
+        }
+
         if (kind == WorkspaceTabKind.review) {
           final sid = m['sessionId'] as String?;
           if (sid == null || !sessions.any((s) => s.id == sid)) continue;
@@ -365,7 +477,8 @@ class WhittleAppState extends ChangeNotifier {
               title: title,
               sessionId: sid,
               openerTabId: m['openerTabId'] as String?,
-              startInIndividual: (m['startInIndividual'] as bool?) ?? false,
+              startInIndividual: (m['startInIndividual'] as bool?) ?? true,
+              backStack: restoredBackStack,
             ),
           );
         } else if (kind == WorkspaceTabKind.folder) {
@@ -412,6 +525,7 @@ class WhittleAppState extends ChangeNotifier {
               title: folderTitle,
               folderTabId: folderTabId,
               openerTabId: m['openerTabId'] as String?,
+              backStack: restoredBackStack,
             ),
           );
         } else {
@@ -421,6 +535,7 @@ class WhittleAppState extends ChangeNotifier {
               kind: kind,
               title: title,
               openerTabId: m['openerTabId'] as String?,
+              backStack: restoredBackStack,
             ),
           );
         }
@@ -517,9 +632,77 @@ class WhittleAppState extends ChangeNotifier {
     return folderTabs.indexWhere((t) => t.id == id);
   }
 
-  /// Opens or focuses a workspace tab. `Home` is permanent and pinned first;
-  /// `groupCleanup`, `sessions`, and `duplicates` focus an existing tab if open;
-  /// `review` and `folder` support multiple side-by-side tabs.
+  String _defaultTitleForKind(WorkspaceTabKind kind) => switch (kind) {
+    WorkspaceTabKind.home => 'Home',
+    WorkspaceTabKind.groupCleanup => 'Group cleanup',
+    WorkspaceTabKind.sessions => 'Sessions',
+    WorkspaceTabKind.duplicates => 'Duplicates',
+    WorkspaceTabKind.statistics => 'Statistics',
+    WorkspaceTabKind.history => 'History',
+    WorkspaceTabKind.review => 'Review',
+    WorkspaceTabKind.folder =>
+      _defaultFolderRoot()?.title ?? 'Internal Storage',
+  };
+
+  void _releaseFolderTabState(String? folderTabId) {
+    if (folderTabId == null) return;
+    if (workspaceTabs.any((t) => t.folderTabId == folderTabId)) return;
+    final fIdx = folderTabs.indexWhere((f) => f.id == folderTabId);
+    if (fIdx >= 0 && folderTabs.length > 1) {
+      folderTabs.removeAt(fIdx);
+      if (fIdx < activeTabIndex) {
+        activeTabIndex--;
+      } else if (activeTabIndex >= folderTabs.length) {
+        activeTabIndex = folderTabs.length - 1;
+      }
+    }
+  }
+
+  FolderTabState _allocateFolderState({
+    String? folderUri,
+    String? folderTitle,
+    String? folderDisplayPath,
+    FolderViewMode? viewMode,
+    SortField? sortField,
+    bool? sortAscending,
+    required bool forceNew,
+  }) {
+    final root = _defaultFolderRoot();
+    final targetUri = folderUri ?? root?.uri ?? _gateway.internalStorageRoot;
+    final targetTitle = folderTitle ?? root?.title ?? 'Internal Storage';
+    final targetDisplay = folderDisplayPath ?? root?.displayPath ?? targetTitle;
+
+    if (!forceNew &&
+        folderUri == null &&
+        folderTabs.isNotEmpty &&
+        !workspaceTabs.any((w) => w.folderTabId == folderTabs.first.id)) {
+      activeTabIndex = 0;
+      return folderTabs.first;
+    }
+
+    final folderState = openNewFolderTab(
+      uri: targetUri,
+      title: targetTitle,
+      displayPath: targetDisplay,
+      switchTo: true,
+      loadImmediately: true,
+      persist: false,
+    );
+    if (viewMode != null) folderState.viewMode = viewMode;
+    if (sortField != null) folderState.sortField = sortField;
+    if (sortAscending != null) folderState.sortAscending = sortAscending;
+    return folderState;
+  }
+
+  /// Opens a destination inside the workspace tab shell.
+  ///
+  /// - `Home` is permanent and pinned first; selecting it keeps existing tabs.
+  /// - By default (`createNewTab == false` and `forceNewFolder == false`),
+  ///   after one working tab exists, navigation overwrites the active non-Home
+  ///   tab (pushing its previous page onto its `backStack`) or, when on Home,
+  ///   overwrites the last opened non-Home tab with an empty `backStack`.
+  /// - Additional tabs are created only when explicitly requested via
+  ///   `createNewTab: true` or `forceNewFolder: true` from the tab bar menu.
   WorkspaceTab openWorkspaceTab(
     WorkspaceTabKind kind, {
     String? title,
@@ -528,7 +711,8 @@ class WhittleAppState extends ChangeNotifier {
     String? folderTitle,
     String? folderDisplayPath,
     bool forceNewFolder = false,
-    bool startInIndividual = false,
+    bool createNewTab = false,
+    bool startInIndividual = true,
   }) {
     if (kind == WorkspaceTabKind.home) {
       activeWorkspaceTabId = WorkspaceTab.homeId;
@@ -537,123 +721,223 @@ class WhittleAppState extends ChangeNotifier {
       return WorkspaceTab.home;
     }
 
+    final explicitNew = createNewTab || forceNewFolder;
     final openerId = activeWorkspaceTabId;
 
-    // Singleton workspace tabs focus the existing tab when already open.
-    if (kind == WorkspaceTabKind.groupCleanup ||
-        kind == WorkspaceTabKind.sessions ||
-        kind == WorkspaceTabKind.duplicates ||
-        kind == WorkspaceTabKind.statistics ||
-        kind == WorkspaceTabKind.history) {
-      final existing = workspaceTabs.where((t) => t.kind == kind).firstOrNull;
-      if (existing != null) {
-        activeWorkspaceTabId = existing.id;
+    // Explicit multi-tab creation (tab bar New folder tab / Clone).
+    if (explicitNew) {
+      if (kind == WorkspaceTabKind.folder) {
+        final folderState = _allocateFolderState(
+          folderUri: folderUri,
+          folderTitle: folderTitle ?? title,
+          folderDisplayPath: folderDisplayPath,
+          forceNew: true,
+        );
+        final wsTab = WorkspaceTab(
+          id: 'ws_folder_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
+          kind: WorkspaceTabKind.folder,
+          title: folderState.title,
+          folderTabId: folderState.id,
+          openerTabId: openerId,
+        );
+        workspaceTabs.add(wsTab);
+        activeWorkspaceTabId = wsTab.id;
         notifyListeners();
         unawaited(_persistWorkspaceTabs());
-        return existing;
+        return wsTab;
       }
-      final label =
-          title ??
-          switch (kind) {
-            WorkspaceTabKind.groupCleanup => 'Group cleanup',
-            WorkspaceTabKind.sessions => 'Sessions',
-            WorkspaceTabKind.duplicates => 'Duplicates',
-            WorkspaceTabKind.statistics => 'Statistics',
-            WorkspaceTabKind.history => 'History',
-            _ => 'Tab',
-          };
-      final tab = WorkspaceTab(
-        id: 'ws_${kind.name}_${DateTime.now().microsecondsSinceEpoch}',
+      final wsTab = WorkspaceTab(
+        id: 'ws_${kind.name}_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
         kind: kind,
-        title: label,
-        openerTabId: openerId,
-      );
-      workspaceTabs.add(tab);
-      activeWorkspaceTabId = tab.id;
-      notifyListeners();
-      unawaited(_persistWorkspaceTabs());
-      return tab;
-    }
-
-    if (kind == WorkspaceTabKind.review) {
-      final existing = sessionId == null
-          ? null
-          : workspaceTabs
-                .where(
-                  (t) =>
-                      t.kind == WorkspaceTabKind.review &&
-                      t.sessionId == sessionId,
-                )
-                .firstOrNull;
-      if (existing != null) {
-        activeWorkspaceTabId = existing.id;
-        notifyListeners();
-        unawaited(_persistWorkspaceTabs());
-        return existing;
-      }
-      final tab = WorkspaceTab(
-        id: 'ws_review_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
-        kind: WorkspaceTabKind.review,
-        title: title ?? 'Review',
-        sessionId: sessionId,
+        title: title ?? _defaultTitleForKind(kind),
+        sessionId: kind == WorkspaceTabKind.review ? sessionId : null,
         openerTabId: openerId,
         startInIndividual: startInIndividual,
       );
-      workspaceTabs.add(tab);
-      activeWorkspaceTabId = tab.id;
+      workspaceTabs.add(wsTab);
+      activeWorkspaceTabId = wsTab.id;
       notifyListeners();
       unawaited(_persistWorkspaceTabs());
-      return tab;
+      return wsTab;
     }
 
-    // Folder tab
-    if (!forceNewFolder && folderUri == null) {
-      final existingFolderWs = workspaceTabs
-          .where((t) => t.kind == WorkspaceTabKind.folder)
-          .firstOrNull;
-      if (existingFolderWs != null) {
-        selectWorkspaceTab(existingFolderWs.id);
-        return existingFolderWs;
+    // Decide whether to overwrite an existing tab or create the first tab.
+    final activeIdx = workspaceTabs.indexWhere(
+      (t) => t.id == activeWorkspaceTabId,
+    );
+    final bool fromHome =
+        activeIdx <= 0 ||
+        workspaceTabs[activeIdx].kind == WorkspaceTabKind.home;
+
+    int targetIdx = -1;
+    if (!fromHome) {
+      targetIdx = activeIdx;
+    } else if (workspaceTabs.length > 1) {
+      targetIdx = workspaceTabs.length - 1;
+    }
+
+    if (targetIdx > 0) {
+      final current = workspaceTabs[targetIdx];
+      // No-op if overwriting the active tab with the exact same page.
+      if (!fromHome &&
+          current.kind == kind &&
+          (kind != WorkspaceTabKind.review || current.sessionId == sessionId) &&
+          (kind != WorkspaceTabKind.folder ||
+              folderUri == null ||
+              folderTabById(current.folderTabId)?.currentUri == folderUri)) {
+        return current;
       }
+
+      final currentFolder = folderTabById(current.folderTabId);
+      final nextStack = fromHome
+          ? const <WorkspacePage>[]
+          : <WorkspacePage>[
+              ...current.backStack,
+              current.toPage(folder: currentFolder),
+            ];
+
+      String? nextFolderTabId;
+      String nextTitle;
+      if (kind == WorkspaceTabKind.folder) {
+        final folderState = _allocateFolderState(
+          folderUri: folderUri,
+          folderTitle: folderTitle ?? title,
+          folderDisplayPath: folderDisplayPath,
+          forceNew: folderUri != null,
+        );
+        nextFolderTabId = folderState.id;
+        nextTitle = folderState.title;
+      } else {
+        nextTitle = title ?? _defaultTitleForKind(kind);
+      }
+
+      final replacedFolderId = current.folderTabId;
+      final updated = current.copyWith(
+        kind: kind,
+        title: nextTitle,
+        sessionId: kind == WorkspaceTabKind.review ? sessionId : null,
+        clearSessionId: kind != WorkspaceTabKind.review,
+        folderTabId: nextFolderTabId,
+        clearFolderTabId: kind != WorkspaceTabKind.folder,
+        startInIndividual: kind == WorkspaceTabKind.review
+            ? startInIndividual
+            : false,
+        backStack: nextStack,
+        pageVersion: current.pageVersion + 1,
+      );
+      workspaceTabs[targetIdx] = updated;
+      if (replacedFolderId != null && replacedFolderId != nextFolderTabId) {
+        _releaseFolderTabState(replacedFolderId);
+      }
+      activeWorkspaceTabId = updated.id;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+      return updated;
     }
 
-    final root = _defaultFolderRoot();
-    final targetUri = folderUri ?? root?.uri ?? _gateway.internalStorageRoot;
-    final targetTitle =
-        folderTitle ?? title ?? root?.title ?? 'Internal Storage';
-    final targetDisplay = folderDisplayPath ?? root?.displayPath ?? targetTitle;
-
-    // Reuse an unattached initial FolderTabState if this is the first folder workspace tab.
-    FolderTabState folderState;
-    if (!forceNewFolder &&
-        folderUri == null &&
-        folderTabs.isNotEmpty &&
-        !workspaceTabs.any((w) => w.folderTabId == folderTabs.first.id)) {
-      folderState = folderTabs.first;
-      activeTabIndex = 0;
-    } else {
-      folderState = openNewFolderTab(
-        uri: targetUri,
-        title: targetTitle,
-        displayPath: targetDisplay,
-        switchTo: true,
-        loadImmediately: true,
-        persist: false,
+    // First working tab (only Home is open so far).
+    if (kind == WorkspaceTabKind.folder) {
+      final folderState = _allocateFolderState(
+        folderUri: folderUri,
+        folderTitle: folderTitle ?? title,
+        folderDisplayPath: folderDisplayPath,
+        forceNew: folderUri != null,
       );
+      final wsTab = WorkspaceTab(
+        id: 'ws_folder_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
+        kind: WorkspaceTabKind.folder,
+        title: folderState.title,
+        folderTabId: folderState.id,
+        openerTabId: openerId,
+      );
+      workspaceTabs.add(wsTab);
+      activeWorkspaceTabId = wsTab.id;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+      return wsTab;
     }
 
     final wsTab = WorkspaceTab(
-      id: 'ws_folder_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
-      kind: WorkspaceTabKind.folder,
-      title: folderState.title,
-      folderTabId: folderState.id,
+      id: 'ws_${kind.name}_${DateTime.now().microsecondsSinceEpoch}_${workspaceTabs.length}',
+      kind: kind,
+      title: title ?? _defaultTitleForKind(kind),
+      sessionId: kind == WorkspaceTabKind.review ? sessionId : null,
       openerTabId: openerId,
+      startInIndividual: startInIndividual,
     );
     workspaceTabs.add(wsTab);
     activeWorkspaceTabId = wsTab.id;
     notifyListeners();
     unawaited(_persistWorkspaceTabs());
     return wsTab;
+  }
+
+  /// Closes the current non-Home tab and switches to Home (used by Sidebar Home).
+  void closeCurrentTabAndGoHome() {
+    final active = activeWorkspaceTab;
+    if (active.closable) {
+      closeWorkspaceTab(active.id, focusHome: true);
+      return;
+    }
+    if (activeWorkspaceTabId != WorkspaceTab.homeId) {
+      activeWorkspaceTabId = WorkspaceTab.homeId;
+      notifyListeners();
+      unawaited(_persistWorkspaceTabs());
+    }
+  }
+
+  /// Handles Back on [tabId]: pops its `backStack` to restore the previous page
+  /// in place, or closes the tab and returns to Home when the stack is empty.
+  bool navigateBackFromTab(String tabId) {
+    final idx = workspaceTabs.indexWhere((t) => t.id == tabId);
+    if (idx <= 0) return false;
+    final current = workspaceTabs[idx];
+    if (current.backStack.isEmpty) {
+      closeWorkspaceTab(tabId, focusHome: true);
+      return true;
+    }
+
+    final nextStack = List<WorkspacePage>.from(current.backStack);
+    final prev = nextStack.removeLast();
+    final replacedFolderId = current.folderTabId;
+
+    String? restoredFolderId;
+    String restoredTitle = prev.title;
+    if (prev.kind == WorkspaceTabKind.folder) {
+      final folderState = _allocateFolderState(
+        folderUri: prev.folderUri,
+        folderTitle: prev.title,
+        folderDisplayPath: prev.folderDisplayPath,
+        viewMode: prev.folderViewMode,
+        sortField: prev.folderSortField,
+        sortAscending: prev.folderSortAscending,
+        forceNew: prev.folderUri != null,
+      );
+      restoredFolderId = folderState.id;
+      restoredTitle = folderState.title;
+    }
+
+    final restored = current.copyWith(
+      kind: prev.kind,
+      title: restoredTitle,
+      sessionId: prev.kind == WorkspaceTabKind.review ? prev.sessionId : null,
+      clearSessionId: prev.kind != WorkspaceTabKind.review,
+      folderTabId: restoredFolderId,
+      clearFolderTabId: prev.kind != WorkspaceTabKind.folder,
+      startInIndividual: prev.kind == WorkspaceTabKind.review
+          ? prev.startInIndividual
+          : false,
+      backStack: nextStack,
+      pageVersion: current.pageVersion + 1,
+    );
+    workspaceTabs[idx] = restored;
+    if (replacedFolderId != null && replacedFolderId != restoredFolderId) {
+      _releaseFolderTabState(replacedFolderId);
+    }
+    activeWorkspaceTabId = restored.id;
+    notifyListeners();
+    unawaited(_persistWorkspaceTabs());
+    return true;
   }
 
   void selectWorkspaceTab(String tabId) {
@@ -675,41 +959,57 @@ class WhittleAppState extends ChangeNotifier {
   );
 
   void closeWorkspaceTabsForSession(String sessionId) {
+    // Strip any finished session from back stacks first so Back never returns
+    // to a session that was already deleted.
+    for (var i = 0; i < workspaceTabs.length; i++) {
+      final tab = workspaceTabs[i];
+      if (tab.backStack.any(
+        (p) => p.kind == WorkspaceTabKind.review && p.sessionId == sessionId,
+      )) {
+        workspaceTabs[i] = tab.copyWith(
+          backStack: [
+            for (final p in tab.backStack)
+              if (!(p.kind == WorkspaceTabKind.review &&
+                  p.sessionId == sessionId))
+                p,
+          ],
+        );
+      }
+    }
+
     final matchingIds = [
       for (final t in workspaceTabs)
         if (t.kind == WorkspaceTabKind.review && t.sessionId == sessionId) t.id,
     ];
     for (final id in matchingIds) {
-      closeWorkspaceTab(id);
+      navigateBackFromTab(id);
     }
   }
 
-  void closeWorkspaceTab(String tabId) {
+  void closeWorkspaceTab(String tabId, {bool focusHome = false}) {
     final idx = workspaceTabs.indexWhere((t) => t.id == tabId);
     if (idx <= 0) return; // Home (index 0) is permanent and never closable.
     final removed = workspaceTabs.removeAt(idx);
     if (removed.kind == WorkspaceTabKind.folder &&
         removed.folderTabId != null) {
-      final fIdx = folderTabs.indexWhere((f) => f.id == removed.folderTabId);
-      if (fIdx >= 0 && folderTabs.length > 1) {
-        folderTabs.removeAt(fIdx);
-        if (fIdx < activeTabIndex) {
-          activeTabIndex--;
-        } else if (activeTabIndex >= folderTabs.length) {
-          activeTabIndex = folderTabs.length - 1;
-        }
-      }
+      _releaseFolderTabState(removed.folderTabId);
     }
     if (activeWorkspaceTabId == tabId) {
-      final opener = removed.openerTabId == null
-          ? null
-          : workspaceTabs.where((t) => t.id == removed.openerTabId).firstOrNull;
-      final fallbackIdx = (idx - 1).clamp(0, workspaceTabs.length - 1);
-      final next = opener ?? workspaceTabs[fallbackIdx];
-      activeWorkspaceTabId = next.id;
-      if (next.kind == WorkspaceTabKind.folder && next.folderTabId != null) {
-        final fIdx = folderTabs.indexWhere((f) => f.id == next.folderTabId);
-        if (fIdx >= 0) activeTabIndex = fIdx;
+      if (focusHome) {
+        activeWorkspaceTabId = WorkspaceTab.homeId;
+      } else {
+        final opener = removed.openerTabId == null
+            ? null
+            : workspaceTabs
+                  .where((t) => t.id == removed.openerTabId)
+                  .firstOrNull;
+        final fallbackIdx = (idx - 1).clamp(0, workspaceTabs.length - 1);
+        final next = opener ?? workspaceTabs[fallbackIdx];
+        activeWorkspaceTabId = next.id;
+        if (next.kind == WorkspaceTabKind.folder && next.folderTabId != null) {
+          final fIdx = folderTabs.indexWhere((f) => f.id == next.folderTabId);
+          if (fIdx >= 0) activeTabIndex = fIdx;
+        }
       }
     }
     notifyListeners();
@@ -1432,6 +1732,10 @@ class WhittleAppState extends ChangeNotifier {
     await db.saveSetting('deletion_preference', next.deletionPreference.name);
     await db.saveSetting('theme_mode', next.themeMode);
     await db.saveSetting('proceed_in_top_bar', next.proceedInTopBar.toString());
+    await db.saveSetting(
+      'swipe_animations_enabled',
+      next.swipeAnimationsEnabled.toString(),
+    );
     await db.saveSetting('app_wide_tabs', next.appWideTabs.toString());
     await db.saveSetting(
       'hide_tabs_in_individual_review',

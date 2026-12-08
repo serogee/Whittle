@@ -19,6 +19,16 @@ enum LibraryStatus {
   failed,
 }
 
+enum LibraryScanStage {
+  idle(''),
+  scanningStorage('Scanning storage…'),
+  updatingIndex('Updating library index…'),
+  computingSuggestions('Refreshing suggestions…');
+
+  const LibraryScanStage(this.label);
+  final String label;
+}
+
 /// Keeps a cached index of every accessible file and the Home suggestions
 /// computed from it. Cached numbers show instantly; a rescan runs when the
 /// cache is stale, access changes, or the user pulls to refresh.
@@ -38,6 +48,8 @@ class LibraryIndex extends ChangeNotifier {
 
   LibraryStatus status = LibraryStatus.empty;
   bool refreshing = false;
+  LibraryScanStage stage = LibraryScanStage.idle;
+  int scannedFileCount = 0;
   DateTime? indexedAt;
   int totalCount = 0;
   int totalBytes = 0;
@@ -118,15 +130,22 @@ class LibraryIndex extends ChangeNotifier {
 
   Future<void> _scan() async {
     refreshing = true;
+    stage = LibraryScanStage.scanningStorage;
+    scannedFileCount = 0;
     lastError = null;
     if (status != LibraryStatus.ready) status = LibraryStatus.scanning;
     _notify();
     try {
       final gw = gateway();
       final files = await gw.listAllAccessibleFiles();
+      scannedFileCount = files.length;
+      stage = LibraryScanStage.updatingIndex;
+      _notify();
       final now = _clock();
       await db.replaceLibrary(files, now, storageRoot: gw.internalStorageRoot);
       indexedAt = now;
+      stage = LibraryScanStage.computingSuggestions;
+      _notify();
       await _computeSuggestions();
       status = LibraryStatus.ready;
     } catch (e) {
@@ -134,6 +153,7 @@ class LibraryIndex extends ChangeNotifier {
       if (status != LibraryStatus.ready) status = LibraryStatus.failed;
     } finally {
       refreshing = false;
+      stage = LibraryScanStage.idle;
       _notify();
     }
   }

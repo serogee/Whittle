@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -15,9 +16,11 @@ import '../../state/whittle_app_state.dart';
 import '../../theme/whittle_motion.dart';
 import '../../widgets/file_preview_surface.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../../widgets/preview_image_cache.dart';
 import '../../widgets/tab_visibility.dart';
 import '../files/file_preview_screen.dart';
 import '../settings/quick_move_screen.dart';
+import '../shell/app_shell.dart';
 import 'final_review_screen.dart';
 
 WDecision? wDecisionOf(DecisionType d) => switch (d) {
@@ -34,7 +37,7 @@ class ReviewScreen extends StatefulWidget {
   const ReviewScreen({
     super.key,
     required this.sessionId,
-    this.initialMode = ReviewMode.grid,
+    this.initialMode = ReviewMode.cards,
     this.onIndividualModeChanged,
     this.idleTimeout = const Duration(minutes: 2),
   });
@@ -278,99 +281,68 @@ class _ReviewScreenState extends State<ReviewScreen>
           );
         }
         final inIndividual = controller.mode == ReviewMode.cards;
-        return PopScope(
-          canPop: !inIndividual,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && inIndividual) controller.setMode(ReviewMode.grid);
-          },
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) => _onUserActivity(),
-            onPointerMove: (_) => _onUserActivity(),
-            child: Scaffold(
-              backgroundColor: colors.paper,
-              body: SafeArea(
-                child: Column(
-                  children: [
-                    _TopBar(
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _onUserActivity(),
+          onPointerMove: (_) => _onUserActivity(),
+          child: Scaffold(
+            backgroundColor: colors.paper,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  _TopBar(
+                    controller: controller,
+                    session: session,
+                    proceedInTopBar: state.settings.proceedInTopBar,
+                    onProceed: _openFinalReview,
+                  ),
+                  if (!inIndividual) _RunningTotal(controller: controller),
+                  if (controller.unavailableCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xxs,
+                        WSpace.gutter,
+                        WSpace.xs,
+                      ),
+                      child: WBanner(
+                        tone: WBannerTone.warning,
+                        icon: Symbols.warning_rounded,
+                        message:
+                            '${controller.unavailableCount} '
+                            '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
+                            'no longer available.',
+                        actionLabel: 'Remove',
+                        onAction: controller.removeUnavailableItems,
+                      ),
+                    ),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: WMotion.duration(context, WDurations.state),
+                      switchInCurve: WCurves.standard,
+                      switchOutCurve: WCurves.standard,
+                      child: inIndividual
+                          ? _IndividualView(
+                              key: const ValueKey('individual'),
+                              controller: controller,
+                              proceedInTopBar: state.settings.proceedInTopBar,
+                              swipeAnimationsEnabled:
+                                  state.settings.swipeAnimationsEnabled,
+                              onProceed: _openFinalReview,
+                            )
+                          : _GridView(
+                              key: const ValueKey('grid'),
+                              controller: controller,
+                              scroll: _gridScroll,
+                            ),
+                    ),
+                  ),
+                  if (!inIndividual)
+                    _GridFooter(
                       controller: controller,
-                      session: session,
-                      proceedInTopBar: state.settings.proceedInTopBar,
-                      onProceed: _openFinalReview,
+                      onReview: _openFinalReview,
                     ),
-                    if (!inIndividual) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          WSpace.gutter,
-                          WSpace.xxs,
-                          WSpace.gutter,
-                          0,
-                        ),
-                        child: WSegmented<ReviewMode>(
-                          expand: true,
-                          segments: const [
-                            WSegment(
-                              value: ReviewMode.grid,
-                              label: 'Grid',
-                              icon: Symbols.grid_view_rounded,
-                            ),
-                            WSegment(
-                              value: ReviewMode.cards,
-                              label: 'Individual',
-                              icon: Symbols.view_carousel_rounded,
-                            ),
-                          ],
-                          selected: controller.mode,
-                          onChanged: controller.setMode,
-                        ),
-                      ),
-                      _RunningTotal(controller: controller),
-                    ],
-                    if (controller.unavailableCount > 0)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          WSpace.gutter,
-                          WSpace.xxs,
-                          WSpace.gutter,
-                          WSpace.xs,
-                        ),
-                        child: WBanner(
-                          tone: WBannerTone.warning,
-                          icon: Symbols.warning_rounded,
-                          message:
-                              '${controller.unavailableCount} '
-                              '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
-                              'no longer available.',
-                          actionLabel: 'Remove',
-                          onAction: controller.removeUnavailableItems,
-                        ),
-                      ),
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: WMotion.duration(context, WDurations.state),
-                        switchInCurve: WCurves.standard,
-                        switchOutCurve: WCurves.standard,
-                        child: inIndividual
-                            ? _IndividualView(
-                                key: const ValueKey('individual'),
-                                controller: controller,
-                                proceedInTopBar: state.settings.proceedInTopBar,
-                                onProceed: _openFinalReview,
-                              )
-                            : _GridView(
-                                key: const ValueKey('grid'),
-                                controller: controller,
-                                scroll: _gridScroll,
-                              ),
-                      ),
-                    ),
-                    if (!inIndividual)
-                      _GridFooter(
-                        controller: controller,
-                        onReview: _openFinalReview,
-                      ),
-                  ],
-                ),
+                ],
               ),
             ),
           ),
@@ -404,8 +376,16 @@ class _TopBar extends StatelessWidget {
         children: [
           WIconButton(
             icon: Symbols.arrow_back_rounded,
-            tooltip: inIndividual ? 'Back to grid' : 'Save and exit',
-            onPressed: () => Navigator.of(context).maybePop(),
+            tooltip: 'Save and exit',
+            onPressed: () {
+              final shell = AppShellScope.maybeOf(context);
+              if (shell?.navigateBack != null &&
+                  !Navigator.of(context).canPop()) {
+                shell!.navigateBack!();
+              } else {
+                Navigator.of(context).maybePop();
+              }
+            },
           ),
           const SizedBox(width: WSpace.xxs),
           Expanded(
@@ -428,69 +408,104 @@ class _TopBar extends StatelessWidget {
               ],
             ),
           ),
-          if (inIndividual) ...[
-            Semantics(
-              button: true,
-              label: 'Grid',
-              child: WPressable(
-                borderRadius: WRadius.pillAll,
-                onTap: () => controller.setMode(ReviewMode.grid),
-                child: Container(
-                  height: WSize.control,
-                  padding: const EdgeInsets.symmetric(horizontal: WSpace.sm),
-                  decoration: BoxDecoration(
-                    color: c.sunken,
-                    borderRadius: WRadius.pillAll,
-                    border: Border.all(color: c.hairline),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Symbols.grid_view_rounded,
-                        size: WSize.iconSmall,
-                        color: c.ink,
-                      ),
-                      const SizedBox(width: WSpace.xxs + 2),
-                      Text('Grid', style: WType.label.copyWith(color: c.ink)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            if (proceedInTopBar) ...[
-              const SizedBox(width: WSpace.xs),
-              Semantics(
-                button: true,
-                label: 'Proceed to Final Review',
-                child: WPressable(
-                  borderRadius: WRadius.pillAll,
-                  onTap: onProceed,
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: c.keep,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Symbols.arrow_forward_rounded,
-                      color: c.onKeep,
-                      size: 22,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: WSpace.xxs),
-            ],
-          ] else
+          if (!inIndividual)
             WIconButton(
               icon: Symbols.undo_rounded,
               tooltip: undoCount > 0 ? 'Undo ($undoCount)' : 'Nothing to undo',
               badge: undoCount > 0 ? undoCount : null,
               onPressed: undoCount > 0 ? controller.undo : null,
             ),
+          if (inIndividual && proceedInTopBar) ...[
+            Semantics(
+              button: true,
+              label: 'Proceed to Final Review',
+              child: WPressable(
+                borderRadius: WRadius.pillAll,
+                onTap: onProceed,
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: c.keep,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Symbols.arrow_forward_rounded,
+                    color: c.onKeep,
+                    size: 22,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: WSpace.xs),
+          ],
+          _ReviewModeSwapPill(
+            inIndividual: inIndividual,
+            onToggle: () => controller.setMode(
+              inIndividual ? ReviewMode.grid : ReviewMode.cards,
+            ),
+          ),
+          const SizedBox(width: WSpace.xxs),
         ],
+      ),
+    );
+  }
+}
+
+class _ReviewModeSwapPill extends StatelessWidget {
+  const _ReviewModeSwapPill({
+    required this.inIndividual,
+    required this.onToggle,
+  });
+
+  final bool inIndividual;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final label = inIndividual ? 'Grid' : 'Individual';
+    return Semantics(
+      button: true,
+      label: label,
+      child: WPressable(
+        borderRadius: WRadius.pillAll,
+        onTap: onToggle,
+        child: SizedBox(
+          height: WSize.target,
+          child: Center(
+            child: Container(
+              width: 112,
+              height: WSize.control,
+              padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
+              decoration: BoxDecoration(
+                color: c.sunken,
+                borderRadius: WRadius.pillAll,
+                border: Border.all(color: c.hairline),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Symbols.swap_horiz_rounded,
+                    size: WSize.iconSmall,
+                    color: c.ink,
+                  ),
+                  const SizedBox(width: WSpace.xxs + 2),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.label.copyWith(color: c.ink),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -738,7 +753,7 @@ class _SizePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
-    return _Pill(text: formatBytes(bytes), color: c.scrim, onColor: c.onInk);
+    return _Pill(text: formatBytes(bytes), color: c.scrim, onColor: c.onScrim);
   }
 }
 
@@ -791,12 +806,46 @@ class _GridFooter extends StatelessWidget {
               style: WType.figures(WType.label).copyWith(color: c.ink),
             ),
           ),
-          WButton.primary(
-            label: 'Review',
-            icon: Symbols.checklist_rounded,
-            onPressed: onReview,
-          ),
+          _ProceedPill(pendingCount: marked, onProceed: onReview),
         ],
+      ),
+    );
+  }
+}
+
+class _ProceedPill extends StatelessWidget {
+  const _ProceedPill({required this.pendingCount, required this.onProceed});
+
+  final int pendingCount;
+  final VoidCallback onProceed;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return WPressable(
+      borderRadius: WRadius.pillAll,
+      onTap: onProceed,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.sm,
+          vertical: WSpace.xxs + 2,
+        ),
+        decoration: BoxDecoration(
+          color: c.moveTint,
+          borderRadius: WRadius.pillAll,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              pendingCount > 0 ? 'Proceed ($pendingCount)' : 'Proceed',
+              style: WType.figures(WType.caption)
+                  .copyWith(color: c.move, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(width: WSpace.xxs),
+            Icon(Symbols.arrow_forward_rounded, size: 16, color: c.move),
+          ],
+        ),
       ),
     );
   }
@@ -809,11 +858,13 @@ class _IndividualView extends StatefulWidget {
     super.key,
     required this.controller,
     required this.proceedInTopBar,
+    required this.swipeAnimationsEnabled,
     required this.onProceed,
   });
 
   final ReviewController controller;
   final bool proceedInTopBar;
+  final bool swipeAnimationsEnabled;
   final VoidCallback onProceed;
 
   @override
@@ -821,15 +872,21 @@ class _IndividualView extends StatefulWidget {
 }
 
 class _IndividualViewState extends State<_IndividualView>
-    with SingleTickerProviderStateMixin {
-  Offset _drag = Offset.zero;
+    with TickerProviderStateMixin {
+  final ValueNotifier<Offset> _dragNotifier = ValueNotifier(Offset.zero);
+  final ValueNotifier<double> _cardScaleNotifier = ValueNotifier(1.0);
+  final ValueNotifier<double> _cardOpacityNotifier = ValueNotifier(1.0);
   late final AnimationController _anim;
+  late final AnimationController _hoverAnim;
   Animation<Offset>? _offsetAnim;
+  Animation<double>? _scaleAnim;
+  Animation<double>? _opacityAnim;
   final ScrollController _filmstripScroll = ScrollController();
   bool _throwing = false;
   bool _showCoach = false;
   bool _quickMoveExpanded = false;
   int _lastScrolledIndex = -1;
+  int _lastPrefetchedIndex = -1;
 
   ReviewController get c => widget.controller;
 
@@ -837,11 +894,44 @@ class _IndividualViewState extends State<_IndividualView>
   void initState() {
     super.initState();
     _anim = AnimationController.unbounded(vsync: this)
-      ..addListener(() {
-        final a = _offsetAnim;
-        if (a != null && mounted) setState(() => _drag = a.value);
-      });
+      ..addListener(_syncCardAnimValues);
+    _hoverAnim = AnimationController(
+      vsync: this,
+      duration: WDurations.page,
+      value: 0,
+    );
     _checkCoach();
+  }
+
+  void _syncCardAnimValues() {
+    if (!mounted) return;
+    final oa = _offsetAnim;
+    if (oa != null) _dragNotifier.value = oa.value;
+    final sa = _scaleAnim;
+    if (sa != null) _cardScaleNotifier.value = sa.value;
+    final opa = _opacityAnim;
+    if (opa != null) _cardOpacityNotifier.value = opa.value;
+  }
+
+  void _clearCardAnimBindings() {
+    _offsetAnim = null;
+    _scaleAnim = null;
+    _opacityAnim = null;
+  }
+
+  void _setQuickMoveExpanded(bool expanded) {
+    if (_quickMoveExpanded == expanded) return;
+    setState(() => _quickMoveExpanded = expanded);
+    final dur = WMotion.duration(context, WDurations.page);
+    if (dur <= Duration.zero) {
+      _hoverAnim.value = expanded ? 1.0 : 0.0;
+    } else {
+      _hoverAnim.animateTo(
+        expanded ? 1.0 : 0.0,
+        duration: dur,
+        curve: WCurves.standard,
+      );
+    }
   }
 
   Future<void> _checkCoach() async {
@@ -856,7 +946,12 @@ class _IndividualViewState extends State<_IndividualView>
 
   @override
   void dispose() {
+    _anim.removeListener(_syncCardAnimValues);
     _anim.dispose();
+    _hoverAnim.dispose();
+    _dragNotifier.dispose();
+    _cardScaleNotifier.dispose();
+    _cardOpacityNotifier.dispose();
     _filmstripScroll.dispose();
     super.dispose();
   }
@@ -884,41 +979,100 @@ class _IndividualViewState extends State<_IndividualView>
     });
   }
 
+  void _prefetchNeighbors(int index, StorageGateway gateway) {
+    if (index == _lastPrefetchedIndex) return;
+    _lastPrefetchedIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final items = c.session?.items;
+      if (items == null || items.isEmpty) return;
+      for (final offset in const [1, 2, -1]) {
+        final targetIdx = index + offset;
+        if (targetIdx >= 0 && targetIdx < items.length) {
+          unawaited(
+            PreviewImageCache.prefetch(context, items[targetIdx].file, gateway),
+          );
+        }
+      }
+    });
+  }
+
   Future<void> _decide(
     DecisionType d, {
     QuickMoveFolder? preset,
     double? throwDir,
+    bool slideDown = false,
   }) async {
     if (_throwing) return;
     if (_showCoach) _dismissCoach();
-    if (_quickMoveExpanded) setState(() => _quickMoveExpanded = false);
-    if (throwDir != null && !WMotion.reduced(context)) {
+
+    final hasMotionDecision = throwDir != null || slideDown;
+    final useSwipeMotion =
+        widget.swipeAnimationsEnabled && !WMotion.reduced(context);
+
+    if (hasMotionDecision) {
       _throwing = true;
-      final width = MediaQuery.sizeOf(context).width;
-      _offsetAnim = Tween<Offset>(
-        begin: _drag,
-        end: Offset(throwDir * width * 1.2, _drag.dy + 24),
-      ).animate(_anim);
-      _anim.value = 0;
-      await _anim.animateTo(
-        1,
-        duration: const Duration(milliseconds: 180),
-        curve: WCurves.standard,
-      );
+      _anim.stop();
+      _clearCardAnimBindings();
+      if (useSwipeMotion) {
+        final size = MediaQuery.sizeOf(context);
+        final startOffset = _dragNotifier.value;
+        if (slideDown) {
+          _offsetAnim = Tween<Offset>(
+            begin: startOffset,
+            end: Offset(startOffset.dx, startOffset.dy + size.height * 0.42),
+          ).animate(_anim);
+          _scaleAnim = Tween<double>(begin: 1.0, end: 0.72).animate(_anim);
+          _opacityAnim = Tween<double>(begin: 1.0, end: 0.0).animate(_anim);
+        } else {
+          _offsetAnim = Tween<Offset>(
+            begin: startOffset,
+            end: Offset(throwDir! * size.width * 1.15, startOffset.dy + 24),
+          ).animate(_anim);
+        }
+        _anim.value = 0;
+        await _anim.animateTo(
+          1,
+          duration: const Duration(milliseconds: 180),
+          curve: WCurves.standard,
+        );
+      } else {
+        // Reduced motion or Swipe animations OFF: 140ms fade with no travel/scale.
+        _opacityAnim = Tween<double>(begin: 1.0, end: 0.0).animate(_anim);
+        _anim.value = 0;
+        await _anim.animateTo(
+          1,
+          duration: WDurations.reducedFade,
+          curve: WCurves.standard,
+        );
+      }
+      _clearCardAnimBindings();
       _throwing = false;
     }
+
+    if (mounted && _quickMoveExpanded) {
+      _setQuickMoveExpanded(false);
+    }
     await c.decide(d, preset: preset);
-    if (mounted) setState(() => _drag = Offset.zero);
+    if (mounted) {
+      _dragNotifier.value = Offset.zero;
+      _cardScaleNotifier.value = 1.0;
+      _cardOpacityNotifier.value = 1.0;
+    }
   }
 
   void _snapBack(Velocity v) {
+    _clearCardAnimBindings();
     final sim = SpringSimulation(
       WhittleSprings.swipeCard,
       0,
       1,
       (v.pixelsPerSecond.dx.abs() / 1200).clamp(0.0, 2.5),
     );
-    _offsetAnim = Tween<Offset>(begin: _drag, end: Offset.zero).animate(_anim);
+    _offsetAnim = Tween<Offset>(
+      begin: _dragNotifier.value,
+      end: Offset.zero,
+    ).animate(_anim);
     _anim.animateWith(sim);
   }
 
@@ -931,7 +1085,7 @@ class _IndividualViewState extends State<_IndividualView>
         .where((p) => p.uri == loc.uri)
         .lastOrNull;
     if (folder != null && mounted) {
-      await _decide(DecisionType.move, preset: folder);
+      await _decide(DecisionType.move, preset: folder, slideDown: true);
     }
   }
 
@@ -1015,79 +1169,291 @@ class _IndividualViewState extends State<_IndividualView>
       return const WEmptyState(message: 'No files in this session.');
     }
     _syncFilmstrip(c.currentIndex);
+    _prefetchNeighbors(c.currentIndex, state.gateway);
 
     final file = item.file;
     final reduced = WMotion.reduced(context);
-    final progress = (_drag.dx / 130).clamp(-1.0, 1.0);
+    final allowCardVerticalSwipe =
+        file.previewCapability != PreviewCapability.textExcerpt;
     final activePreset = state.activeQuickMovePreset;
     final allPresets = state.quickMovePresets;
+    final pinned = activePreset?.pinnedFolders ?? const <QuickMoveFolder>[];
+    final overflow = activePreset?.overflowFolders ?? const <QuickMoveFolder>[];
+    final hasPinned = pinned.isNotEmpty;
+    final showBottomProceed = !widget.proceedInTopBar;
 
-    return Stack(
+    // Exact collapsed dock height so action buttons never shift when Quick Move
+    // expands and empty presets place the pullbar directly above Proceed.
+    final collapsedDockH = switch ((hasPinned, showBottomProceed)) {
+      (true, true) => 124.0,
+      (true, false) => 74.0,
+      (false, true) => 62.0,
+      (false, false) => 34.0,
+    };
+    final actionRowBottom = collapsedDockH + WSpace.xs;
+    // Resting preview bottom extends behind the top ~1/3 of the 60dp buttons.
+    final restingPreviewBottom = actionRowBottom + 42.0;
+
+    void handleVerticalDragEnd(DragEndDetails details) {
+      final vy = details.primaryVelocity ?? 0;
+      if (!_quickMoveExpanded && vy < -220) {
+        _setQuickMoveExpanded(true);
+      } else if (_quickMoveExpanded && vy > 220) {
+        _setQuickMoveExpanded(false);
+      }
+    }
+
+    Widget buildActionRow() => Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Column(
+        _DockButton(
+          size: 60,
+          icon: Symbols.delete_rounded,
+          label: 'Discard',
+          showLabel: false,
+          fg: colors.onDiscard,
+          bg: colors.discard,
+          outline: colors.border,
+          ring: colors.paper,
+          onTap: () => _decide(DecisionType.discard, throwDir: -1),
+        ),
+        _DockButton(
+          size: 36,
+          icon: Symbols.undo_rounded,
+          label: 'Undo',
+          showLabel: true,
+          fg: c.canUndo ? colors.ink : colors.inkSubtle,
+          bg: c.canUndo ? colors.sunken : colors.hairline,
+          labelColor: c.canUndo ? colors.inkMuted : colors.inkSubtle,
+          outline: colors.border,
+          ring: colors.paper,
+          onTap: c.canUndo ? c.undo : null,
+        ),
+        _DockButton(
+          size: 36,
+          icon: Symbols.skip_next_rounded,
+          label: 'Skip',
+          showLabel: true,
+          fg: colors.ink,
+          bg: colors.sunken,
+          outline: colors.border,
+          ring: colors.paper,
+          onTap: () => _decide(DecisionType.unmarked),
+        ),
+        _DockButton(
+          size: 60,
+          icon: Symbols.check_rounded,
+          label: 'Keep',
+          showLabel: false,
+          fg: colors.onKeep,
+          bg: colors.keep,
+          outline: colors.border,
+          ring: colors.paper,
+          onTap: () => _decide(DecisionType.keep, throwDir: 1),
+        ),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bodyH = constraints.maxHeight;
+        final restingTop = 56.0;
+        final restingHeight = (bodyH - restingTop - restingPreviewBottom).clamp(
+          160.0,
+          bodyH,
+        );
+        // Estimate expanded Quick Move height so the lifted preview rests
+        // cleanly just above the top edge of the expanded drawer.
+        final expandedExtra = hasPinned
+            ? (overflow.isNotEmpty ? 132.0 : 92.0)
+            : 120.0;
+        final expandedDockTop = collapsedDockH + expandedExtra;
+        final availableAboveDock = (bodyH - 8.0 - expandedDockTop - 12.0).clamp(
+          120.0,
+          restingHeight,
+        );
+        final hoverScale = (availableAboveDock / restingHeight).clamp(
+          0.66,
+          0.92,
+        );
+        final liftY = (restingTop - 8.0).clamp(0.0, 48.0);
+
+        return Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
           children: [
-            // 1. Top Thumbnail Filmstrip
-            _Filmstrip(
-              items: c.session!.items,
-              currentIndex: c.currentIndex,
-              gateway: state.gateway,
-              scrollController: _filmstripScroll,
-              onSelect: c.jumpToIndex,
-            ),
-            // 2. Clickable Unified Info Strip (no date, no info icon; tap opens File Info)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                WSpace.gutter,
-                WSpace.xxs,
-                WSpace.gutter,
-                WSpace.xs,
-              ),
-              child: _UnifiedInfoStrip(
-                file: file,
+            // 1. Stationary Top Thumbnail Filmstrip
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 52,
+              child: _Filmstrip(
+                items: c.session!.items,
                 currentIndex: c.currentIndex,
-                totalCount: c.length,
-                onTap: () => showFileInfoSheet(context, file),
+                gateway: state.gateway,
+                scrollController: _filmstripScroll,
+                onSelect: c.jumpToIndex,
               ),
             ),
-            // 3. Layered preview extending behind the top ~1/3 of the 4 circular buttons
-            Expanded(
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned.fill(
-                    bottom: 71,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: WSpace.gutter,
+
+            // 2. Stationary 4-Button Action Row (behind scrim while hovered)
+            Positioned(
+              left: WSpace.gutter,
+              right: WSpace.gutter,
+              bottom: actionRowBottom,
+              height: 64,
+              child: AnimatedBuilder(
+                animation: _hoverAnim,
+                builder: (context, child) =>
+                    _hoverAnim.value > 0.001 ? child! : const SizedBox.shrink(),
+                child: buildActionRow(),
+              ),
+            ),
+
+            // 3. Animated Backdrop Scrim (covers Filmstrip & stationary buttons)
+            Positioned.fill(
+              child: AnimatedBuilder(
+                animation: _hoverAnim,
+                builder: (context, child) {
+                  final t = _hoverAnim.value;
+                  if (t <= 0.001) return const SizedBox.shrink();
+                  return GestureDetector(
+                    onTap: () => _setQuickMoveExpanded(false),
+                    onVerticalDragEnd: handleVerticalDragEnd,
+                    child: Opacity(opacity: t, child: child),
+                  );
+                },
+                child: ColoredBox(color: colors.scrim),
+              ),
+            ),
+
+            // 4. Unified Info Strip + Preview Card (above scrim; lifts via GPU transform only)
+            Positioned(
+              key: const ValueKey('preview_hover_layer'),
+              left: WSpace.gutter,
+              right: WSpace.gutter,
+              top: restingTop,
+              bottom: restingPreviewBottom,
+              child: AnimatedBuilder(
+                animation: _hoverAnim,
+                builder: (context, child) {
+                  final t = _hoverAnim.value;
+                  final dy = reduced ? 0.0 : -liftY * t;
+                  final sc = reduced ? 1.0 : lerpDouble(1.0, hoverScale, t)!;
+                  return Transform.translate(
+                    offset: Offset(0, dy),
+                    child: Transform.scale(
+                      scale: sc,
+                      alignment: Alignment.topCenter,
+                      child: child,
+                    ),
+                  );
+                },
+                child: Column(
+                  children: [
+                    // Info strip always accepts vertical swipe-up/down even for scrolling text.
+                    GestureDetector(
+                      onVerticalDragEnd: handleVerticalDragEnd,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: WSpace.xs),
+                        child: _UnifiedInfoStrip(
+                          file: file,
+                          currentIndex: c.currentIndex,
+                          totalCount: c.length,
+                          onTap: () => showFileInfoSheet(context, file),
+                        ),
                       ),
+                    ),
+                    Expanded(
                       child: GestureDetector(
                         onHorizontalDragUpdate: (d) {
                           if (_throwing) return;
                           _anim.stop();
-                          setState(
-                            () => _drag += Offset(d.delta.dx, d.delta.dy * 0.2),
+                          _clearCardAnimBindings();
+                          final cur = _dragNotifier.value;
+                          _dragNotifier.value = Offset(
+                            cur.dx + d.delta.dx,
+                            cur.dy + d.delta.dy * 0.2,
                           );
                         },
                         onHorizontalDragEnd: (d) {
                           if (_throwing) return;
                           final vx = d.velocity.pixelsPerSecond.dx;
-                          if (_drag.dx < -95 || vx < -650) {
+                          final dx = _dragNotifier.value.dx;
+                          if (dx < -95 || vx < -650) {
                             HapticFeedback.lightImpact();
                             _decide(DecisionType.discard, throwDir: -1);
-                          } else if (_drag.dx > 95 || vx > 650) {
+                          } else if (dx > 95 || vx > 650) {
                             HapticFeedback.lightImpact();
                             _decide(DecisionType.keep, throwDir: 1);
                           } else {
                             _snapBack(d.velocity);
                           }
                         },
+                        onVerticalDragEnd: allowCardVerticalSwipe
+                            ? handleVerticalDragEnd
+                            : null,
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            Transform.translate(
-                              offset: reduced ? Offset.zero : _drag,
-                              child: Transform.rotate(
-                                angle: reduced ? 0 : progress * 0.08,
+                            AnimatedBuilder(
+                              animation: Listenable.merge([
+                                _dragNotifier,
+                                _cardScaleNotifier,
+                                _cardOpacityNotifier,
+                              ]),
+                              builder: (context, previewChild) {
+                                final drag = _dragNotifier.value;
+                                final sc = _cardScaleNotifier.value;
+                                final op = _cardOpacityNotifier.value;
+                                final progress = (drag.dx / 130).clamp(
+                                  -1.0,
+                                  1.0,
+                                );
+                                final suppressTravel =
+                                    reduced || !widget.swipeAnimationsEnabled;
+                                return Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Opacity(
+                                      opacity: op.clamp(0.0, 1.0),
+                                      child: Transform.translate(
+                                        offset: suppressTravel
+                                            ? Offset.zero
+                                            : drag,
+                                        child: Transform.scale(
+                                          scale: suppressTravel ? 1.0 : sc,
+                                          child: Transform.rotate(
+                                            angle: suppressTravel
+                                                ? 0
+                                                : progress * 0.08,
+                                            child: previewChild,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (progress.abs() > 0.1)
+                                      Positioned(
+                                        top: WSpace.md,
+                                        left: progress > 0 ? WSpace.md : null,
+                                        right: progress < 0 ? WSpace.md : null,
+                                        child: Opacity(
+                                          opacity:
+                                              ((progress.abs() - 0.1) / 0.6)
+                                                  .clamp(0.0, 1.0),
+                                          child: WDecisionBadge(
+                                            decision: progress < 0
+                                                ? WDecision.discard
+                                                : WDecision.keep,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
+                              child: RepaintBoundary(
                                 child: _PreviewStage(
                                   item: item,
                                   gateway: state.gateway,
@@ -1107,23 +1473,6 @@ class _IndividualViewState extends State<_IndividualView>
                                 ),
                               ),
                             ),
-                            if (progress.abs() > 0.1)
-                              Positioned(
-                                top: WSpace.md,
-                                left: progress > 0 ? WSpace.md : null,
-                                right: progress < 0 ? WSpace.md : null,
-                                child: Opacity(
-                                  opacity: ((progress.abs() - 0.1) / 0.6).clamp(
-                                    0.0,
-                                    1.0,
-                                  ),
-                                  child: WDecisionBadge(
-                                    decision: progress < 0
-                                        ? WDecision.discard
-                                        : WDecision.keep,
-                                  ),
-                                ),
-                              ),
                             if (_showCoach)
                               Positioned.fill(
                                 child: _CoachMark(onDismiss: _dismissCoach),
@@ -1132,103 +1481,59 @@ class _IndividualViewState extends State<_IndividualView>
                         ),
                       ),
                     ),
-                  ),
-                  // 4. 4-Button Bottom Action Row overlapping the bottom ~1/3 of preview background
-                  Positioned(
-                    left: WSpace.gutter,
-                    right: WSpace.gutter,
-                    bottom: WSpace.xs,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        _DockButton(
-                          size: 60,
-                          icon: Symbols.delete_rounded,
-                          label: 'Discard',
-                          fg: colors.onDiscard,
-                          bg: colors.discard,
-                          border: colors.paper,
-                          onTap: () =>
-                              _decide(DecisionType.discard, throwDir: -1),
-                        ),
-                        _DockButton(
-                          size: 48,
-                          icon: Symbols.undo_rounded,
-                          label: 'Undo',
-                          fg: c.canUndo ? colors.ink : colors.inkSubtle,
-                          bg: c.canUndo ? colors.sunken : colors.hairline,
-                          labelColor: c.canUndo
-                              ? colors.inkMuted
-                              : colors.inkSubtle,
-                          border: colors.paper,
-                          onTap: c.canUndo ? c.undo : null,
-                        ),
-                        _DockButton(
-                          size: 48,
-                          icon: Symbols.skip_next_rounded,
-                          label: 'Skip',
-                          fg: colors.ink,
-                          bg: colors.sunken,
-                          border: colors.paper,
-                          onTap: () => _decide(DecisionType.unmarked),
-                        ),
-                        _DockButton(
-                          size: 60,
-                          icon: Symbols.check_rounded,
-                          label: 'Keep',
-                          fg: colors.onKeep,
-                          bg: colors.keep,
-                          border: colors.paper,
-                          onTap: () => _decide(DecisionType.keep, throwDir: 1),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-            // Reserve collapsed dock height so the preview and 4-button row sit cleanly above it
-            SizedBox(height: widget.proceedInTopBar ? 68 : 116),
-          ],
-        ),
-        if (_quickMoveExpanded)
-          Positioned.fill(
-            child: GestureDetector(
-              onTap: () => setState(() => _quickMoveExpanded = false),
-              child: ColoredBox(color: colors.scrim),
+
+            // 5. Stationary 4-Button Action Row (in front of resting preview edge)
+            Positioned(
+              left: WSpace.gutter,
+              right: WSpace.gutter,
+              bottom: actionRowBottom,
+              height: 64,
+              child: AnimatedBuilder(
+                animation: _hoverAnim,
+                builder: (context, child) => _hoverAnim.value <= 0.001
+                    ? child!
+                    : const SizedBox.shrink(),
+                child: buildActionRow(),
+              ),
             ),
-          ),
-        // Anchored Quick Move Dock: pinned 4 folders stay at bottom; expands upward when pulled up
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: _QuickMoveDock(
-            item: item,
-            activePreset: activePreset,
-            allPresets: allPresets,
-            expanded: _quickMoveExpanded,
-            proceedInTopBar: widget.proceedInTopBar,
-            pendingCount: c.markedCount,
-            onToggleExpand: () =>
-                setState(() => _quickMoveExpanded = !_quickMoveExpanded),
-            onSelectPreset: state.selectQuickMovePreset,
-            onMoveFolder: (f) => _decide(DecisionType.move, preset: f),
-            onBrokenFolder: (f) => _fixBrokenFolder(context, state, f),
-            onAddFolder: _addFolder,
-            onManagePresets: () {
-              setState(() => _quickMoveExpanded = false);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const QuickMoveScreen(),
-                ),
-              );
-            },
-            onProceed: widget.onProceed,
-          ),
-        ),
-      ],
+
+            // 6. Anchored Quick Move Dock (smooth AnimatedSize expand/retract)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _QuickMoveDock(
+                item: item,
+                activePreset: activePreset,
+                allPresets: allPresets,
+                expanded: _quickMoveExpanded,
+                proceedInTopBar: widget.proceedInTopBar,
+                pendingCount: c.markedCount,
+                onToggleExpand: () =>
+                    _setQuickMoveExpanded(!_quickMoveExpanded),
+                onSelectPreset: state.selectQuickMovePreset,
+                onMoveFolder: (f) =>
+                    _decide(DecisionType.move, preset: f, slideDown: true),
+                onBrokenFolder: (f) => _fixBrokenFolder(context, state, f),
+                onAddFolder: _addFolder,
+                onManagePresets: () {
+                  _setQuickMoveExpanded(false);
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const QuickMoveScreen(),
+                    ),
+                  );
+                },
+                onProceed: widget.onProceed,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1596,7 +1901,9 @@ class _QuickMoveDock extends StatelessWidget {
           onToggleExpand();
         }
       },
-      child: Container(
+      child: AnimatedContainer(
+        duration: WMotion.duration(context, WDurations.page),
+        curve: WCurves.standard,
         decoration: BoxDecoration(
           color: c.surface,
           borderRadius: expanded
@@ -1614,12 +1921,16 @@ class _QuickMoveDock extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Pull-up / Collapse handle
+            // Pull-up / Collapse handle (sits directly above Proceed when empty)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onToggleExpand,
               child: Padding(
-                padding: const EdgeInsets.only(bottom: WSpace.xs),
+                padding: EdgeInsets.only(
+                  bottom: (pinned.isEmpty && !expanded)
+                      ? WSpace.xxs
+                      : WSpace.xs,
+                ),
                 child: Center(
                   child: Container(
                     width: 36,
@@ -1632,83 +1943,109 @@ class _QuickMoveDock extends StatelessWidget {
                 ),
               ),
             ),
-            // Expanded upward section: Preset switcher + overflow 4-column grid
-            if (expanded) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: 36,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: allPresets.length,
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(width: WSpace.xs),
-                        itemBuilder: (_, i) {
-                          final p = allPresets[i];
-                          return WChip(
-                            label: p.name,
-                            selected: p.id == activePreset?.id,
-                            onTap: () => onSelectPreset(p.id),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: WSpace.xs),
-                  WButton.text(label: 'Manage', onPressed: onManagePresets),
-                ],
+            // Animated expand/retract section: Preset switcher + overflow or Add button
+            AnimatedSize(
+              duration: WMotion.duration(context, WDurations.page),
+              curve: WCurves.standard,
+              alignment: Alignment.bottomCenter,
+              child: AnimatedOpacity(
+                duration: WMotion.duration(context, WDurations.state),
+                opacity: expanded ? 1.0 : 0.0,
+                child: expanded
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 36,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: allPresets.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: WSpace.xs),
+                                    itemBuilder: (_, i) {
+                                      final p = allPresets[i];
+                                      return WChip(
+                                        label: p.name,
+                                        selected: p.id == activePreset?.id,
+                                        onTap: () => onSelectPreset(p.id),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: WSpace.xs),
+                              WButton.text(
+                                label: 'Manage',
+                                onPressed: onManagePresets,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: WSpace.xs),
+                          if (pinned.isEmpty)
+                            WButton.secondary(
+                              label: 'Add Quick Move folder',
+                              icon: Symbols.create_new_folder_rounded,
+                              expand: true,
+                              onPressed: onAddFolder,
+                            )
+                          else if (overflow.isNotEmpty)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 160),
+                              child: GridView.builder(
+                                shrinkWrap: true,
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount:
+                                          QuickMovePreset.pinnedCount,
+                                      crossAxisSpacing: 6,
+                                      mainAxisSpacing: 6,
+                                      childAspectRatio: 2.2,
+                                    ),
+                                itemCount: overflow.length,
+                                itemBuilder: (_, i) => _FolderTileButton(
+                                  folder: overflow[i],
+                                  selected:
+                                      item.decision == DecisionType.move &&
+                                      item.destinationPresetId ==
+                                          overflow[i].id,
+                                  onTap: overflow[i].isAvailable
+                                      ? () => onMoveFolder(overflow[i])
+                                      : () => onBrokenFolder(overflow[i]),
+                                ),
+                              ),
+                            )
+                          else
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: WSpace.xs,
+                              ),
+                              child: Text(
+                                activePreset == null
+                                    ? 'Add Quick Move folders to sort in one tap.'
+                                    : 'All folders in ${activePreset!.name} are pinned below.',
+                                textAlign: TextAlign.center,
+                                style: WType.caption.copyWith(
+                                  color: c.inkMuted,
+                                ),
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: WSpace.xs,
+                            ),
+                            child: Container(height: 1, color: c.hairline),
+                          ),
+                        ],
+                      )
+                    : const SizedBox(width: double.infinity, height: 0),
               ),
-              const SizedBox(height: WSpace.xs),
-              if (overflow.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 160),
-                  child: GridView.builder(
-                    shrinkWrap: true,
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: QuickMovePreset.pinnedCount,
-                          crossAxisSpacing: 6,
-                          mainAxisSpacing: 6,
-                          childAspectRatio: 2.2,
-                        ),
-                    itemCount: overflow.length,
-                    itemBuilder: (_, i) => _FolderTileButton(
-                      folder: overflow[i],
-                      selected:
-                          item.decision == DecisionType.move &&
-                          item.destinationPresetId == overflow[i].id,
-                      onTap: overflow[i].isAvailable
-                          ? () => onMoveFolder(overflow[i])
-                          : () => onBrokenFolder(overflow[i]),
-                    ),
-                  ),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: WSpace.xs),
-                  child: Text(
-                    activePreset == null
-                        ? 'Add Quick Move folders to sort in one tap.'
-                        : 'All folders in ${activePreset!.name} are pinned below.',
-                    textAlign: TextAlign.center,
-                    style: WType.caption.copyWith(color: c.inkMuted),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: WSpace.xs),
-                child: Container(height: 1, color: c.hairline),
-              ),
-            ],
-            // Anchored 4-column Pinned Row (stays at the exact bottom spot!)
-            if (pinned.isEmpty)
-              WButton.secondary(
-                label: 'Add Quick Move folder',
-                icon: Symbols.create_new_folder_rounded,
-                expand: true,
-                onPressed: onAddFolder,
-              )
-            else
+            ),
+            // Anchored 4-column Pinned Row (omitted when preset has no folders)
+            if (pinned.isNotEmpty) ...[
               Row(
                 children: [
                   for (var i = 0; i < QuickMovePreset.pinnedCount; i++) ...[
@@ -1731,11 +2068,14 @@ class _QuickMoveDock extends StatelessWidget {
                   ],
                 ],
               ),
-            // Generous vertical space above PROCEED footer (when not in top bar)
-            if (!proceedInTopBar) ...[
-              const SizedBox(height: WSpace.md),
-              Container(height: 1, color: c.hairline),
-              const SizedBox(height: WSpace.xs),
+              if (!proceedInTopBar) ...[
+                const SizedBox(height: WSpace.sm),
+                Container(height: 1, color: c.hairline),
+                const SizedBox(height: WSpace.xs),
+              ],
+            ],
+            // PROCEED footer (when not in top bar; sits right under pullbar if empty)
+            if (!proceedInTopBar)
               Row(
                 children: [
                   WPressable(
@@ -1750,7 +2090,9 @@ class _QuickMoveDock extends StatelessWidget {
                         expanded
                             ? 'Collapse'
                             : activePreset == null
-                            ? 'Presets'
+                            ? 'Quick Move'
+                            : pinned.isEmpty
+                            ? activePreset!.name
                             : overflow.isEmpty
                             ? activePreset!.name
                             : '${activePreset!.name} (+${overflow.length})',
@@ -1759,43 +2101,12 @@ class _QuickMoveDock extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  WPressable(
-                    borderRadius: WRadius.pillAll,
-                    onTap: onProceed,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: WSpace.sm,
-                        vertical: WSpace.xxs + 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.moveTint,
-                        borderRadius: WRadius.pillAll,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            pendingCount > 0
-                                ? 'Proceed ($pendingCount)'
-                                : 'Proceed',
-                            style: WType.figures(WType.caption).copyWith(
-                              color: c.move,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: WSpace.xxs),
-                          Icon(
-                            Symbols.arrow_forward_rounded,
-                            size: 16,
-                            color: c.move,
-                          ),
-                        ],
-                      ),
-                    ),
+                  _ProceedPill(
+                    pendingCount: pendingCount,
+                    onProceed: onProceed,
                   ),
                 ],
               ),
-            ],
           ],
         ),
       ),
@@ -1891,9 +2202,11 @@ class _DockButton extends StatelessWidget {
     required this.size,
     required this.icon,
     required this.label,
+    required this.showLabel,
     required this.fg,
     required this.bg,
-    required this.border,
+    required this.outline,
+    required this.ring,
     this.labelColor,
     required this.onTap,
   });
@@ -1901,15 +2214,31 @@ class _DockButton extends StatelessWidget {
   final double size;
   final IconData icon;
   final String label;
+  final bool showLabel;
   final Color fg;
   final Color bg;
-  final Color border;
+  final Color outline;
+  final Color ring;
   final Color? labelColor;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final circle = Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(color: ring, shape: BoxShape.circle),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: bg,
+          shape: BoxShape.circle,
+          border: Border.all(color: outline, width: 1.5),
+        ),
+        child: Icon(icon, color: fg, size: size * 0.44),
+      ),
+    );
     return Semantics(
       button: true,
       enabled: onTap != null,
@@ -1919,27 +2248,29 @@ class _DockButton extends StatelessWidget {
       child: WPressable(
         borderRadius: WRadius.pillAll,
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(WSpace.xxs),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  color: bg,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: border, width: 2),
-                ),
-                child: Icon(icon, color: fg, size: size * 0.44),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                style: WType.caption.copyWith(color: labelColor ?? c.inkMuted),
-              ),
-            ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: WSize.target,
+            minHeight: WSize.target,
+          ),
+          child: Center(
+            child: showLabel
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      circle,
+                      const SizedBox(height: 3),
+                      Text(
+                        label,
+                        style: WType.caption.copyWith(
+                          height: 1.0,
+                          color: labelColor ?? c.inkMuted,
+                        ),
+                      ),
+                    ],
+                  )
+                : circle,
           ),
         ),
       ),

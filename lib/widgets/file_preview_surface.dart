@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +9,8 @@ import 'package:video_player/video_player.dart';
 import '../data/storage_gateway.dart';
 import '../domain/models/file_entry.dart';
 import '../design/design.dart';
+import 'file_thumbnail.dart';
+import 'preview_image_cache.dart';
 import 'tab_visibility.dart';
 
 /// Modular preview surface decoupled from browsing/review/deletion logic.
@@ -19,6 +22,8 @@ class FilePreviewSurface extends StatefulWidget {
     required this.file,
     required this.gateway,
     this.interactive = false,
+    this.isActive = true,
+    this.videoInitDelay = const Duration(milliseconds: 180),
     this.contentPadding = EdgeInsets.zero,
     this.onRequestFullscreen,
     this.onOpenWith,
@@ -27,6 +32,15 @@ class FilePreviewSurface extends StatefulWidget {
   final FileEntry file;
   final StorageGateway gateway;
   final bool interactive;
+
+  /// Whether this surface is currently the active card on screen. Video
+  /// playback initializes only while active and is released immediately when
+  /// inactive or replaced.
+  final bool isActive;
+
+  /// Brief settle delay before starting video playback so rapid swiping past
+  /// video cards never spins up a platform video decoder.
+  final Duration videoInitDelay;
 
   /// Optional padding applied around the media inside the preview canvas
   /// (for example, keeping portrait images clear of overlapping bottom controls).
@@ -39,85 +53,157 @@ class FilePreviewSurface extends StatefulWidget {
 }
 
 class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
-  Uint8List? _imageBytes;
+  ImageProvider? _imageProvider;
+  Uint8List? _placeholderThumbBytes;
+  Uint8List? _videoPosterBytes;
   String _textContent = '';
   int _nextTextOffset = 0;
   bool _hasMoreText = false;
   bool _loading = true;
   bool _decodeFailed = false;
+  bool _videoFailed = false;
+  bool _initializedDeps = false;
+  bool _tabActive = true;
+  int _loadGen = 0;
+  Timer? _videoDebounceTimer;
   VideoPlayerController? _videoController;
   FileMetadata? _lazyMeta;
 
   @override
-  void initState() {
-    super.initState();
-    _loadPreview();
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!AppTabVisibility.isActiveOf(context) &&
-        _videoController?.value.isPlaying == true) {
-      _videoController!.pause();
+    final nextTabActive = AppTabVisibility.isActiveOf(context);
+    final tabChanged = _initializedDeps && nextTabActive != _tabActive;
+    _tabActive = nextTabActive;
+
+    if (!_initializedDeps) {
+      _initializedDeps = true;
+      _loadPreview();
+      return;
+    }
+
+    if (tabChanged) {
+      if (!_tabActive) {
+        _videoDebounceTimer?.cancel();
+        _videoDebounceTimer = null;
+        if (_videoController?.value.isPlaying == true) {
+          _videoController!.pause();
+        }
+      } else if (widget.isActive &&
+          widget.file.isAccessible &&
+          widget.file.previewCapability == PreviewCapability.video &&
+          _videoController == null &&
+          !_videoFailed) {
+        _scheduleVideoInit(_loadGen);
+      }
     }
   }
 
   @override
   void didUpdateWidget(covariant FilePreviewSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.file.id != widget.file.id ||
-        oldWidget.file.uri != widget.file.uri) {
+    final fileChanged =
+        oldWidget.file.id != widget.file.id ||
+        oldWidget.file.uri != widget.file.uri ||
+        oldWidget.interactive != widget.interactive;
+    if (fileChanged) {
       _disposeVideo();
       _loadPreview();
+      return;
+    }
+    if (oldWidget.isActive != widget.isActive &&
+        widget.file.previewCapability == PreviewCapability.video) {
+      if (!widget.isActive) {
+        _disposeVideo();
+      } else if (_tabActive &&
+          widget.file.isAccessible &&
+          _videoController == null &&
+          !_videoFailed) {
+        _scheduleVideoInit(_loadGen);
+      }
     }
   }
 
   @override
   void dispose() {
+    _loadGen++;
     _disposeVideo();
     super.dispose();
   }
 
   void _disposeVideo() {
+    _videoDebounceTimer?.cancel();
+    _videoDebounceTimer = null;
     _videoController?.dispose();
     _videoController = null;
   }
 
   Future<void> _loadPreview() async {
+    final gen = ++_loadGen;
+    final file = widget.file;
+    final target = PreviewImageCache.targetPreviewSize(
+      context,
+      interactive: widget.interactive,
+    );
+    final cachedThumb = FileThumbnail.cachedBytesFor(file);
+
+    // Synchronous fast path for direct local static images: zero spinner,
+    // zero MethodChannel byte copy, and ResizeImagePolicy.fit prevents upscaling.
+    ImageProvider? syncProvider;
+    if (file.isAccessible &&
+        file.previewCapability == PreviewCapability.image) {
+      syncProvider = PreviewImageCache.directFileProvider(
+        file,
+        maxWidth: target.width,
+        maxHeight: target.height,
+      );
+    }
+
     setState(() {
-      _loading = true;
+      _imageProvider = syncProvider;
+      _placeholderThumbBytes =
+          (file.previewCapability == PreviewCapability.image ||
+              file.previewCapability == PreviewCapability.animatedImage)
+          ? cachedThumb
+          : null;
+      _videoPosterBytes = file.previewCapability == PreviewCapability.video
+          ? cachedThumb
+          : null;
+      _loading = syncProvider == null && file.isAccessible;
       _decodeFailed = false;
-      _imageBytes = null;
+      _videoFailed = false;
       _textContent = '';
       _nextTextOffset = 0;
       _hasMoreText = false;
       _lazyMeta = null;
     });
 
-    if (!widget.file.isAccessible) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
+    if (!file.isAccessible) return;
+    if (syncProvider != null) return;
 
     try {
-      switch (widget.file.previewCapability) {
+      switch (file.previewCapability) {
         case PreviewCapability.image:
         case PreviewCapability.animatedImage:
-          final bytes = await widget.gateway.readImageBytes(widget.file);
-          if (!mounted) return;
+          final provider = await PreviewImageCache.resolvePreviewProvider(
+            file,
+            widget.gateway,
+            maxWidth: target.width,
+            maxHeight: target.height,
+          );
+          if (!mounted || gen != _loadGen) return;
           setState(() {
-            _imageBytes = bytes;
-            _decodeFailed = bytes == null || bytes.isEmpty;
+            _imageProvider = provider;
+            _decodeFailed = provider == null;
             _loading = false;
           });
         case PreviewCapability.textExcerpt:
           final page = await widget.gateway.readTextExcerpt(
-            widget.file,
+            file,
             offset: 0,
             maxBytes: 24576,
           );
-          if (!mounted) return;
+          if (!mounted || gen != _loadGen) return;
           setState(() {
             _textContent = page.text;
             _nextTextOffset = page.nextOffset;
@@ -125,18 +211,61 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
             _loading = false;
           });
         case PreviewCapability.video:
-          await _initVideo();
+          // Show still frame immediately while deferring VideoPlayerController
+          // until this card has settled on screen.
+          if (mounted && gen == _loadGen) {
+            setState(() => _loading = false);
+          }
+          unawaited(_loadVideoStillFrame(file, target, gen));
+          if (widget.isActive && _tabActive) {
+            _scheduleVideoInit(gen);
+          }
         case PreviewCapability.metadataCard:
-          if (mounted) setState(() => _loading = false);
+          if (mounted && gen == _loadGen) setState(() => _loading = false);
           await _loadMetadataIfNeeded();
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _decodeFailed = true;
         _loading = false;
       });
     }
+  }
+
+  Future<void> _loadVideoStillFrame(
+    FileEntry file,
+    ({int width, int height}) target,
+    int gen,
+  ) async {
+    try {
+      final poster = await PreviewImageCache.resolveVideoStillFrame(
+        file,
+        widget.gateway,
+        maxWidth: target.width,
+        maxHeight: target.height,
+      );
+      if (!mounted || gen != _loadGen) return;
+      if (poster != null && poster.isNotEmpty) {
+        setState(() => _videoPosterBytes = poster);
+      }
+    } catch (_) {
+      // Best-effort still frame; player or metadata fallback still works.
+    }
+  }
+
+  void _scheduleVideoInit(int gen) {
+    _videoDebounceTimer?.cancel();
+    if (widget.videoInitDelay <= Duration.zero) {
+      unawaited(_initVideo(gen));
+      return;
+    }
+    _videoDebounceTimer = Timer(widget.videoInitDelay, () {
+      if (!mounted || gen != _loadGen || !widget.isActive || !_tabActive) {
+        return;
+      }
+      unawaited(_initVideo(gen));
+    });
   }
 
   Future<void> _loadMetadataIfNeeded() async {
@@ -157,9 +286,9 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     }
   }
 
-  Future<void> _initVideo() async {
+  Future<void> _initVideo(int gen) async {
+    VideoPlayerController? ctrl;
     try {
-      VideoPlayerController? ctrl;
       if (widget.file.localPath != null &&
           File(widget.file.localPath!).existsSync()) {
         ctrl = VideoPlayerController.file(File(widget.file.localPath!));
@@ -167,29 +296,24 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
         ctrl = VideoPlayerController.contentUri(Uri.parse(widget.file.uri));
       }
       if (ctrl == null) {
-        if (mounted) {
-          setState(() {
-            _decodeFailed = true;
-            _loading = false;
-          });
+        if (mounted && gen == _loadGen) {
+          setState(() => _videoFailed = true);
         }
         return;
       }
       await ctrl.initialize();
-      if (!mounted) {
+      if (!mounted || gen != _loadGen || !widget.isActive) {
         await ctrl.dispose();
         return;
       }
       setState(() {
         _videoController = ctrl;
-        _loading = false;
+        _videoFailed = false;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _decodeFailed = true;
-        _loading = false;
-      });
+      await ctrl?.dispose();
+      if (!mounted || gen != _loadGen) return;
+      setState(() => _videoFailed = true);
     }
   }
 
@@ -222,6 +346,16 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     final c = WColors.of(context);
 
     if (_loading) {
+      if (_placeholderThumbBytes != null &&
+          _placeholderThumbBytes!.isNotEmpty) {
+        return _buildImageWidget(
+          Image.memory(
+            _placeholderThumbBytes!,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+          ),
+        );
+      }
       return Center(
         child: SizedBox.square(
           dimension: 24,
@@ -248,7 +382,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       case PreviewCapability.animatedImage:
         return _buildImageView();
       case PreviewCapability.video:
-        return _buildVideoView();
+        return _buildVideoView(c);
       case PreviewCapability.textExcerpt:
         return _buildTextView(c);
       case PreviewCapability.metadataCard:
@@ -271,17 +405,40 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   );
 
   Widget _buildImageView() {
-    final img = Image.memory(
-      _imageBytes!,
+    final provider = _imageProvider;
+    if (provider == null) {
+      return _MetadataFallbackCard(
+        file: widget.file,
+        reason: "This image couldn't be read.",
+        onOpenWith: widget.onOpenWith,
+      );
+    }
+    final placeholder = _placeholderThumbBytes;
+    final img = Image(
+      image: provider,
       fit: BoxFit.contain,
       gaplessPlayback: true,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || frame != null) return child;
+        if (placeholder != null && placeholder.isNotEmpty) {
+          return Image.memory(
+            placeholder,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+          );
+        }
+        return child;
+      },
       errorBuilder: (context, error, stack) => _MetadataFallbackCard(
         file: widget.file,
         reason: "This image couldn't be read.",
         onOpenWith: widget.onOpenWith,
       ),
     );
+    return _buildImageWidget(img);
+  }
 
+  Widget _buildImageWidget(Widget img) {
     if (widget.interactive) {
       return InteractiveViewer(
         minScale: 1.0,
@@ -304,13 +461,73 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
     );
   }
 
-  Widget _buildVideoView() {
+  Widget _buildVideoView(WColors c) {
     final ctrl = _videoController;
     if (ctrl == null || !ctrl.value.isInitialized) {
-      return _MetadataFallbackCard(
-        file: widget.file,
-        reason: "This video can't play here.",
-        onOpenWith: widget.onOpenWith,
+      final poster = _videoPosterBytes;
+      if (poster != null && poster.isNotEmpty) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Padding(
+              padding: widget.contentPadding,
+              child: Center(
+                child: Image.memory(
+                  poster,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                ),
+              ),
+            ),
+            Center(
+              child: Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: c.scrim,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: _videoFailed || !widget.isActive
+                    ? Icon(
+                        Symbols.play_arrow_rounded,
+                        fill: 1,
+                        size: 28,
+                        color: c.onScrim,
+                      )
+                    : SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: c.onScrim,
+                        ),
+                      ),
+              ),
+            ),
+            if (widget.file.durationMs != null && widget.file.durationMs! > 0)
+              Positioned(
+                left: WSpace.sm,
+                top: WSpace.sm,
+                child: _Tag(formatDurationMs(widget.file.durationMs!)),
+              ),
+            if (widget.onRequestFullscreen != null && !widget.interactive)
+              _fullscreenButton(),
+          ],
+        );
+      }
+      if (_videoFailed) {
+        return _MetadataFallbackCard(
+          file: widget.file,
+          lazyMeta: _lazyMeta,
+          reason: "This video can't play here.",
+          onOpenWith: widget.onOpenWith,
+        );
+      }
+      return Center(
+        child: SizedBox.square(
+          dimension: 24,
+          child: CircularProgressIndicator(strokeWidth: 2, color: c.inkMuted),
+        ),
       );
     }
 

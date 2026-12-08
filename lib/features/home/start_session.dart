@@ -16,7 +16,7 @@ Future<void> startCleanupSession(
   required String title,
   required List<FileEntry> files,
   String? subtitle,
-  bool startInIndividual = false,
+  bool startInIndividual = true,
   CleanupSourceKind? sourceKind,
   String? sourceLabel,
 }) async {
@@ -73,14 +73,14 @@ Future<void> resumeCleanupSession(
         title ??
         state.sessions.where((s) => s.id == sessionId).firstOrNull?.title ??
         'Review';
-    shell.openReview(sessionId, label);
+    shell.openReview(sessionId, label, startInIndividual: true);
     return;
   }
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => reviewDone
           ? FinalReviewScreen(sessionId: sessionId)
-          : ReviewScreen(sessionId: sessionId),
+          : ReviewScreen(sessionId: sessionId, initialMode: ReviewMode.cards),
     ),
   );
   await state.refreshSessions();

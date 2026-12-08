@@ -9,6 +9,7 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/access_resume_observer.dart';
 import '../onboarding/onboarding_screen.dart';
 import 'manage_access_screen.dart';
 import 'quick_move_screen.dart';
@@ -25,7 +26,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver, AccessResumeObserver {
   late final AppUpdater _updater = widget.updater ?? AppUpdater();
   AppVersionInfo _installedVersion = const AppVersionInfo(
     versionName: AppUpdater.fallbackVersionName,
@@ -184,6 +186,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     s.copyWith(proceedInTopBar: !s.proceedInTopBar),
                   ),
                 ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.swipe_rounded),
+                  title: 'Swipe animations',
+                  subtitle: 'Animate Keep, Discard, and Quick Move cards; uses a short fade when off',
+                  trailing: Switch(
+                    value: s.swipeAnimationsEnabled,
+                    onChanged: (v) => state.updateSettings(
+                      s.copyWith(swipeAnimationsEnabled: v),
+                    ),
+                  ),
+                  onTap: () => state.updateSettings(
+                    s.copyWith(
+                      swipeAnimationsEnabled: !s.swipeAnimationsEnabled,
+                    ),
+                  ),
+                ),
               ],
             ),
 
@@ -206,7 +224,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 WListRow(
                   leading: const WRowIcon(Symbols.fullscreen_rounded),
                   title: 'Hide tabs in review',
-                  subtitle: 'Auto-hide tabs during Individual Review',
+                  subtitle: 'Auto-hide workspace tabs during Review',
                   trailing: Switch(
                     value: s.hideTabsInIndividualReview,
                     onChanged: (v) => state.updateSettings(

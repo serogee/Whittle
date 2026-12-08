@@ -22,7 +22,7 @@ Every decision is safe until Final Review. Whittle queues Discard, Keep and Move
 - Sessions persist; the user resumes a half-finished batch later.
 - Quick Move presets organize user-saved destination folders into named groups, with 4 pinned slots per preset for one-tap Move.
 - Duplicate scanning supports Photos (default), Videos, Documents, Archives, and All files with head-and-tail pre-hashing and byte-for-byte verification.
-- Files come from Android MediaStore (photos, videos), full Internal Storage access when granted, and Storage Access Framework folders the user picks.
+- Onboarding leads with full Internal Storage access (`MANAGE_EXTERNAL_STORAGE` on Android 11+, storage permission on Android 7-10), with a fallback for photos and videos only. Folders picked through Android's folder picker (SAF) remain available in Files and Settings.
 
 ## Capabilities and Constraints
 

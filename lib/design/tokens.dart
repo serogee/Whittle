@@ -41,6 +41,7 @@ class WColors extends ThemeExtension<WColors> {
     required this.hairline,
     required this.border,
     required this.scrim,
+    required this.onScrim,
     required this.discard,
     required this.discardTint,
     required this.onDiscard,
@@ -83,8 +84,11 @@ class WColors extends ThemeExtension<WColors> {
   /// Stronger outline: secondary buttons, unselected chips, inputs.
   final Color border;
 
-  /// Modal barrier behind sheets.
+  /// Modal barrier behind sheets and dark overlay pills.
   final Color scrim;
+
+  /// High-contrast light text and icons placed on top of [scrim].
+  final Color onScrim;
 
   /// Clay-red. Discard only.
   final Color discard;
@@ -140,6 +144,7 @@ class WColors extends ThemeExtension<WColors> {
     hairline: Color(0xFFE4DFD7),
     border: Color(0xFFCFC8BE),
     scrim: Color(0x661F1C19),
+    onScrim: Color(0xFFFAF8F5),
     discard: Color(0xFFA8402C),
     discardTint: Color(0xFFF5E2DC),
     onDiscard: Color(0xFFFAF8F5),
@@ -165,6 +170,7 @@ class WColors extends ThemeExtension<WColors> {
     hairline: Color(0xFF332F2A),
     border: Color(0xFF4A443E),
     scrim: Color(0x99000000),
+    onScrim: Color(0xFFFAF8F5),
     discard: Color(0xFFEC8C78),
     discardTint: Color(0xFF3B231E),
     onDiscard: Color(0xFF161412),
@@ -198,6 +204,7 @@ class WColors extends ThemeExtension<WColors> {
     Color? hairline,
     Color? border,
     Color? scrim,
+    Color? onScrim,
     Color? discard,
     Color? discardTint,
     Color? onDiscard,
@@ -222,6 +229,7 @@ class WColors extends ThemeExtension<WColors> {
       hairline: hairline ?? this.hairline,
       border: border ?? this.border,
       scrim: scrim ?? this.scrim,
+      onScrim: onScrim ?? this.onScrim,
       discard: discard ?? this.discard,
       discardTint: discardTint ?? this.discardTint,
       onDiscard: onDiscard ?? this.onDiscard,
@@ -252,6 +260,7 @@ class WColors extends ThemeExtension<WColors> {
       hairline: l(hairline, other.hairline),
       border: l(border, other.border),
       scrim: l(scrim, other.scrim),
+      onScrim: l(onScrim, other.onScrim),
       discard: l(discard, other.discard),
       discardTint: l(discardTint, other.discardTint),
       onDiscard: l(onDiscard, other.onDiscard),

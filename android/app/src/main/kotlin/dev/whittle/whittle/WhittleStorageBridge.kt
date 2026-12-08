@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -19,6 +20,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
 import android.webkit.MimeTypeMap
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -934,8 +936,10 @@ class WhittleStorageBridge(
         return result
     }
 
+    @Suppress("DEPRECATION")
     private fun queryMediaStore(collection: Uri, fallbackFolder: String): List<Map<String, Any?>> {
         val list = mutableListOf<Map<String, Any?>>()
+        val exposeLocalPath = hasAllFilesAccess()
         val projection = mutableListOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
@@ -943,6 +947,9 @@ class WhittleStorageBridge(
             MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.MIME_TYPE
         )
+        if (exposeLocalPath) {
+            projection.add(MediaStore.MediaColumns.DATA)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
             projection.add(MediaStore.MediaColumns.VOLUME_NAME)
@@ -957,6 +964,9 @@ class WhittleStorageBridge(
             val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val modIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val dataIdx = if (exposeLocalPath) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            } else -1
             val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             } else -1
@@ -973,6 +983,11 @@ class WhittleStorageBridge(
                 val mime = cursor.getString(mimeIdx)
                 val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
                 val duration = if (durIdx >= 0) cursor.getLong(durIdx) else null
+                val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                val localPath = if (exposeLocalPath && !rawPath.isNullOrBlank()) {
+                    val f = File(rawPath)
+                    if (f.exists() && f.isFile && f.canRead()) f.absolutePath else null
+                } else null
                 val itemUri = ContentUris.withAppendedId(collection, id)
                 val parentPath = (relPath ?: "Shared Media/$fallbackFolder").trimEnd('/')
                 val parentName = parentPath.substringAfterLast('/').ifEmpty { fallbackFolder }
@@ -983,6 +998,7 @@ class WhittleStorageBridge(
                     mapOf(
                         "id" to itemUri.toString(),
                         "uri" to itemUri.toString(),
+                        "localPath" to localPath,
                         "physicalKey" to physicalKey,
                         "name" to name,
                         "parentPath" to parentPath,
@@ -1274,6 +1290,10 @@ class WhittleStorageBridge(
                     }
                     return null
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val decoded = Api28ImageDecoder.decodeFile(file, maxW, maxH)
+                    if (decoded != null) return compressBitmap(decoded)
+                }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -1283,10 +1303,13 @@ class WhittleStorageBridge(
                 }
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                 val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
-                return compressBitmap(bmp)
+                return compressBitmap(scaleBitmap(bmp, maxW, maxH))
             }
             val uri = Uri.parse(uriStr)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.startsWith("content://media/")) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                uriStr.startsWith("content://media/") &&
+                (isVideo || (maxW <= 512 && maxH <= 512))
+            ) {
                 val bmp = activity.contentResolver.loadThumbnail(uri, Size(maxW, maxH), null)
                 return compressBitmap(bmp)
             }
@@ -1304,6 +1327,10 @@ class WhittleStorageBridge(
                 }
                 return null
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val decoded = Api28ImageDecoder.decodeUri(activity.contentResolver, uri, maxW, maxH)
+                if (decoded != null) return compressBitmap(decoded)
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             activity.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
@@ -1317,9 +1344,53 @@ class WhittleStorageBridge(
             val bmp = activity.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
-            compressBitmap(bmp)
+            compressBitmap(scaleBitmap(bmp, maxW, maxH))
         } catch (_: Exception) {
             null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private object Api28ImageDecoder {
+        fun decodeFile(file: File, maxW: Int, maxH: Int): Bitmap? =
+            decodeSource(ImageDecoder.createSource(file), maxW, maxH)
+
+        fun decodeUri(
+            resolver: android.content.ContentResolver,
+            uri: Uri,
+            maxW: Int,
+            maxH: Int
+        ): Bitmap? = decodeSource(ImageDecoder.createSource(resolver, uri), maxW, maxH)
+
+        private fun decodeSource(
+            source: ImageDecoder.Source,
+            maxW: Int,
+            maxH: Int
+        ): Bitmap? {
+            return try {
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    // Software allocator is required for Bitmap.compress() and preserves
+                    // EXIF orientation and HEIC/alpha channels natively.
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val srcW = info.size.width
+                    val srcH = info.size.height
+                    if (srcW > 0 && srcH > 0) {
+                        val ratio = minOf(
+                            maxW.toFloat() / srcW,
+                            maxH.toFloat() / srcH,
+                            1f
+                        )
+                        if (ratio < 1f) {
+                            decoder.setTargetSize(
+                                maxOf(1, (srcW * ratio).toInt()),
+                                maxOf(1, (srcH * ratio).toInt())
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -1336,7 +1407,15 @@ class WhittleStorageBridge(
 
     private fun compressBitmap(bmp: Bitmap): ByteArray {
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        if (bmp.hasAlpha()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, out)
+            } else {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } else {
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        }
         return out.toByteArray()
     }
 

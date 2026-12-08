@@ -154,7 +154,7 @@ void main() {
     late WhittleDatabase db;
     late WhittleAppState appState;
     late String sessionId;
-    late String firstName;
+    late String secondName;
 
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_review_');
@@ -171,7 +171,7 @@ void main() {
         files: files,
       );
       sessionId = session.id;
-      firstName = files.first.name;
+      secondName = files[1].name;
     });
 
     await tester.pumpWidget(
@@ -192,42 +192,49 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     Future<void> settle() async {
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump(const Duration(milliseconds: 260));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 120)),
       );
       await tester.pump(const Duration(milliseconds: 300));
     }
 
+    final semantics = tester.ensureSemantics();
     expect(find.text('Demo Review'), findsOneWidget);
-    expect(find.text('0 of 3 reviewed'), findsOneWidget);
-    expect(find.text('Review'), findsOneWidget);
 
-    // A grid tap marks Discard and the running total appears.
-    await tester.tap(
-      find.bySemanticsLabel(RegExp('^${RegExp.escape(firstName)}')),
-    );
-    await settle();
-    await settle();
-    expect(find.text('1 of 3 reviewed'), findsOneWidget);
-    expect(find.textContaining('1 to discard'), findsOneWidget);
-
-    // The toggle opens Individual review on the same session.
-    await tester.tap(find.text('Individual'));
-    await settle();
-    expect(find.text('Discard'), findsWidgets);
-    expect(find.text('Undo'), findsOneWidget);
-    expect(find.text('Skip'), findsOneWidget);
-    expect(find.text('Keep'), findsOneWidget);
-
+    // Review now starts directly in Individual mode.
     // Coach mark shows once; dismiss it, then Keep advances to file 2.
     if (find.text('Got it').evaluate().isNotEmpty) {
       await tester.tap(find.text('Got it'));
       await settle();
     }
-    await tester.tap(find.text('Keep'));
+    expect(find.bySemanticsLabel('Discard'), findsOneWidget);
+    expect(find.bySemanticsLabel('Keep'), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
+    expect(find.text('Skip'), findsOneWidget);
+    expect(find.text('1/3'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Keep'));
     await settle();
     await settle();
     expect(find.text('2/3'), findsOneWidget);
+
+    // Swap pill switches to Grid on the same session, where tapping an unmarked
+    // tile marks Discard.
+    await tester.tap(find.text('Grid'));
+    await settle();
+    expect(find.text('1 of 3 reviewed'), findsOneWidget);
+    expect(find.text('Proceed (1)'), findsOneWidget);
+
+    await tester.tap(
+      find.bySemanticsLabel(RegExp('^${RegExp.escape(secondName)}')),
+    );
+    await settle();
+    await settle();
+    expect(find.textContaining('to discard'), findsOneWidget);
+
+    semantics.dispose();
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
