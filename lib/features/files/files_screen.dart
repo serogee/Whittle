@@ -10,6 +10,7 @@ import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/access_resume_observer.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../review/review_screen.dart';
 import '../shell/app_shell.dart';
@@ -33,7 +34,8 @@ class FilesScreen extends StatefulWidget {
   State<FilesScreen> createState() => _FilesScreenState();
 }
 
-class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
+class _FilesScreenState extends State<FilesScreen>
+    with WidgetsBindingObserver, AccessResumeObserver {
   final Map<String, ScrollController> _scroll = {};
   final TextEditingController _search = TextEditingController();
   bool _searching = false;
@@ -51,27 +53,13 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   String? _lastIndexedTabUri;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _searchDebounce?.cancel();
     for (final c in _scroll.values) {
       c.dispose();
     }
     _search.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      WhittleScope.read(context).refreshAccessAndData();
-    }
   }
 
   int _resolveTabIndex(WhittleAppState state) {
