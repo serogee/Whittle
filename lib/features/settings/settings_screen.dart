@@ -9,6 +9,7 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/access_resume_observer.dart';
 import '../onboarding/onboarding_screen.dart';
 import 'manage_access_screen.dart';
 import 'quick_move_screen.dart';
@@ -25,7 +26,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver, AccessResumeObserver {
   late final AppUpdater _updater = widget.updater ?? AppUpdater();
   AppVersionInfo _installedVersion = const AppVersionInfo(
     versionName: AppUpdater.fallbackVersionName,
