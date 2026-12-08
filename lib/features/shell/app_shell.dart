@@ -294,7 +294,7 @@ class _AppShellState extends State<AppShell> {
       openSessions: () => state.openWorkspaceTab(WorkspaceTabKind.sessions),
       openStatistics: () => state.openWorkspaceTab(WorkspaceTabKind.statistics),
       openHistory: () => state.openWorkspaceTab(WorkspaceTabKind.history),
-      openReview: (sessionId, title, {bool startInIndividual = false}) =>
+      openReview: (sessionId, title, {bool startInIndividual = true}) =>
           state.openWorkspaceTab(
             WorkspaceTabKind.review,
             sessionId: sessionId,

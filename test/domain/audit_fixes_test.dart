@@ -466,7 +466,7 @@ void main() {
           );
           for (
             var i = 0;
-            i < 30 && find.text('Review').evaluate().isEmpty;
+            i < 30 && find.text('Proceed (1)').evaluate().isEmpty;
             i++
           ) {
             await tester.runAsync(
@@ -474,10 +474,10 @@ void main() {
             );
             await tester.pump();
           }
-          expect(find.text('Review'), findsOneWidget);
+          expect(find.text('Proceed (1)'), findsOneWidget);
 
           // Open Final Review (covers ReviewScreen).
-          await tester.tap(find.text('Review'));
+          await tester.tap(find.text('Proceed (1)'));
           for (
             var i = 0;
             i < 20 && find.byType(FinalReviewScreen).evaluate().isEmpty;

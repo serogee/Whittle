@@ -269,14 +269,15 @@ A warm-neutral ink-and-paper palette with exactly three saturated decision hues 
 - **Subtle Ink** (`ink-subtle` / `ink-subtle-dark`): placeholders, disabled labels, chevrons.
 - **Hairline** (`hairline` / `hairline-dark`): 1dp dividers and card outlines.
 - **Border** (`border` / `border-dark`): secondary buttons, unselected chips, inputs, checkbox outlines.
-- **Scrim** (`scrim` / `scrim-dark`): the modal barrier behind sheets (ink at 40% light, black at 60% dark).
+- **Scrim** (`scrim` / `scrim-dark`): the modal barrier behind sheets and overlay pills (ink at 40% light, black at 60% dark).
+- **On-scrim** (`onScrim`): high-contrast light ink (`#FAF8F5`) for text and icons drawn over `scrim` in both light and dark themes.
 
 ### Named Rules
 **The Colour Means a Decision Rule.** Red, green and blue belong to Discard, Keep and Move and to nothing else. A chrome control that wants emphasis gets ink, not a hue. Components accept a decision colour (`WIconButton.color`, `WRowIcon.color`, `WProgressBar.decision`) only when the thing they show is a decision.
 
 **The No Leak Rule.** Dynamic colour stays off and every M3 role is assigned in `theme.dart`; `tertiary` is ink and `error` is amber, so no seeded tonal palette, no violet and no decision hue can reach chrome through a stock widget.
 
-**The Never By Colour Alone Rule.** A decision always carries its icon and its word (or a semantic label when compact). Colour reinforces; it never carries the meaning alone.
+**The Never By Colour Alone Rule.** A decision always carries its icon and its word (or a semantic label when compact, including the icon-only Keep and Discard buttons in the Individual Review dock). Colour reinforces; it never carries the meaning alone.
 
 ## Typography
 
@@ -320,7 +321,7 @@ Depth is tone and hairlines. Paper is the ground, white surfaces sit on it with 
 
 ## Shapes
 
-One radius scale: 8dp for small inset things (thumbnails, row icon tiles, decision badges, checkboxes, tooltips), 12dp for controls and containers (buttons, cards, banners, inputs, snackbar), 20dp for large layers (bottom sheet top corners, dialogs), and a full pill for chips, the segmented control, icon-button highlights and progress tracks. Strokes are 1dp (hairline or border); the focused input and checkbox outline go to 1.5dp. Icons are Material Symbols Rounded only, at 24dp (18dp inside controls), filled when selected.
+One radius scale: 8dp for small inset things (thumbnails, row icon tiles, decision badges, checkboxes, tooltips), 12dp for controls and containers (buttons, cards, banners, inputs, snackbar), 20dp for large layers (bottom sheet top corners, dialogs), and a full pill for chips, the segmented control, icon-button highlights and progress tracks. Strokes are 1dp (hairline or border); the focused input, checkbox outline, and Individual Review dock button outlines go to 1.5dp. Icons are Material Symbols Rounded only, at 24dp (18dp inside controls), filled when selected.
 
 ## Components
 
@@ -362,7 +363,7 @@ Leading tile, body-size title, optional caption subtitle in muted ink, and a tra
 - **Rule:** the one chip, used for filters, categories and Quick Move destinations. It never takes a decision hue.
 
 ### Segmented control (`WSegmented`)
-Two to four mutually exclusive views ("Grid | Cards"). Sunken pill track, ink thumb that slides in 150ms, equal-width segments, 36dp visual height inside a 48dp target. Under reduced motion the thumb jumps and only the label colours fade.
+Two to four mutually exclusive views (for example, Statistics time ranges "7 days | 30 days | All time"). Sunken pill track, ink thumb that slides in 150ms, equal-width segments, 36dp visual height inside a 48dp target. Under reduced motion the thumb jumps and only the label colours fade. Review mode switching uses a fixed-width top-right swap pill (`Symbols.swap_horiz_rounded` plus "Grid" or "Individual") that keeps the same size and position across both views.
 
 ### Bottom sheets (`showWBottomSheet`, `WBottomSheet`)
 Surface background, 20dp top corners, 36 x 4 drag handle in a 24dp band, title step heading, scrolling body and an optional pinned footer (usually one expanded `WButton`) separated by a hairline. Enters on the drawer curve in 280ms, leaves in 200ms; under reduced motion it fades in 140ms with drag-to-dismiss off. Use `showWBottomSheet`, not `showModalBottomSheet` directly.
@@ -394,7 +395,7 @@ Sentence-case label step in muted ink, 48dp minimum height, optional mono figure
 - **On-screen movement:** ease-in-out `Cubic(0.4, 0, 0.2, 1)` for elements that travel.
 - **Sheets:** drawer curve `Cubic(0.32, 0.72, 0, 1)`, 280ms in, 200ms out.
 - **Pages:** horizontal shared axis, 250ms, 30dp travel with a fade-through; while a predictive back gesture is in progress the transition delegates to the system predictive-back preview.
-- **Reduced motion:** under `MediaQuery.disableAnimations` everything collapses to a 140ms fade with no travel or scale. Use `WMotion.duration(context, …)` for any new animation.
+- **Reduced motion & Swipe animations setting:** under `MediaQuery.disableAnimations` (or when **Settings -> Swipe animations** is turned off for review card decisions) everything collapses to a 140ms fade with no travel or scale. Use `WMotion.duration(context, …)` for any new animation.
 
 ### Mascot
 The Rive bird is not part of the kit. It appears only in empty states, scanning and success, never in routine controls.

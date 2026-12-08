@@ -186,6 +186,22 @@ class _SettingsScreenState extends State<SettingsScreen>
                     s.copyWith(proceedInTopBar: !s.proceedInTopBar),
                   ),
                 ),
+                WListRow(
+                  leading: const WRowIcon(Symbols.swipe_rounded),
+                  title: 'Swipe animations',
+                  subtitle: 'Animate Keep, Discard, and Quick Move cards; uses a short fade when off',
+                  trailing: Switch(
+                    value: s.swipeAnimationsEnabled,
+                    onChanged: (v) => state.updateSettings(
+                      s.copyWith(swipeAnimationsEnabled: v),
+                    ),
+                  ),
+                  onTap: () => state.updateSettings(
+                    s.copyWith(
+                      swipeAnimationsEnabled: !s.swipeAnimationsEnabled,
+                    ),
+                  ),
+                ),
               ],
             ),
 
@@ -208,7 +224,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 WListRow(
                   leading: const WRowIcon(Symbols.fullscreen_rounded),
                   title: 'Hide tabs in review',
-                  subtitle: 'Auto-hide tabs during Individual Review',
+                  subtitle: 'Auto-hide workspace tabs during Review',
                   trailing: Switch(
                     value: s.hideTabsInIndividualReview,
                     onChanged: (v) => state.updateSettings(
