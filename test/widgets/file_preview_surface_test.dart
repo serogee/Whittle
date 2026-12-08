@@ -1,0 +1,453 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:whittle/data/storage_gateway.dart';
+import 'package:whittle/design/design.dart';
+import 'package:whittle/domain/models/file_entry.dart';
+import 'package:whittle/widgets/file_preview_surface.dart';
+import 'package:whittle/widgets/file_thumbnail.dart';
+import 'package:whittle/widgets/preview_image_cache.dart';
+
+// 1x1 transparent PNG (valid decodable image bytes).
+final Uint8List _tinyPng = Uint8List.fromList([
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x06,
+  0x00,
+  0x00,
+  0x00,
+  0x1F,
+  0x15,
+  0xC4,
+  0x89,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x78,
+  0x9C,
+  0x63,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x05,
+  0x00,
+  0x01,
+  0x0D,
+  0x0A,
+  0x2D,
+  0xB4,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
+]);
+
+class _SpyStorageGateway extends StorageGateway {
+  int readImageBytesCalls = 0;
+  int getThumbnailCalls = 0;
+  int? lastThumbMaxW;
+  int? lastThumbMaxH;
+  Uint8List? thumbnailResult;
+  Uint8List? rawImageResult;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<AccessStatus> getAccessStatus() async =>
+      const AccessStatus(hasMediaAccess: true, locations: []);
+
+  @override
+  Future<bool> requestMediaPermissions() async => true;
+
+  @override
+  Future<StorageLocation?> pickFolderTree() async => null;
+
+  @override
+  Future<void> releaseFolderTree(String uri) async {}
+
+  @override
+  Future<List<StorageLocation>> listAccessibleLocations() async => const [];
+
+  @override
+  Future<List<FileEntry>> listDirectory(
+    String directoryUri, {
+    bool recursive = false,
+    bool excludeProtected = true,
+  }) async => const [];
+
+  @override
+  Future<List<FileEntry>> listAllAccessibleFiles({
+    bool excludeProtected = true,
+  }) async => const [];
+
+  @override
+  Future<Uint8List?> getThumbnail(
+    FileEntry file, {
+    int maxWidth = 360,
+    int maxHeight = 360,
+  }) async {
+    getThumbnailCalls++;
+    lastThumbMaxW = maxWidth;
+    lastThumbMaxH = maxHeight;
+    return thumbnailResult;
+  }
+
+  @override
+  Future<Uint8List?> readImageBytes(FileEntry file) async {
+    readImageBytesCalls++;
+    return rawImageResult;
+  }
+
+  @override
+  Future<TextExcerptPage> readTextExcerpt(
+    FileEntry file, {
+    int offset = 0,
+    int maxBytes = 24576,
+  }) async => const TextExcerptPage(
+    text: '',
+    nextOffset: 0,
+    hasMore: false,
+    totalBytes: 0,
+  );
+
+  @override
+  Future<Uint8List?> readByteRange(
+    FileEntry file, {
+    required int offset,
+    required int length,
+  }) async => null;
+
+  @override
+  Future<IdentityCheckResult> verifyFileIdentity(FileEntry file) async =>
+      IdentityCheckResult(state: IdentityState.verified, refreshedFile: file);
+
+  @override
+  Future<bool> checkDestinationAvailable(String destinationUri) async => true;
+
+  @override
+  Future<FileOperationResult> createFolder(
+    String parentUri,
+    String folderName,
+  ) async => const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<FileOperationResult> renameEntry(
+    FileEntry entry,
+    String newName,
+  ) async => const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<FileOperationResult> moveEntry(
+    FileEntry source,
+    String destinationFolderUri, {
+    ConflictStrategy conflict = ConflictStrategy.ask,
+  }) async => const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<FileOperationResult> copyEntry(
+    FileEntry source,
+    String destinationFolderUri, {
+    ConflictStrategy conflict = ConflictStrategy.ask,
+  }) async => const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<FileOperationResult> trashEntry(FileEntry entry) async =>
+      const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<FileOperationResult> deleteEntryPermanently(FileEntry entry) async =>
+      const FileOperationResult(outcome: FileOpOutcome.succeeded);
+
+  @override
+  Future<bool> openWith(FileEntry entry) async => true;
+}
+
+FileEntry _makeEntry({
+  required String id,
+  required String uri,
+  required String name,
+  required String extension,
+  required FileCategory category,
+  required PreviewCapability previewCapability,
+  String? localPath,
+  int? durationMs,
+}) {
+  return FileEntry(
+    id: id,
+    uri: uri,
+    physicalKey: 'dcim/camera/$name',
+    localPath: localPath,
+    name: name,
+    extension: extension,
+    parentPath: 'DCIM/Camera',
+    parentName: 'Camera',
+    sizeBytes: _tinyPng.length,
+    modifiedAt: DateTime(2026, 12, 1),
+    durationMs: durationMs,
+    category: category,
+    previewCapability: previewCapability,
+    safetyWarning: SafetyWarningLevel.none,
+    sourceType: localPath != null
+        ? FileSourceType.directFile
+        : FileSourceType.mediaStore,
+    isAccessible: true,
+  );
+}
+
+void main() {
+  late Directory tempDir;
+
+  setUpAll(() {
+    tempDir = Directory.systemTemp.createTempSync('whittle_preview_test_');
+  });
+
+  tearDownAll(() {
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  setUp(() {
+    PreviewImageCache.clearForTests();
+    FileThumbnail.clearCacheForTests();
+  });
+
+  tearDown(() {
+    PreviewImageCache.clearForTests();
+    FileThumbnail.clearCacheForTests();
+  });
+
+  testWidgets(
+    'static local image decodes directly via ResizeImagePolicy.fit with zero gateway byte copy',
+    (WidgetTester tester) async {
+      final imgFile = File('${tempDir.path}/photo.png')
+        ..writeAsBytesSync(_tinyPng, flush: true);
+      final gateway = _SpyStorageGateway();
+
+      final entry = _makeEntry(
+        id: 'local_1',
+        uri: 'content://media/external/images/media/1',
+        localPath: imgFile.path,
+        name: 'photo.png',
+        extension: 'png',
+        category: FileCategory.images,
+        previewCapability: PreviewCapability.image,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WTheme.light(),
+          home: Scaffold(
+            body: FilePreviewSurface(file: entry, gateway: gateway),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(gateway.readImageBytesCalls, 0);
+      expect(gateway.getThumbnailCalls, 0);
+
+      final imageWidget = tester.widget<Image>(find.byType(Image));
+      expect(imageWidget.image, isA<ResizeImage>());
+      final resized = imageWidget.image as ResizeImage;
+      expect(resized.policy, ResizeImagePolicy.fit);
+      expect(resized.width, isNotNull);
+      expect(resized.height, isNotNull);
+      expect(resized.imageProvider, isA<FileImage>());
+    },
+  );
+
+  testWidgets(
+    'content:// static image requests screen-bounded getThumbnail instead of full readImageBytes',
+    (WidgetTester tester) async {
+      final gateway = _SpyStorageGateway()..thumbnailResult = _tinyPng;
+
+      final entry = _makeEntry(
+        id: 'media_2',
+        uri: 'content://media/external/images/media/2',
+        name: 'camera.jpg',
+        extension: 'jpg',
+        category: FileCategory.images,
+        previewCapability: PreviewCapability.image,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WTheme.light(),
+          home: Scaffold(
+            body: FilePreviewSurface(file: entry, gateway: gateway),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(gateway.getThumbnailCalls, 1);
+      expect(gateway.readImageBytesCalls, 0);
+      expect(gateway.lastThumbMaxW, greaterThanOrEqualTo(360));
+      expect(gateway.lastThumbMaxH, greaterThanOrEqualTo(360));
+
+      final imageWidget = tester.widget<Image>(find.byType(Image));
+      expect(imageWidget.image, isA<ResizeImage>());
+      final resized = imageWidget.image as ResizeImage;
+      expect(resized.policy, ResizeImagePolicy.fit);
+      expect(resized.imageProvider, isA<MemoryImage>());
+    },
+  );
+
+  testWidgets(
+    'animated local image stays unresized so animation frames are preserved',
+    (WidgetTester tester) async {
+      final gifFile = File('${tempDir.path}/anim.gif')
+        ..writeAsBytesSync(_tinyPng, flush: true);
+      final gateway = _SpyStorageGateway();
+
+      final entry = _makeEntry(
+        id: 'gif_3',
+        uri: gifFile.path,
+        localPath: gifFile.path,
+        name: 'anim.gif',
+        extension: 'gif',
+        category: FileCategory.animatedImages,
+        previewCapability: PreviewCapability.animatedImage,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WTheme.light(),
+          home: Scaffold(
+            body: FilePreviewSurface(file: entry, gateway: gateway),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(gateway.readImageBytesCalls, 0);
+      final imageWidget = tester.widget<Image>(find.byType(Image));
+      expect(imageWidget.image, isA<FileImage>());
+      expect(imageWidget.image, isNot(isA<ResizeImage>()));
+    },
+  );
+
+  testWidgets(
+    'video shows still frame immediately and avoids initializing player when inactive',
+    (WidgetTester tester) async {
+      final gateway = _SpyStorageGateway()..thumbnailResult = _tinyPng;
+
+      final entry = _makeEntry(
+        id: 'vid_4',
+        uri: 'content://media/external/video/media/4',
+        name: 'clip.mp4',
+        extension: 'mp4',
+        category: FileCategory.videos,
+        previewCapability: PreviewCapability.video,
+        durationMs: 12000,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WTheme.light(),
+          home: Scaffold(
+            body: FilePreviewSurface(
+              file: entry,
+              gateway: gateway,
+              isActive: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(gateway.getThumbnailCalls, 1);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('0:12'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PreviewImageCache.prefetch warms lookahead image and video still frame safely',
+    (WidgetTester tester) async {
+      final gateway = _SpyStorageGateway()..thumbnailResult = _tinyPng;
+      final imgEntry = _makeEntry(
+        id: 'prefetch_img',
+        uri: 'content://media/external/images/media/9',
+        name: 'next.jpg',
+        extension: 'jpg',
+        category: FileCategory.images,
+        previewCapability: PreviewCapability.image,
+      );
+      final vidEntry = _makeEntry(
+        id: 'prefetch_vid',
+        uri: 'content://media/external/video/media/10',
+        name: 'next.mp4',
+        extension: 'mp4',
+        category: FileCategory.videos,
+        previewCapability: PreviewCapability.video,
+      );
+
+      late BuildContext capturedContext;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WTheme.light(),
+          home: Builder(
+            builder: (ctx) {
+              capturedContext = ctx;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await PreviewImageCache.prefetch(capturedContext, imgEntry, gateway);
+        await PreviewImageCache.prefetch(capturedContext, vidEntry, gateway);
+      });
+
+      expect(gateway.getThumbnailCalls, 2);
+      expect(FileThumbnail.cachedBytesFor(imgEntry), isNotNull);
+      expect(FileThumbnail.cachedBytesFor(vidEntry), isNotNull);
+    },
+  );
+}
