@@ -61,6 +61,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     onDrawer: AppShellScope.maybeOf(context)?.openDrawer,
                     onMore: () => _showMenu(context, state),
                   ),
+                  if (index.refreshing && index.status == LibraryStatus.ready)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xs,
+                        WSpace.gutter,
+                        WSpace.xs,
+                      ),
+                      child: _IndexingProgressCard(index: index),
+                    ),
                   if (sessions.isNotEmpty) ...[
                     WSectionHeader(
                       title: 'In progress',
@@ -190,12 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (index.status) {
       case LibraryStatus.empty:
       case LibraryStatus.scanning:
-        return const WCard(
-          child: _InlineStatus(
-            busy: true,
-            message: 'Looking through your files…',
-          ),
-        );
+        return _IndexingProgressCard(index: index);
       case LibraryStatus.failed:
         return WCard(
           child: _InlineStatus(
@@ -469,16 +474,56 @@ class _ResumeCard extends StatelessWidget {
   }
 }
 
+class _IndexingProgressCard extends StatelessWidget {
+  const _IndexingProgressCard({required this.index});
+
+  final LibraryIndex index;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final stage = index.stage;
+    final label = stage == LibraryScanStage.idle
+        ? 'Looking through your files…'
+        : stage.label;
+    final double? value = switch (stage) {
+      LibraryScanStage.updatingIndex => 0.6,
+      LibraryScanStage.computingSuggestions => 0.88,
+      _ => null,
+    };
+    final count = index.scannedFileCount;
+    return WCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(label, style: WType.label.copyWith(color: c.ink)),
+                ),
+              ),
+              if (count > 0)
+                Text(
+                  '$count ${count == 1 ? 'file' : 'files'}',
+                  style: WType.figures(WType.caption)
+                      .copyWith(color: c.inkMuted),
+                ),
+            ],
+          ),
+          const SizedBox(height: WSpace.xs),
+          WProgressBar(value: value, semanticLabel: 'Indexing files'),
+        ],
+      ),
+    );
+  }
+}
+
 class _InlineStatus extends StatelessWidget {
-  const _InlineStatus({
-    required this.message,
-    this.busy = false,
-    this.actionLabel,
-    this.onAction,
-  });
+  const _InlineStatus({required this.message, this.actionLabel, this.onAction});
 
   final String message;
-  final bool busy;
   final String? actionLabel;
   final VoidCallback? onAction;
 
@@ -488,23 +533,7 @@ class _InlineStatus extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            if (busy) ...[
-              SizedBox.square(
-                dimension: WSize.iconSmall,
-                child: CircularProgressIndicator(strokeWidth: 2, color: c.ink),
-              ),
-              const SizedBox(width: WSpace.sm),
-            ],
-            Expanded(
-              child: Text(
-                message,
-                style: WType.body.copyWith(color: c.inkMuted),
-              ),
-            ),
-          ],
-        ),
+        Text(message, style: WType.body.copyWith(color: c.inkMuted)),
         if (actionLabel != null) ...[
           const SizedBox(height: WSpace.sm),
           WButton.secondary(label: actionLabel!, onPressed: onAction),

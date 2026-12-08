@@ -56,7 +56,12 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     setState(() {
       _token = token;
       _phase = _Phase.scanning;
-      _progress = null;
+      _progress = DuplicateScanProgress(
+        stage: 'Listing ${_typeFilter.noun}',
+        processed: 0,
+        total: 0,
+        groupsFound: 0,
+      );
       _groups = const [];
       _selected.clear();
     });
@@ -71,6 +76,16 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
               excludeProtected: true,
             );
       if (token.isCancelled) return;
+      if (mounted) {
+        setState(() {
+          _progress = DuplicateScanProgress(
+            stage: 'Grouping ${files.length} files by size',
+            processed: 0,
+            total: files.length,
+            groupsFound: 0,
+          );
+        });
+      }
       groups = await DuplicateScanner(state.gateway, cache: state.db).scan(
         candidates: files,
         cancelToken: token,
@@ -410,9 +425,23 @@ class _Scanning extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final p = progress;
-    final counting = p != null && p.total > 1;
+    final counting = p != null && p.total > 1 && p.processed > 0;
+    final percent = counting ? '${(p.fraction * 100).round()}%' : null;
+    final stageText = p != null && p.stage.isNotEmpty
+        ? p.stage
+        : 'Listing $noun';
+    final lowerStage = stageText.toLowerCase();
+    final step = lowerStage.contains('verif')
+        ? 3
+        : (lowerStage.contains('hash') ||
+              lowerStage.contains('compar') ||
+              lowerStage.contains('check') ||
+              counting)
+        ? 2
+        : 1;
+
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(WSpace.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -424,27 +453,95 @@ class _Scanning extends StatelessWidget {
               style: WType.title.copyWith(color: c.ink),
             ),
             const SizedBox(height: WSpace.md),
-            SizedBox(
-              width: 220,
-              child: WProgressBar(
-                value: counting ? p.fraction : null,
-                semanticLabel: 'Checking $noun',
-              ),
-            ),
-            const SizedBox(height: WSpace.xs),
-            Semantics(
-              liveRegion: true,
-              child: Text(
-                counting
-                    ? '${p.processed} of ${p.total} $noun checked'
-                    : 'Gathering $noun',
-                style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: WCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              stageText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WType.label.copyWith(color: c.ink),
+                            ),
+                          ),
+                        ),
+                        if (percent != null) ...[
+                          const SizedBox(width: WSpace.xs),
+                          Text(
+                            percent,
+                            style: WType.figures(WType.caption)
+                                .copyWith(color: c.inkMuted),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: WSpace.xs),
+                    WProgressBar(
+                      value: counting ? p.fraction : null,
+                      semanticLabel: 'Checking $noun',
+                    ),
+                    const SizedBox(height: WSpace.xs),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        counting
+                            ? p.groupsFound > 0
+                                  ? '${p.processed} of ${p.total} $noun checked, '
+                                        '${p.groupsFound} '
+                                        '${p.groupsFound == 1 ? 'group' : 'groups'} found'
+                                  : '${p.processed} of ${p.total} $noun checked'
+                            : 'Preparing $noun scan',
+                        style: WType.figures(WType.caption)
+                            .copyWith(color: c.inkMuted),
+                      ),
+                    ),
+                    const SizedBox(height: WSpace.sm),
+                    Divider(height: 1, color: c.hairline),
+                    const SizedBox(height: WSpace.xs),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: WSpace.sm,
+                      runSpacing: WSpace.xxs,
+                      children: [
+                        _ScanStepLabel(label: '1. List', active: step == 1),
+                        _ScanStepLabel(label: '2. Hash', active: step == 2),
+                        _ScanStepLabel(label: '3. Verify', active: step == 3),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: WSpace.lg),
             WButton.text(label: 'Stop', onPressed: onStop),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ScanStepLabel extends StatelessWidget {
+  const _ScanStepLabel({required this.label, required this.active});
+
+  final String label;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Text(
+      label,
+      style: WType.caption.copyWith(
+        color: active ? c.ink : c.inkSubtle,
+        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
       ),
     );
   }
@@ -465,7 +562,7 @@ class _NoCopies extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(WSpace.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
