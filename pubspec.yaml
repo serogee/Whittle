@@ -1,7 +1,7 @@
 name: whittle
 description: "Offline Android file manager built around calm, reversible cleanup."
 publish_to: 'none'
-version: 0.1.0+1000
+version: 0.2.0+2000
 
 environment:
   sdk: ^3.13.1
