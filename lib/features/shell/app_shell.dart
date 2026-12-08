@@ -28,6 +28,7 @@ class AppShellController {
     required this.openStatistics,
     required this.openHistory,
     required this.openReview,
+    this.navigateBack,
     required this.setIndividualReviewActive,
   });
 
@@ -46,6 +47,7 @@ class AppShellController {
   final VoidCallback openHistory;
   final void Function(String sessionId, String title, {bool startInIndividual})
   openReview;
+  final VoidCallback? navigateBack;
   final ValueChanged<bool> setIndividualReviewActive;
 }
 
@@ -89,21 +91,26 @@ class _AppShellState extends State<AppShell> {
   final Map<String, bool> _tabInIndividualReview = {};
   final Map<String, int> _tabRouteDepth = {};
 
-  GlobalKey<NavigatorState> _keyFor(String tabId) =>
-      _navKeys.putIfAbsent(tabId, () => GlobalKey<NavigatorState>());
+  String _slotKey(WorkspaceTab tab) => '${tab.id}:${tab.pageVersion}';
 
-  _ShellRouteObserver _observerFor(String tabId) => _observers.putIfAbsent(
-    tabId,
-    () => _ShellRouteObserver(
-      onDepthChanged: (depth) {
-        if (!mounted) return;
-        _tabRouteDepth[tabId] = depth;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() {});
-        });
-      },
-    ),
-  );
+  GlobalKey<NavigatorState> _keyFor(WorkspaceTab tab) =>
+      _navKeys.putIfAbsent(_slotKey(tab), () => GlobalKey<NavigatorState>());
+
+  _ShellRouteObserver _observerFor(WorkspaceTab tab) {
+    final slot = _slotKey(tab);
+    return _observers.putIfAbsent(
+      slot,
+      () => _ShellRouteObserver(
+        onDepthChanged: (depth) {
+          if (!mounted) return;
+          _tabRouteDepth[slot] = depth;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() {});
+          });
+        },
+      ),
+    );
+  }
 
   void _setIndividualMode(String tabId, bool active) {
     if (_tabInIndividualReview[tabId] == active) return;
@@ -121,10 +128,11 @@ class _AppShellState extends State<AppShell> {
 
   void _pruneClosedTabs(List<WorkspaceTab> tabs) {
     final ids = tabs.map((t) => t.id).toSet();
-    _navKeys.removeWhere((k, _) => !ids.contains(k));
-    _observers.removeWhere((k, _) => !ids.contains(k));
+    final slots = tabs.map(_slotKey).toSet();
+    _navKeys.removeWhere((k, _) => !slots.contains(k));
+    _observers.removeWhere((k, _) => !slots.contains(k));
     _tabInIndividualReview.removeWhere((k, _) => !ids.contains(k));
-    _tabRouteDepth.removeWhere((k, _) => !ids.contains(k));
+    _tabRouteDepth.removeWhere((k, _) => !slots.contains(k));
   }
 
   Future<void> _handleBack(WhittleAppState state) async {
@@ -133,20 +141,13 @@ class _AppShellState extends State<AppShell> {
       return;
     }
     final activeTab = state.activeWorkspaceTab;
-    final nav = _navKeys[activeTab.id]?.currentState;
+    final nav = _navKeys[_slotKey(activeTab)]?.currentState;
     if (nav != null) {
       final popped = await nav.maybePop();
       if (popped) return;
     }
     if (activeTab.id != WorkspaceTab.homeId) {
-      final openerId = activeTab.openerTabId;
-      if (openerId != null &&
-          openerId != activeTab.id &&
-          state.workspaceTabs.any((t) => t.id == openerId)) {
-        state.selectWorkspaceTab(openerId);
-      } else {
-        state.selectWorkspaceTab(WorkspaceTab.homeId);
-      }
+      state.navigateBackFromTab(activeTab.id);
     }
   }
 
@@ -265,11 +266,10 @@ class _AppShellState extends State<AppShell> {
         .indexWhere((t) => t.id == activeTab.id)
         .clamp(0, tabs.length - 1);
 
-    final activeDepth = _tabRouteDepth[activeTab.id] ?? 1;
-    final inIndividual = _tabInIndividualReview[activeTab.id] ?? false;
+    final activeDepth = _tabRouteDepth[_slotKey(activeTab)] ?? 1;
     final hideTabStrip =
         activeDepth <= 1 &&
-        inIndividual &&
+        activeTab.kind == WorkspaceTabKind.review &&
         state.settings.hideTabsInIndividualReview;
     final canSystemPop =
         activeTab.id == WorkspaceTab.homeId && activeDepth <= 1;
@@ -301,6 +301,7 @@ class _AppShellState extends State<AppShell> {
             title: title,
             startInIndividual: startInIndividual,
           ),
+      navigateBack: () => _handleBack(state),
       setIndividualReviewActive: (active) =>
           _setIndividualMode(activeTab.id, active),
     );
@@ -318,7 +319,7 @@ class _AppShellState extends State<AppShell> {
           backgroundColor: c.paper,
           drawer: _AppShellDrawer(
             state: state,
-            onSelectHome: () => state.openWorkspaceTab(WorkspaceTabKind.home),
+            onSelectHome: state.closeCurrentTabAndGoHome,
             onSelectGroupCleanup: controller.openGroupCleanup,
             onSelectSessions: controller.openSessions,
             onSelectDuplicates: controller.openDuplicates,
@@ -326,10 +327,6 @@ class _AppShellState extends State<AppShell> {
             onSelectHistory: controller.openHistory,
             onOpenInternalStorage: () =>
                 state.openWorkspaceTab(WorkspaceTabKind.folder),
-            onOpenNewFolderTab: () => state.openWorkspaceTab(
-              WorkspaceTabKind.folder,
-              forceNewFolder: true,
-            ),
             onOpenSettings: () => _openSettings(context, state),
           ),
           body: SafeArea(
@@ -355,8 +352,9 @@ class _AppShellState extends State<AppShell> {
                           child: AppTabVisibility(
                             isActive: i == activeIndex,
                             child: _TabNavigatorHost(
-                              navigatorKey: _keyFor(tabs[i].id),
-                              observer: _observerFor(tabs[i].id),
+                              key: ValueKey(_slotKey(tabs[i])),
+                              navigatorKey: _keyFor(tabs[i]),
+                              observer: _observerFor(tabs[i]),
                               child: _buildTabRoot(state, tabs[i]),
                             ),
                           ),
@@ -409,7 +407,6 @@ class _AppShellDrawer extends StatelessWidget {
     required this.onSelectStatistics,
     required this.onSelectHistory,
     required this.onOpenInternalStorage,
-    required this.onOpenNewFolderTab,
     required this.onOpenSettings,
   });
 
@@ -421,7 +418,6 @@ class _AppShellDrawer extends StatelessWidget {
   final VoidCallback onSelectStatistics;
   final VoidCallback onSelectHistory;
   final VoidCallback onOpenInternalStorage;
-  final VoidCallback onOpenNewFolderTab;
   final VoidCallback onOpenSettings;
 
   @override
@@ -528,11 +524,6 @@ class _AppShellDrawer extends StatelessWidget {
                     selected: activeKind == WorkspaceTabKind.folder,
                     onTap: () => pick(onOpenInternalStorage),
                   ),
-                  _DrawerItem(
-                    icon: Symbols.create_new_folder_rounded,
-                    label: 'New folder tab',
-                    onTap: () => pick(onOpenNewFolderTab),
-                  ),
                 ],
               ),
             ),
@@ -615,6 +606,7 @@ class _DrawerItem extends StatelessWidget {
 
 class _TabNavigatorHost extends StatelessWidget {
   const _TabNavigatorHost({
+    super.key,
     required this.navigatorKey,
     required this.observer,
     required this.child,
@@ -642,18 +634,21 @@ class _ShellRouteObserver extends NavigatorObserver {
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PopupRoute) return;
     _depth++;
     onDepthChanged(_depth);
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PopupRoute) return;
     _depth = (_depth - 1).clamp(0, 999);
     onDepthChanged(_depth);
   }
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PopupRoute) return;
     _depth = (_depth - 1).clamp(0, 999);
     onDepthChanged(_depth);
   }

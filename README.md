@@ -6,7 +6,7 @@ Offline Android file manager built with Flutter and Dart, focused on calm, rever
 
 - **Offline-First & Private**: No accounts, no cloud sync, no telemetry, and no background network traffic. Internet is only used if you manually tap **Check for updates** in Settings.
 - **Safe Until Final Review**: Every `Move`, `Discard`, and `Keep` decision is queued in local SQLite until confirmed via **Apply changes**.
-- **Files with Folder Tabs**: Browse accessible MediaStore collections and Storage Access Framework (SAF) folders across independent tabs with search, sort, list/grid views, rename, new folders, multi-select copy/move between tabs, and **Clean**.
+- **Files & Explicit Workspace Tabs**: Browse full Internal Storage, MediaStore collections, and Storage Access Framework (SAF) folders with search, sort, list/detailed/grid/gallery views, rename, new folders, multi-select copy/move, and **Clean**. Normal navigation reuses a single working tab with per-tab back history; extra tabs are created explicitly from the tab bar menu.
 - **Fast Cleanup & Exact Duplicate Images**: Filter by folder (this folder only or recursive), file type (Simple categories & Advanced formats), modified date range, or newest-first item limit. Includes byte-identical duplicate image detection (`size → SHA-256 → byte-by-byte`).
 - **Interchangeable Gallery & Individual Review**: Tap tiles in a grid to cycle marks, long-press to inspect one file at a time with swipe gestures, full-screen preview, 1-tap Move preset chips, and unified persistent Undo.
 - **Streamlined Onboarding & Rive Motion**: Single storage permission onboarding step followed by an initial file scan, with lightweight Rive animations in `assets/rive/`.

@@ -18,6 +18,7 @@ import '../../widgets/file_thumbnail.dart';
 import '../../widgets/tab_visibility.dart';
 import '../files/file_preview_screen.dart';
 import '../settings/quick_move_screen.dart';
+import '../shell/app_shell.dart';
 import 'final_review_screen.dart';
 
 WDecision? wDecisionOf(DecisionType d) => switch (d) {
@@ -278,99 +279,93 @@ class _ReviewScreenState extends State<ReviewScreen>
           );
         }
         final inIndividual = controller.mode == ReviewMode.cards;
-        return PopScope(
-          canPop: !inIndividual,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && inIndividual) controller.setMode(ReviewMode.grid);
-          },
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) => _onUserActivity(),
-            onPointerMove: (_) => _onUserActivity(),
-            child: Scaffold(
-              backgroundColor: colors.paper,
-              body: SafeArea(
-                child: Column(
-                  children: [
-                    _TopBar(
-                      controller: controller,
-                      session: session,
-                      proceedInTopBar: state.settings.proceedInTopBar,
-                      onProceed: _openFinalReview,
-                    ),
-                    if (!inIndividual) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          WSpace.gutter,
-                          WSpace.xxs,
-                          WSpace.gutter,
-                          0,
-                        ),
-                        child: WSegmented<ReviewMode>(
-                          expand: true,
-                          segments: const [
-                            WSegment(
-                              value: ReviewMode.grid,
-                              label: 'Grid',
-                              icon: Symbols.grid_view_rounded,
-                            ),
-                            WSegment(
-                              value: ReviewMode.cards,
-                              label: 'Individual',
-                              icon: Symbols.view_carousel_rounded,
-                            ),
-                          ],
-                          selected: controller.mode,
-                          onChanged: controller.setMode,
-                        ),
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _onUserActivity(),
+          onPointerMove: (_) => _onUserActivity(),
+          child: Scaffold(
+            backgroundColor: colors.paper,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  _TopBar(
+                    controller: controller,
+                    session: session,
+                    proceedInTopBar: state.settings.proceedInTopBar,
+                    onProceed: _openFinalReview,
+                  ),
+                  if (!inIndividual) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xxs,
+                        WSpace.gutter,
+                        0,
                       ),
-                      _RunningTotal(controller: controller),
-                    ],
-                    if (controller.unavailableCount > 0)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          WSpace.gutter,
-                          WSpace.xxs,
-                          WSpace.gutter,
-                          WSpace.xs,
-                        ),
-                        child: WBanner(
-                          tone: WBannerTone.warning,
-                          icon: Symbols.warning_rounded,
-                          message:
-                              '${controller.unavailableCount} '
-                              '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
-                              'no longer available.',
-                          actionLabel: 'Remove',
-                          onAction: controller.removeUnavailableItems,
-                        ),
-                      ),
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: WMotion.duration(context, WDurations.state),
-                        switchInCurve: WCurves.standard,
-                        switchOutCurve: WCurves.standard,
-                        child: inIndividual
-                            ? _IndividualView(
-                                key: const ValueKey('individual'),
-                                controller: controller,
-                                proceedInTopBar: state.settings.proceedInTopBar,
-                                onProceed: _openFinalReview,
-                              )
-                            : _GridView(
-                                key: const ValueKey('grid'),
-                                controller: controller,
-                                scroll: _gridScroll,
-                              ),
+                      child: WSegmented<ReviewMode>(
+                        expand: true,
+                        segments: const [
+                          WSegment(
+                            value: ReviewMode.grid,
+                            label: 'Grid',
+                            icon: Symbols.grid_view_rounded,
+                          ),
+                          WSegment(
+                            value: ReviewMode.cards,
+                            label: 'Individual',
+                            icon: Symbols.view_carousel_rounded,
+                          ),
+                        ],
+                        selected: controller.mode,
+                        onChanged: controller.setMode,
                       ),
                     ),
-                    if (!inIndividual)
-                      _GridFooter(
-                        controller: controller,
-                        onReview: _openFinalReview,
-                      ),
+                    _RunningTotal(controller: controller),
                   ],
-                ),
+                  if (controller.unavailableCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        WSpace.gutter,
+                        WSpace.xxs,
+                        WSpace.gutter,
+                        WSpace.xs,
+                      ),
+                      child: WBanner(
+                        tone: WBannerTone.warning,
+                        icon: Symbols.warning_rounded,
+                        message:
+                            '${controller.unavailableCount} '
+                            '${controller.unavailableCount == 1 ? 'file is' : 'files are'} '
+                            'no longer available.',
+                        actionLabel: 'Remove',
+                        onAction: controller.removeUnavailableItems,
+                      ),
+                    ),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: WMotion.duration(context, WDurations.state),
+                      switchInCurve: WCurves.standard,
+                      switchOutCurve: WCurves.standard,
+                      child: inIndividual
+                          ? _IndividualView(
+                              key: const ValueKey('individual'),
+                              controller: controller,
+                              proceedInTopBar: state.settings.proceedInTopBar,
+                              onProceed: _openFinalReview,
+                            )
+                          : _GridView(
+                              key: const ValueKey('grid'),
+                              controller: controller,
+                              scroll: _gridScroll,
+                            ),
+                    ),
+                  ),
+                  if (!inIndividual)
+                    _GridFooter(
+                      controller: controller,
+                      onReview: _openFinalReview,
+                    ),
+                ],
               ),
             ),
           ),
@@ -404,8 +399,16 @@ class _TopBar extends StatelessWidget {
         children: [
           WIconButton(
             icon: Symbols.arrow_back_rounded,
-            tooltip: inIndividual ? 'Back to grid' : 'Save and exit',
-            onPressed: () => Navigator.of(context).maybePop(),
+            tooltip: 'Save and exit',
+            onPressed: () {
+              final shell = AppShellScope.maybeOf(context);
+              if (shell?.navigateBack != null &&
+                  !Navigator.of(context).canPop()) {
+                shell!.navigateBack!();
+              } else {
+                Navigator.of(context).maybePop();
+              }
+            },
           ),
           const SizedBox(width: WSpace.xxs),
           Expanded(
