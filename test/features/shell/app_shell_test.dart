@@ -127,7 +127,10 @@ void main() {
         WorkspaceTabKind.groupCleanup,
       );
 
-      // Workspace tab bar is hidden in BOTH Grid and Individual review modes.
+      // Workspace tab bar is hidden in BOTH Individual (default) and Grid modes.
+      expect(find.byKey(homeTabKey), findsNothing);
+      await tester.tap(find.text('Grid'));
+      await settle();
       expect(find.byKey(homeTabKey), findsNothing);
       await tester.tap(find.text('Individual'));
       await settle();

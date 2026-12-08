@@ -46,7 +46,7 @@ class WorkspacePage {
     this.folderViewMode,
     this.folderSortField,
     this.folderSortAscending,
-    this.startInIndividual = false,
+    this.startInIndividual = true,
   });
 
   final WorkspaceTabKind kind;
@@ -89,7 +89,7 @@ class WorkspacePage {
           ? null
           : SortField.fromName(sortFieldName),
       folderSortAscending: m['folderSortAscending'] as bool?,
-      startInIndividual: (m['startInIndividual'] as bool?) ?? false,
+      startInIndividual: (m['startInIndividual'] as bool?) ?? true,
     );
   }
 }
@@ -102,7 +102,7 @@ class WorkspaceTab {
     this.sessionId,
     this.folderTabId,
     this.openerTabId,
-    this.startInIndividual = false,
+    this.startInIndividual = true,
     this.backStack = const [],
     this.pageVersion = 0,
   });
@@ -477,7 +477,7 @@ class WhittleAppState extends ChangeNotifier {
               title: title,
               sessionId: sid,
               openerTabId: m['openerTabId'] as String?,
-              startInIndividual: (m['startInIndividual'] as bool?) ?? false,
+              startInIndividual: (m['startInIndividual'] as bool?) ?? true,
               backStack: restoredBackStack,
             ),
           );
@@ -712,7 +712,7 @@ class WhittleAppState extends ChangeNotifier {
     String? folderDisplayPath,
     bool forceNewFolder = false,
     bool createNewTab = false,
-    bool startInIndividual = false,
+    bool startInIndividual = true,
   }) {
     if (kind == WorkspaceTabKind.home) {
       activeWorkspaceTabId = WorkspaceTab.homeId;
