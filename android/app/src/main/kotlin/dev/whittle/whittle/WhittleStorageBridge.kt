@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -32,6 +33,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -55,6 +57,13 @@ class WhittleStorageBridge(
         private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
         private const val MEDIASTORE_AUDIO_URI = "whittle://mediastore/audio"
         private const val THUMBNAIL_THREADS = 4
+        private const val EXTERNAL_STORAGE_DOCUMENTS = "com.android.externalstorage.documents"
+
+        /** Files sent to Flutter in one message during a scan. */
+        private const val SCAN_PAGE_SIZE = 500
+
+        /** Enough to tell a video .ts from a script, and a still .webp from an animated one. */
+        private const val HEADER_BYTES = 400
     }
 
     private val channel = MethodChannel(messenger, CHANNEL)
@@ -65,6 +74,8 @@ class WhittleStorageBridge(
     // of thumbnails must queue instead of decoding all at once.
     private val thumbnailExecutor = Executors.newFixedThreadPool(THUMBNAIL_THREADS)
     private val metricsRequestSeq = AtomicLong(0)
+    private val scanSeq = AtomicLong(0)
+    private val scans = ConcurrentHashMap<Long, LibraryScan>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var pendingTreeResult: MethodChannel.Result? = null
@@ -92,6 +103,7 @@ class WhittleStorageBridge(
         metricsExecutor.shutdownNow()
         thumbnailExecutor.shutdownNow()
         executor.shutdownNow()
+        scans.clear()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -118,7 +130,28 @@ class WhittleStorageBridge(
                 val recursive = call.argument<Boolean>("recursive") ?: false
                 runAsync(result) { listDirectory(uriStr, recursive) }
             }
-            "listAllAccessibleFiles" -> runAsync(result) { listAllAccessibleFiles() }
+            "startScan" -> {
+                val id = scanSeq.incrementAndGet()
+                scans[id] = LibraryScan()
+                result.success(id)
+            }
+            "nextScanPage" -> {
+                val scan = scans[call.argument<Number>("scan")?.toLong()]
+                runAsync(result) {
+                    checkNotNull(scan) { "The scan has already ended" }.nextPage()
+                }
+            }
+            "endScan" -> {
+                val scan = scans.remove(call.argument<Number>("scan")?.toLong())
+                runAsync(result) {
+                    scan?.close()
+                    null
+                }
+            }
+            "readHeaders" -> {
+                val uris = call.argument<List<String>>("uris").orEmpty()
+                runAsync(result) { uris.map { readByteRange(it, 0L, HEADER_BYTES) } }
+            }
             "getThumbnail" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
                 val isVideo = call.argument<Boolean>("isVideo") ?: false
@@ -795,94 +828,113 @@ class WhittleStorageBridge(
 
     private fun listPlainDirectory(dir: File, recursive: Boolean): List<Map<String, Any?>> {
         if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val results = mutableListOf<Map<String, Any?>>()
-        walkPlain(dir, recursive, results, depth = 0)
-        return results
-    }
-
-    private fun walkPlain(
-        dir: File,
-        recursive: Boolean,
-        out: MutableList<Map<String, Any?>>,
-        depth: Int
-    ) {
-        if (depth > 14) return
+        if (recursive) {
+            return walkPlain(dir).map { withHeader(it) }.toList()
+        }
         val currentPath = readablePlainPath(dir)
         val parentName = currentPath.substringAfterLast('/').ifEmpty { "Internal Storage" }
+        return plainChildren(dir).mapNotNull { child ->
+            val abs = child.absolutePath
+            if (child.isDirectory) {
+                val count = try {
+                    child.listFiles()?.count { !it.name.startsWith(".whittle-") } ?: 0
+                } catch (_: Exception) {
+                    0
+                }
+                mapOf(
+                    "id" to abs,
+                    "uri" to abs,
+                    "physicalKey" to abs.lowercase(),
+                    "name" to child.name,
+                    "parentPath" to currentPath,
+                    "parentName" to parentName,
+                    "sizeBytes" to 0L,
+                    "modifiedAt" to child.lastModified(),
+                    "durationMs" to null,
+                    "mimeType" to null,
+                    "isDirectory" to true,
+                    "isAccessible" to child.canRead(),
+                    "sourceType" to "directFile",
+                    "localPath" to abs,
+                    "childCount" to count
+                )
+            } else if (child.isFile) {
+                withHeader(plainFileEntry(child, currentPath, parentName))
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun plainChildren(dir: File): List<File> {
         val children = try {
             dir.listFiles() ?: emptyArray()
         } catch (_: Exception) {
             emptyArray()
         }
-        for (child in children) {
-            val name = child.name
-            if (name.startsWith(".whittle-")) continue
-            val abs = child.absolutePath
-            if (isProtectedPlainPath(abs)) continue
-            if (child.isDirectory) {
-                if (!recursive) {
-                    val count = try {
-                        child.listFiles()?.count { !it.name.startsWith(".whittle-") } ?: 0
-                    } catch (_: Exception) {
-                        0
+        return children.filter {
+            !it.name.startsWith(".whittle-") && !isProtectedPlainPath(it.absolutePath)
+        }
+    }
+
+    /** Every file below [root], found as the caller asks for it. Skips hidden folders. */
+    private fun walkPlain(root: File): Sequence<Map<String, Any?>> = sequence {
+        val folders = ArrayDeque(listOf(root to 0))
+        while (folders.isNotEmpty()) {
+            val (dir, depth) = folders.removeLast()
+            val currentPath = readablePlainPath(dir)
+            val parentName = currentPath.substringAfterLast('/').ifEmpty { "Internal Storage" }
+            for (child in plainChildren(dir)) {
+                if (child.isDirectory) {
+                    if (depth < 14 && !child.name.startsWith(".")) {
+                        folders.addLast(child to depth + 1)
                     }
-                    out.add(
-                        mapOf(
-                            "id" to abs,
-                            "uri" to abs,
-                            "physicalKey" to abs.lowercase(),
-                            "name" to name,
-                            "parentPath" to currentPath,
-                            "parentName" to parentName,
-                            "sizeBytes" to 0L,
-                            "modifiedAt" to child.lastModified(),
-                            "durationMs" to null,
-                            "mimeType" to null,
-                            "isDirectory" to true,
-                            "isAccessible" to child.canRead(),
-                            "sourceType" to "directFile",
-                            "localPath" to abs,
-                            "childCount" to count
-                        )
-                    )
-                } else {
-                    if (name.startsWith(".")) continue
-                    walkPlain(child, true, out, depth + 1)
+                } else if (child.isFile) {
+                    yield(plainFileEntry(child, currentPath, parentName))
                 }
-            } else if (child.isFile) {
-                val size = child.length()
-                val ext = name.substringAfterLast('.', "").lowercase()
-                val mime = if (ext.isNotEmpty()) {
-                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                } else null
-                out.add(
-                    mapOf(
-                        "id" to abs,
-                        "uri" to abs,
-                        "physicalKey" to plainCanonicalKey(child, size),
-                        "name" to name,
-                        "parentPath" to currentPath,
-                        "parentName" to parentName,
-                        "sizeBytes" to size,
-                        "modifiedAt" to child.lastModified(),
-                        "durationMs" to null,
-                        "mimeType" to mime,
-                        "isDirectory" to false,
-                        "isAccessible" to child.canRead(),
-                        "sourceType" to "directFile",
-                        "localPath" to abs,
-                        "headerBytes" to maybeReadHeaderPlain(name, abs),
-                        "extraMeta" to null
-                    )
-                )
             }
         }
     }
 
-    private fun maybeReadHeaderPlain(name: String, absPath: String): ByteArray? {
-        val lower = name.lowercase()
-        if (!lower.endsWith(".ts") && !lower.endsWith(".webp")) return null
-        return readByteRange(absPath, 0L, 400)
+    private fun plainFileEntry(
+        file: File,
+        parentPath: String,
+        parentName: String
+    ): Map<String, Any?> {
+        val abs = file.absolutePath
+        val size = file.length()
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val mime = if (ext.isNotEmpty()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        } else null
+        return mapOf(
+            "id" to abs,
+            "uri" to abs,
+            "physicalKey" to plainCanonicalKey(file, size),
+            "name" to file.name,
+            "parentPath" to parentPath,
+            "parentName" to parentName,
+            "sizeBytes" to size,
+            "modifiedAt" to file.lastModified(),
+            "durationMs" to null,
+            "mimeType" to mime,
+            "isDirectory" to false,
+            "isAccessible" to file.canRead(),
+            "sourceType" to "directFile",
+            "localPath" to abs,
+            "extraMeta" to null
+        )
+    }
+
+    /**
+     * Adds the first bytes of a file that can't be told apart by its name.
+     * A scan leaves this to the app, which knows which files are unchanged.
+     */
+    private fun withHeader(entry: Map<String, Any?>): Map<String, Any?> {
+        if (entry["isDirectory"] == true) return entry
+        val lower = (entry["name"] as String).lowercase()
+        if (!lower.endsWith(".ts") && !lower.endsWith(".webp")) return entry
+        return entry + ("headerBytes" to readByteRange(entry["uri"] as String, 0L, HEADER_BYTES))
     }
 
     private fun maybeReadPlainDuration(name: String, mime: String?, file: File): Long? {
@@ -911,52 +963,90 @@ class WhittleStorageBridge(
 
     private fun listDirectory(uriStr: String, recursive: Boolean): List<Map<String, Any?>> {
         return when {
-            uriStr == MEDIASTORE_IMAGES_URI -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images")
-            uriStr == MEDIASTORE_VIDEOS_URI -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos")
-            uriStr == MEDIASTORE_AUDIO_URI -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio")
+            uriStr == MEDIASTORE_IMAGES_URI -> listMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images")
+            uriStr == MEDIASTORE_VIDEOS_URI -> listMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos")
+            uriStr == MEDIASTORE_AUDIO_URI -> listMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio")
             isPlainPath(uriStr) -> listPlainDirectory(toPlainFile(uriStr), recursive)
             else -> listSafDirectory(Uri.parse(uriStr), recursive)
         }
     }
 
-    private fun listAllAccessibleFiles(): List<Map<String, Any?>> {
-        val result = mutableListOf<Map<String, Any?>>()
-        val seenKeys = HashSet<String>()
+    /**
+     * Finds every accessible file, one page at a time. Nothing runs between
+     * two pages, so a scan that is dropped halfway stops by itself.
+     */
+    private inner class LibraryScan {
+        private val openCursors = mutableListOf<Cursor>()
+        private val seenKeys = HashSet<String>()
+        private val entries = accessibleFiles(openCursors).filter { entry ->
+            val key = (entry["physicalKey"] as? String).orEmpty()
+                .ifEmpty { (entry["uri"] as? String).orEmpty() }
+                .lowercase()
+            key.isEmpty() || seenKeys.add(key)
+        }.iterator()
 
-        fun addUnique(entries: List<Map<String, Any?>>) {
-            for (entry in entries) {
-                val rawKey = (entry["physicalKey"] as? String)?.lowercase().orEmpty()
-                val fallback = (entry["uri"] as? String)?.lowercase().orEmpty()
-                val key = if (rawKey.isNotEmpty()) rawKey else fallback
-                if (key.isEmpty() || seenKeys.add(key)) {
-                    result.add(entry)
-                }
+        /** The next files, or null once there are none left. */
+        @Synchronized
+        fun nextPage(): List<Map<String, Any?>>? {
+            val page = ArrayList<Map<String, Any?>>(SCAN_PAGE_SIZE)
+            while (page.size < SCAN_PAGE_SIZE && entries.hasNext()) page.add(entries.next())
+            return page.ifEmpty { null }
+        }
+
+        @Synchronized
+        fun close() {
+            openCursors.forEach { it.close() }
+            openCursors.clear()
+        }
+    }
+
+    private fun accessibleFiles(openCursors: MutableList<Cursor>): Sequence<Map<String, Any?>> =
+        sequence {
+            // MediaStore runs first so media files keep their content://media/ URIs
+            // (preserving Trash and batched system consent) when All Files Access or
+            // SAF folder grants also walk the same physical files.
+            if (hasMediaPermission()) {
+                yieldAll(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images", openCursors))
+                yieldAll(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos", openCursors))
+                yieldAll(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio", openCursors))
+            }
+            val allFiles = hasAllFilesAccess()
+            if (allFiles) {
+                val root = File(INTERNAL_STORAGE_ROOT)
+                if (root.exists() && root.isDirectory) yieldAll(walkPlain(root))
+            }
+            for (perm in activity.contentResolver.persistedUriPermissions) {
+                if (allFiles && isInsidePlainWalk(perm.uri)) continue
+                yieldAll(walkSaf(perm.uri))
             }
         }
 
-        // MediaStore runs first so media files keep their content://media/ URIs
-        // (preserving Trash and batched system consent) when All Files Access or
-        // SAF folder grants also walk the same physical files.
-        if (hasMediaPermission()) {
-            addUnique(queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Images"))
-            addUnique(queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos"))
-            addUnique(queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio"))
+    /** Whether walking internal storage already lists this added folder. */
+    private fun isInsidePlainWalk(tree: Uri): Boolean {
+        if (tree.authority != EXTERNAL_STORAGE_DOCUMENTS) return false
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(tree)
+        } catch (_: Exception) {
+            return false
         }
-        if (hasAllFilesAccess()) {
-            val root = File(INTERNAL_STORAGE_ROOT)
-            if (root.exists() && root.isDirectory) {
-                addUnique(listPlainDirectory(root, recursive = true))
-            }
-        }
-        for (perm in activity.contentResolver.persistedUriPermissions) {
-            addUnique(listSafDirectory(perm.uri, recursive = true))
-        }
-        return result
+        if (!docId.startsWith("primary:")) return false
+        // The walk skips hidden folders, so one added by hand still needs its own.
+        return docId.removePrefix("primary:").split('/').none { it.startsWith(".") }
+    }
+
+    private fun listMediaStore(collection: Uri, fallbackFolder: String): List<Map<String, Any?>> {
+        val openCursors = mutableListOf<Cursor>()
+        return queryMediaStore(collection, fallbackFolder, openCursors)
+            .map { withHeader(it) }
+            .toList()
     }
 
     @Suppress("DEPRECATION")
-    private fun queryMediaStore(collection: Uri, fallbackFolder: String): List<Map<String, Any?>> {
-        val list = mutableListOf<Map<String, Any?>>()
+    private fun queryMediaStore(
+        collection: Uri,
+        fallbackFolder: String,
+        openCursors: MutableList<Cursor>
+    ): Sequence<Map<String, Any?>> = sequence {
         val exposeLocalPath = hasAllFilesAccess()
         val projection = mutableListOf(
             MediaStore.MediaColumns._ID,
@@ -975,8 +1065,13 @@ class WhittleStorageBridge(
         if (collection != MediaStore.Images.Media.EXTERNAL_CONTENT_URI) {
             projection.add(MediaStore.MediaColumns.DURATION)
         }
+        // Audio has no such column, and asking for it fails before Android 10.
+        if (collection != MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) {
+            projection.add(MediaStore.MediaColumns.DATE_TAKEN)
+        }
         val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
         activity.contentResolver.query(collection, projection.toTypedArray(), null, null, sort)?.use { cursor ->
+            openCursors.add(cursor)
             val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
             val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
             val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
@@ -989,6 +1084,7 @@ class WhittleStorageBridge(
                 cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
             } else -1
             val durIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+            val takenIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
             val volIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
             } else -1
@@ -1001,6 +1097,7 @@ class WhittleStorageBridge(
                 val mime = cursor.getString(mimeIdx)
                 val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
                 val duration = if (durIdx >= 0) cursor.getLong(durIdx) else null
+                val takenAt = if (takenIdx >= 0) cursor.getLong(takenIdx) else null
                 val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                 val localPath = if (exposeLocalPath && !rawPath.isNullOrBlank()) {
                     val f = File(rawPath)
@@ -1012,7 +1109,7 @@ class WhittleStorageBridge(
                 val volume = if (volIdx >= 0) cursor.getString(volIdx) else null
                 val physicalKey = canonicalKey(volume, "$parentPath/$name", size)
 
-                list.add(
+                yield(
                     mapOf(
                         "id" to itemUri.toString(),
                         "uri" to itemUri.toString(),
@@ -1023,102 +1120,132 @@ class WhittleStorageBridge(
                         "parentName" to parentName,
                         "sizeBytes" to size,
                         "modifiedAt" to (modSec * 1000L),
+                        "takenAt" to takenAt,
                         "durationMs" to duration,
                         "mimeType" to mime,
                         "isDirectory" to false,
                         "isAccessible" to true,
-                        "sourceType" to "mediaStore",
-                        "headerBytes" to maybeReadHeader(name, itemUri)
+                        "sourceType" to "mediaStore"
                     )
                 )
             }
+            openCursors.remove(cursor)
         }
-        return list
     }
 
     private fun listSafDirectory(uri: Uri, recursive: Boolean): List<Map<String, Any?>> {
-        val root = DocumentFile.fromTreeUri(activity, uri)
-            ?: DocumentFile.fromSingleUri(activity, uri)
-            ?: return emptyList()
-        if (!root.exists()) return emptyList()
-        val basePath = readableSafPath(uri).trimEnd('/')
-        val results = mutableListOf<Map<String, Any?>>()
-        walkSaf(root, basePath, recursive, results, depth = 0)
-        return results
-    }
-
-    private fun walkSaf(
-        dir: DocumentFile,
-        currentPath: String,
-        recursive: Boolean,
-        out: MutableList<Map<String, Any?>>,
-        depth: Int
-    ) {
-        if (depth > 12) return
-        val parentName = currentPath.substringAfterLast('/').ifEmpty { dir.name ?: "Folder" }
-        val children = try {
-            dir.listFiles()
-        } catch (_: Exception) {
-            emptyArray()
-        }
-        for (child in children) {
-            val name = child.name ?: continue
-            val isDir = child.isDirectory
-            val fullPath = "$currentPath/$name"
-            if (isDir) {
-                if (!recursive) {
-                    val count = try {
-                        child.listFiles().size
-                    } catch (_: Exception) {
-                        0
-                    }
-                    out.add(
-                        mapOf(
-                            "id" to child.uri.toString(),
-                            "uri" to child.uri.toString(),
-                            "physicalKey" to fullPath.lowercase(),
-                            "name" to name,
-                            "parentPath" to currentPath,
-                            "parentName" to parentName,
-                            "sizeBytes" to 0L,
-                            "modifiedAt" to child.lastModified(),
-                            "durationMs" to null,
-                            "mimeType" to null,
-                            "isDirectory" to true,
-                            "isAccessible" to child.canRead(),
-                            "sourceType" to "saf",
-                            "childCount" to count
-                        )
-                    )
-                } else {
-                    walkSaf(child, fullPath, true, out, depth + 1)
-                }
-            } else {
-                val size = child.length()
-                val normalizedKey = safCanonicalKey(fullPath, size)
-                val mime = child.type
-                out.add(
-                    mapOf(
-                        "id" to child.uri.toString(),
-                        "uri" to child.uri.toString(),
-                        "physicalKey" to normalizedKey,
-                        "name" to name,
-                        "parentPath" to currentPath,
-                        "parentName" to parentName,
-                        "sizeBytes" to size,
-                        "modifiedAt" to child.lastModified(),
-                        "durationMs" to null,
-                        "mimeType" to mime,
-                        "isDirectory" to false,
-                        "isAccessible" to child.canRead(),
-                        "sourceType" to "saf",
-                        "headerBytes" to maybeReadHeader(name, child.uri),
-                        "extraMeta" to null
-                    )
+        if (recursive) return walkSaf(uri).map { withHeader(it) }.toList()
+        val root = safRoot(uri) ?: return emptyList()
+        return safChildren(uri, root.docId).map { child ->
+            if (child.isDirectory) {
+                mapOf(
+                    "id" to child.uri.toString(),
+                    "uri" to child.uri.toString(),
+                    "physicalKey" to "${root.path}/${child.name}".lowercase(),
+                    "name" to child.name,
+                    "parentPath" to root.path,
+                    "parentName" to root.path.substringAfterLast('/').ifEmpty { "Folder" },
+                    "sizeBytes" to 0L,
+                    "modifiedAt" to child.modifiedAt,
+                    "durationMs" to null,
+                    "mimeType" to null,
+                    "isDirectory" to true,
+                    "isAccessible" to true,
+                    "sourceType" to "saf",
+                    "childCount" to safChildren(uri, child.docId).size
                 )
+            } else {
+                withHeader(safFileEntry(child, root.path))
             }
         }
     }
+
+    private class SafFolder(val docId: String, val path: String, val depth: Int)
+
+    private class SafChild(
+        val uri: Uri,
+        val docId: String,
+        val name: String,
+        val mimeType: String?,
+        val size: Long,
+        val modifiedAt: Long
+    ) {
+        val isDirectory get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+    }
+
+    /** The folder [uri] points at: an added folder, or one inside it. */
+    private fun safRoot(uri: Uri): SafFolder? {
+        val root = DocumentFile.fromTreeUri(activity, uri) ?: return null
+        if (!root.exists()) return null
+        val docId = DocumentsContract.getDocumentId(root.uri)
+        return SafFolder(docId, readableSafPath(uri).trimEnd('/'), 0)
+    }
+
+    private fun walkSaf(tree: Uri): Sequence<Map<String, Any?>> = sequence {
+        val folders = ArrayDeque(listOfNotNull(safRoot(tree)))
+        while (folders.isNotEmpty()) {
+            val folder = folders.removeLast()
+            for (child in safChildren(tree, folder.docId)) {
+                if (!child.isDirectory) {
+                    yield(safFileEntry(child, folder.path))
+                } else if (folder.depth < 12) {
+                    folders.addLast(
+                        SafFolder(child.docId, "${folder.path}/${child.name}", folder.depth + 1)
+                    )
+                }
+            }
+        }
+    }
+
+    /** Everything in one folder with a single query, instead of several for each file. */
+    private fun safChildren(tree: Uri, docId: String): List<SafChild> {
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        val children = mutableListOf<SafChild>()
+        try {
+            val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            activity.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(0) ?: continue
+                    children.add(
+                        SafChild(
+                            uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId),
+                            docId = childId,
+                            name = cursor.getString(1) ?: continue,
+                            mimeType = cursor.getString(2),
+                            size = cursor.getLong(3),
+                            modifiedAt = cursor.getLong(4)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // A folder that can't be read is listed as empty.
+        }
+        return children
+    }
+
+    private fun safFileEntry(child: SafChild, parentPath: String): Map<String, Any?> = mapOf(
+        "id" to child.uri.toString(),
+        "uri" to child.uri.toString(),
+        "physicalKey" to safCanonicalKey("$parentPath/${child.name}", child.size),
+        "name" to child.name,
+        "parentPath" to parentPath,
+        "parentName" to parentPath.substringAfterLast('/').ifEmpty { "Folder" },
+        "sizeBytes" to child.size,
+        "modifiedAt" to child.modifiedAt,
+        "durationMs" to null,
+        "mimeType" to child.mimeType,
+        "isDirectory" to false,
+        "isAccessible" to !child.mimeType.isNullOrEmpty(),
+        "sourceType" to "saf",
+        "extraMeta" to null
+    )
 
     private fun loadFileMetadata(
         uriStr: String,
@@ -1282,12 +1409,6 @@ class WhittleStorageBridge(
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun maybeReadHeader(name: String, uri: Uri): ByteArray? {
-        val lower = name.lowercase()
-        if (!lower.endsWith(".ts") && !lower.endsWith(".webp")) return null
-        return readByteRange(uri.toString(), 0L, 400)
     }
 
     private fun loadThumbnail(uriStr: String, isVideo: Boolean, maxW: Int, maxH: Int): ByteArray? {

@@ -171,6 +171,22 @@ abstract class StorageGateway {
     bool excludeProtected = true,
   });
 
+  /// Lists every accessible file in pages, photos and videos first, so the
+  /// first ones can be used while the rest are still being found. Ends only
+  /// when everything was listed; a failure is thrown.
+  ///
+  /// [savedFiles] returns what is already known about some uris, which saves
+  /// opening a file again when it has not changed.
+  Stream<List<FileEntry>> scanFiles({
+    Future<Map<String, FileEntry>> Function(List<String> uris)? savedFiles,
+  }) async* {
+    const pageSize = 500;
+    final files = await listAllAccessibleFiles();
+    for (var i = 0; i < files.length; i += pageSize) {
+      yield files.skip(i).take(pageSize).toList();
+    }
+  }
+
   Future<Uint8List?> getThumbnail(
     FileEntry file, {
     int maxWidth = 360,
