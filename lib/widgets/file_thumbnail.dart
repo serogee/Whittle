@@ -39,6 +39,33 @@ class FileThumbnail extends StatefulWidget {
   static Uint8List? cachedBytesFor(FileEntry entry) =>
       _ThumbCache.get(cacheKeyFor(entry));
 
+  /// Already loaded, or known to have no preview.
+  static bool isCached(FileEntry entry) =>
+      _ThumbCache.contains(cacheKeyFor(entry));
+
+  /// Photos and videos have a preview; other files show their type icon.
+  static bool canPreview(FileEntry entry) =>
+      !entry.isDirectory &&
+      entry.isAccessible &&
+      (entry.category == FileCategory.images ||
+          entry.category == FileCategory.animatedImages ||
+          entry.category == FileCategory.videos);
+
+  /// Loads the thumbnail into the shared cache. Null when there is none.
+  static Future<Uint8List?> load(
+    FileEntry entry,
+    StorageGateway gateway,
+  ) async {
+    Uint8List? bytes;
+    try {
+      bytes = await gateway.getThumbnail(entry);
+    } catch (_) {
+      // No preview, the same as a file without one.
+    }
+    _ThumbCache.put(cacheKeyFor(entry), bytes);
+    return bytes;
+  }
+
   /// Stores thumbnail bytes in the shared thumbnail LRU if not already cached.
   static void primeCache(FileEntry entry, Uint8List? bytes) {
     final key = cacheKeyFor(entry);
@@ -64,13 +91,6 @@ class _FileThumbnailState extends State<FileThumbnail> {
   Uint8List? _bytes;
   bool _loaded = false;
 
-  bool get _canThumb =>
-      !widget.entry.isDirectory &&
-      widget.entry.isAccessible &&
-      (widget.entry.category == FileCategory.images ||
-          widget.entry.category == FileCategory.animatedImages ||
-          widget.entry.category == FileCategory.videos);
-
   String get _cacheKey => FileThumbnail.cacheKeyFor(widget.entry);
 
   @override
@@ -89,7 +109,7 @@ class _FileThumbnailState extends State<FileThumbnail> {
   }
 
   Future<void> _load() async {
-    if (!_canThumb) {
+    if (!FileThumbnail.canPreview(widget.entry)) {
       setState(() {
         _bytes = null;
         _loaded = true;
@@ -103,24 +123,12 @@ class _FileThumbnailState extends State<FileThumbnail> {
       });
       return;
     }
-    try {
-      final data = await widget.gateway.getThumbnail(widget.entry);
-      _ThumbCache.put(_cacheKey, data);
-      if (mounted) {
-        setState(() {
-          _bytes = data;
-          _loaded = true;
-        });
-      }
-    } catch (_) {
-      _ThumbCache.put(_cacheKey, null);
-      if (mounted) {
-        setState(() {
-          _bytes = null;
-          _loaded = true;
-        });
-      }
-    }
+    final data = await FileThumbnail.load(widget.entry, widget.gateway);
+    if (!mounted) return;
+    setState(() {
+      _bytes = data;
+      _loaded = true;
+    });
   }
 
   @override

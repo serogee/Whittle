@@ -380,6 +380,9 @@ An art slot, one short sentence and one button ("All caught up" + "View Trash").
 ### Progress (`WProgressBar`)
 6dp bar on a sunken pill track; values animate in 150ms (instant under reduced motion); null is indeterminate. Ink by default; pass a `decision` only when the bar measures one (the Discard share of a batch).
 
+### Progress outline (`WProgressOutline`)
+A 3dp rounded outline around a thumbnail, with a 2dp gap, for a list of cleanups. It fills from the bottom centre along both sides at once, and both ends meet at the top centre. Ink on `border` while unfinished; `keep` only at 100%, when every file has a decision. The outside is 48dp in list rows and 64dp on group cards. Screen readers hear the percentage.
+
 ### Decision badge (`WDecisionBadge`) — signature
 The signature mark: a decision as a 28dp tag on its tint at 8dp radius, with a filled symbol (delete, check, drive-file-move) and its word in caption 500. Move carries its destination ("Move to Screenshots"). `compact` drops the word for grid tiles but keeps it as the semantic label. A change settles in from 0.9 scale with a fade over 150ms; under reduced motion it crossfades in 140ms. Use `wDecisionIcon` and `wDecisionLabel` wherever a decision is shown so the icon and word never drift. Never use middle-dot (`·`) separators in UI copy; use spacing, pills, or commas instead.
 

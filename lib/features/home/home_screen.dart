@@ -8,6 +8,7 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/suggestion_rules.dart';
 import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/cleanup_thumbnail.dart';
 import '../../widgets/library_scan_line.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
@@ -456,22 +457,40 @@ class _ResumeCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            summary.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: WType.title.copyWith(color: c.ink),
+          Row(
+            children: [
+              CleanupThumbnail(
+                files: CleanupThumbnail.pick(summary.previewFiles),
+                gateway: WhittleScope.of(context).gateway,
+                size: 64,
+              ),
+              const SizedBox(width: WSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      summary.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.title.copyWith(color: c.ink),
+                    ),
+                    const SizedBox(height: WSpace.xxs),
+                    Text(
+                      detail,
+                      style: WType.figures(WType.caption)
+                          .copyWith(color: c.inkMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: WSpace.xs),
+          const SizedBox(height: WSpace.sm),
           WProgressBar(
             value: summary.progress,
             semanticLabel: 'Review progress',
-            semanticValue: detail,
-          ),
-          const SizedBox(height: WSpace.xs),
-          Text(
-            detail,
-            style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            semanticValue: '${summary.percent}%',
           ),
           const SizedBox(height: WSpace.md),
           WButton.primary(
