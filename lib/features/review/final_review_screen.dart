@@ -21,10 +21,10 @@ class _Left {
       issues = s.items.where(_isIssue).toList(),
       applied = s.items.where((i) => i.applied).length,
       undecided = s.items
-          .where((i) => _isUndecided(i) && !setAside.contains(i.itemId))
+          .where((i) => !i.isDecided && !_isSkipped(i, setAside))
           .length,
       skipped = s.items
-          .where((i) => _isUndecided(i) && setAside.contains(i.itemId))
+          .where((i) => !i.isDecided && _isSkipped(i, setAside))
           .length;
 
   /// Marked, and nothing stands in the way of applying it.
@@ -34,10 +34,10 @@ class _Left {
   final List<SessionItem> issues;
   final int applied;
 
-  /// Files with no choice that the review still shows.
+  /// Files with no choice that were not skipped either.
   final int undecided;
 
-  /// Files skipped during this visit; they come back on the next one.
+  /// Files skipped here or while reviewing; they wait for the next visit.
   final int skipped;
 
   int get readyDiscardBytes => ready
@@ -48,8 +48,8 @@ class _Left {
   bool get nothing =>
       ready.isEmpty && issues.isEmpty && undecided == 0 && skipped == 0;
 
-  static bool _isUndecided(SessionItem i) =>
-      !i.applied && i.decision == DecisionType.unmarked;
+  static bool _isSkipped(SessionItem i, Set<String> setAside) =>
+      i.skipped || setAside.contains(i.itemId);
 
   static bool _isIssue(SessionItem i) =>
       i.hasPendingDecision &&
@@ -800,7 +800,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   Future<void> _skip(List<SessionItem> items) async {
     final ids = items.map((i) => i.itemId).toList();
     await _change((s) async {
-      final updated = await _state.sessionEngine.unmarkItems(s, ids);
+      final updated = await _state.sessionEngine.skipItems(s, ids);
       _setAside.addAll(ids);
       return updated;
     });

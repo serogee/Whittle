@@ -299,7 +299,7 @@ void main() {
         isTrue,
       );
 
-      final unmarked = await engine.unmarkItems(
+      final unmarked = await engine.skipItems(
         retargeted,
         retargeted.items.map((i) => i.itemId),
       );

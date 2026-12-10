@@ -306,7 +306,10 @@ class _ReviewScreenState extends State<ReviewScreen>
                     proceedInTopBar: state.settings.proceedInTopBar,
                     onProceed: _openFinalReview,
                   ),
-                  if (!inIndividual) _RunningTotal(controller: controller),
+                  if (!inIndividual) ...[
+                    _RunningTotal(controller: controller),
+                    _LeftLine(controller: controller),
+                  ],
                   if (controller.unavailableCount > 0)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(
@@ -411,8 +414,11 @@ class _TopBar extends StatelessWidget {
                 ),
                 if (!inIndividual)
                   Text(
-                    '${controller.reviewedCount} of '
-                    '${controller.length} reviewed',
+                    '${controller.decidedCount} of ${controller.totalCount} '
+                    '(${percentOf(controller.decidedCount, controller.totalCount)}%)',
+                    semanticsLabel:
+                        '${controller.decidedCount} of '
+                        '${controller.totalCount} reviewed',
                     style: WType.figures(WType.caption)
                         .copyWith(color: c.inkMuted),
                   ),
@@ -552,6 +558,50 @@ class _RunningTotal extends StatelessWidget {
                 .copyWith(color: n == 0 ? c.inkMuted : c.discard),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// What is left to decide, and the way back to files marked earlier.
+class _LeftLine extends StatelessWidget {
+  const _LeftLine({required this.controller});
+
+  final ReviewController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final left = controller.totalCount - controller.decidedCount;
+    final skipped = controller.skippedCount;
+    final earlier = controller.earlierCount;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        WSpace.gutter,
+        0,
+        WSpace.gutter,
+        WSpace.xs,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              left == 0
+                  ? 'Every file is marked'
+                  : [
+                      '$left left',
+                      if (skipped > 0) '$skipped skipped',
+                    ].join(', '),
+              style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ),
+          if (earlier > 0)
+            WChip(
+              label: 'Show $earlier marked',
+              icon: Symbols.visibility_rounded,
+              onTap: controller.showEarlier,
+            ),
+        ],
       ),
     );
   }

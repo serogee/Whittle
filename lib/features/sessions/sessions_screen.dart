@@ -136,8 +136,7 @@ class _SessionRow extends StatelessWidget {
     final c = WColors.of(context);
     final s = summary;
     final detail = [
-      '${s.reviewedCount} of ${s.totalCount}',
-      if (s.discardBytes > 0) '${formatBytes(s.discardBytes)} to free',
+      s.isComplete ? 'Ready to check' : '${s.reviewedCount} of ${s.totalCount}',
       formatShortDate(s.updatedAt),
     ].join(', ');
     return WListRow(
@@ -152,7 +151,7 @@ class _SessionRow extends StatelessWidget {
               color: c.ink,
               backgroundColor: c.sunken,
               semanticsLabel: 'Review progress',
-              semanticsValue: '${(s.progress * 100).round()}%',
+              semanticsValue: '${s.percent}%',
             ),
             if (s.isComplete)
               Icon(Symbols.check_rounded, size: WSize.iconSmall, color: c.ink),

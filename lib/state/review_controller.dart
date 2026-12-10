@@ -30,20 +30,38 @@ class ReviewController extends ChangeNotifier {
   /// next time the session is opened they are back.
   final Set<String> setAside;
 
-  /// The session as the review shows it: files whose change was already
-  /// applied are left out, so a finished file never comes back for another
-  /// decision, and so are the ones in [setAside]. Final Review and the
-  /// summaries still read every item.
+  /// Files marked before this visit. They stay out of the way until the user
+  /// asks for them with [showEarlier]; Final Review always lists them.
+  final Set<String> _earlier = {};
+
+  /// Every file of the session, which the totals count.
+  CleanupSession? _all;
+
+  /// The session as the review shows it: without files whose change was
+  /// already applied, so a finished file never comes back for another
+  /// decision, and without the ones in [setAside] or marked earlier.
   CleanupSession? get session => _session;
   CleanupSession? _session;
-  set session(CleanupSession? next) =>
-      _session = next == null ? null : _onlyVisible(next);
 
-  CleanupSession _onlyVisible(CleanupSession s) {
-    bool visible(SessionItem i) => !i.applied && !setAside.contains(i.itemId);
-    return s.items.every(visible)
-        ? s
-        : s.copyWith(items: s.items.where(visible).toList());
+  void _show(CleanupSession all) {
+    _all = all;
+    // A file that lost its mark needs a choice again, so it shows up again.
+    _earlier.retainAll({
+      for (final i in all.items)
+        if (i.hasPendingDecision) i.itemId,
+    });
+    bool visible(SessionItem i) =>
+        !i.applied &&
+        !setAside.contains(i.itemId) &&
+        !_earlier.contains(i.itemId);
+    var items = all.items.where(visible).toList();
+    if (items.isEmpty && _earlier.isNotEmpty) {
+      _earlier.clear();
+      items = all.items.where(visible).toList();
+    }
+    _session = items.length == all.items.length
+        ? all
+        : all.copyWith(items: items);
   }
 
   bool loading = true;
@@ -71,16 +89,19 @@ class ReviewController extends ChangeNotifier {
     return s.items[currentIndex.clamp(0, s.items.length - 1)];
   }
 
-  int get discardCount => session?.pendingDiscards.length ?? 0;
-  int get discardBytes => session?.pendingDiscardBytes ?? 0;
-  int get markedCount => session?.pendingCount ?? 0;
+  // Totals of the whole session, whatever the review shows right now.
+  int get totalCount => _all?.items.length ?? 0;
+  int get decidedCount => _all?.decidedCount ?? 0;
+  int get skippedCount => _all?.skippedCount ?? 0;
+  int get discardCount => _all?.pendingDiscards.length ?? 0;
+  int get discardBytes => _all?.pendingDiscardBytes ?? 0;
+  int get markedCount => _all?.pendingCount ?? 0;
 
-  int get reviewedCount =>
-      session?.items.where((i) => i.decision != DecisionType.unmarked).length ??
-      0;
+  /// Files marked before this visit that are hidden now.
+  int get earlierCount => _earlier.length;
 
   List<SessionItem> get unavailableItems =>
-      session?.items
+      _all?.items
           .where(
             (i) =>
                 !i.applied && i.executionStatus == ExecutionStatus.unavailable,
@@ -92,39 +113,52 @@ class ReviewController extends ChangeNotifier {
 
   Future<void> load() => _run(() async {
     var loaded = await db.loadSession(sessionId);
-    if (loaded != null) loaded = await engine.reconcileOnResume(loaded);
-    session = loaded;
-    if (loaded != null && length > 0) {
-      // The saved position counted files that may have been applied since, so
-      // it only holds while nothing has been left out.
-      currentIndex = length == loaded.items.length
-          ? loaded.currentIndex.clamp(0, length - 1)
-          : _firstUndecided;
+    if (loaded != null) {
+      loaded = await engine.reconcileOnResume(loaded);
+      _earlier.addAll([
+        for (final i in loaded.items)
+          if (i.hasPendingDecision) i.itemId,
+      ]);
+      _show(loaded);
+      currentIndex = _firstToReview;
     }
     loading = false;
   });
 
-  int get _firstUndecided {
-    final i =
-        session?.items.indexWhere((i) => i.decision == DecisionType.unmarked) ??
-        -1;
-    return i < 0 ? 0 : i;
+  /// The first file not seen yet, then the first skipped one.
+  int get _firstToReview {
+    final items = session?.items ?? const [];
+    final unseen = items.indexWhere((i) => !i.isDecided && !i.skipped);
+    if (unseen >= 0) return unseen;
+    final skipped = items.indexWhere((i) => !i.isDecided);
+    return skipped < 0 ? 0 : skipped;
   }
 
+  /// Brings back the files marked before this visit, staying on the same file.
+  Future<void> showEarlier() => _run(() async {
+    final all = _all;
+    if (all == null) return;
+    final itemId = currentItem?.itemId;
+    _earlier.clear();
+    _show(all);
+    final index = session!.items.indexWhere((i) => i.itemId == itemId);
+    currentIndex = index < 0 ? 0 : index;
+    focusIndex = null;
+  });
+
   /// Re-reads the session (after Final Review changed it). When files were
-  /// applied or removed there, review continues at the first undecided file.
+  /// applied or removed there, review continues at the first file left.
   Future<void> reload() => _run(() async {
     final before = length;
     final loaded = await db.loadSession(sessionId);
     if (loaded == null) return;
-    session = loaded;
+    _show(loaded);
     if (length == 0) {
       currentIndex = 0;
       focusIndex = null;
     } else if (length != before) {
-      currentIndex = _firstUndecided;
+      currentIndex = _firstToReview;
       focusIndex = null;
-      session = await engine.setCurrentIndex(session!, currentIndex);
     } else {
       currentIndex = currentIndex.clamp(0, length - 1);
     }
@@ -147,7 +181,7 @@ class ReviewController extends ChangeNotifier {
     if (s == null || index >= s.items.length || s.items[index].applied) {
       return;
     }
-    session = await engine.cycleGalleryItem(s, index);
+    _show(await engine.cycleGalleryItem(s, index));
     focusIndex = index;
   });
 
@@ -156,7 +190,7 @@ class ReviewController extends ChangeNotifier {
     final s = session;
     if (s == null || s.items.isEmpty) return;
     final clamped = index.clamp(0, s.items.length - 1);
-    session = await engine.setCurrentIndex(s, clamped);
+    await engine.setCurrentIndex(s, clamped);
     currentIndex = clamped;
     focusIndex = clamped;
     mode = ReviewMode.cards;
@@ -168,7 +202,7 @@ class ReviewController extends ChangeNotifier {
     final s = session;
     if (s == null || s.items.isEmpty) return;
     final clamped = index.clamp(0, s.items.length - 1);
-    session = await engine.setCurrentIndex(s, clamped);
+    await engine.setCurrentIndex(s, clamped);
     currentIndex = clamped;
     focusIndex = clamped;
   });
@@ -176,7 +210,7 @@ class ReviewController extends ChangeNotifier {
   /// Removes all items marked unavailable from the session and retires their
   /// undo steps cleanly.
   Future<void> removeUnavailableItems() => _run(() async {
-    var s = session;
+    var s = _all;
     if (s == null) return;
     final targets = s.items
         .where(
@@ -187,12 +221,8 @@ class ReviewController extends ChangeNotifier {
     for (final id in targets) {
       s = await engine.removeItem(s!, id);
     }
-    session = s;
-    if (s != null && s.items.isNotEmpty) {
-      currentIndex = currentIndex.clamp(0, s.items.length - 1);
-    } else {
-      currentIndex = 0;
-    }
+    _show(s!);
+    currentIndex = length == 0 ? 0 : currentIndex.clamp(0, length - 1);
   });
 
   /// Cards decision on the current file, then advance. At the last file the
@@ -208,7 +238,7 @@ class ReviewController extends ChangeNotifier {
           decision: decision,
           movePreset: preset,
         );
-        session = res.session;
+        _show(res.session);
         focusIndex = index;
         if (res.reachedEnd) {
           mode = ReviewMode.grid;
@@ -219,17 +249,18 @@ class ReviewController extends ChangeNotifier {
 
   /// Undoes the last decision; returns the index it touched.
   Future<void> undo() => _run(() async {
-    final s = session;
+    final s = _all;
     if (s == null || s.activeUndoCount == 0) return;
     final res = await engine.undo(s);
-    // The engine's index counts applied files; the review's does not.
+    // The engine's index counts every file; the review's only visible ones.
     final full = res.affectedIndex;
     final itemId = full != null && full < res.session.items.length
         ? res.session.items[full].itemId
         : null;
     // Undo never changes a file that can't be seen.
     setAside.remove(itemId);
-    session = res.session;
+    _earlier.remove(itemId);
+    _show(res.session);
     final idx = session!.items.indexWhere((i) => i.itemId == itemId);
     if (idx >= 0) {
       focusIndex = idx;
