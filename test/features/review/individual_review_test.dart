@@ -103,7 +103,7 @@ void main() {
       // Switch to Grid using the top-right swap pill.
       await tester.tap(find.text('Grid'));
       await settle();
-      expect(find.text('0 of 4 reviewed'), findsOneWidget);
+      expect(find.text('0 of 4 (0%)'), findsOneWidget);
       expect(find.text('Individual'), findsOneWidget);
       expect(find.text('Proceed'), findsOneWidget);
       // Grid shows Undo in the top bar directly to the left of the swap pill.

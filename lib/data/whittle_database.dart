@@ -1658,6 +1658,7 @@ class WhittleDatabase implements FileHashCache {
       SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
         COUNT(i.item_id) AS total,
         SUM(CASE WHEN i.applied = 1 OR i.decision != 'unmarked' THEN 1 ELSE 0 END) AS reviewed,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'unmarked' AND i.skipped = 1 THEN 1 ELSE 0 END) AS skipped,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN 1 ELSE 0 END) AS discards,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN i.size_bytes ELSE 0 END) AS discard_bytes,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'move' THEN 1 ELSE 0 END) AS moves,
@@ -1702,6 +1703,7 @@ class WhittleDatabase implements FileHashCache {
           kind: r['kind'] as String?,
           totalCount: n(r['total']),
           reviewedCount: n(r['reviewed']),
+          skippedCount: n(r['skipped']),
           discardCount: n(r['discards']),
           discardBytes: n(r['discard_bytes']),
           moveCount: n(r['moves']),
@@ -1786,6 +1788,7 @@ class WhittleDatabase implements FileHashCache {
       lastError: row['last_error'] as String?,
       conflictResolution: row['conflict_resolution'] as String?,
       applied: (row['applied'] as int) == 1,
+      skipped: (row['skipped'] as int? ?? 0) == 1,
     );
   }
 
@@ -1815,7 +1818,8 @@ class WhittleDatabase implements FileHashCache {
   }
 
   /// Atomically records a decision change, its previous state for Undo, and
-  /// the new review position inside a single SQLite transaction.
+  /// the new review position inside a single SQLite transaction. [skipped]
+  /// says that the file was left for later instead of marked.
   Future<void> recordDecisionAtomic({
     required String sessionId,
     required SessionItem previousItem,
@@ -1826,6 +1830,7 @@ class WhittleDatabase implements FileHashCache {
     String? destinationLabel,
     String? destinationUri,
     bool recordUndo = true,
+    bool skipped = false,
   }) async {
     final db = await database;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -1834,6 +1839,7 @@ class WhittleDatabase implements FileHashCache {
         'session_items',
         {
           'decision': newDecision.name,
+          'skipped': skipped ? 1 : 0,
           'destination_preset_id': newDecision == DecisionType.move
               ? destinationPresetId
               : null,
@@ -1906,6 +1912,7 @@ class WhittleDatabase implements FileHashCache {
         'session_items',
         {
           'decision': entry.previousDecision.name,
+          'skipped': 0,
           'destination_preset_id': entry.previousDestPresetId,
           'destination_label': entry.previousDestLabel,
           'destination_uri': entry.previousDestUri,
@@ -2034,6 +2041,30 @@ class WhittleDatabase implements FileHashCache {
         whereArgs: [sessionId],
       );
       await txn.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
+    });
+  }
+
+  /// Removes sessions with nothing left to do: every file is applied, or no
+  /// files remain. The app can be closed on the result screen, which would
+  /// otherwise leave one behind. History and totals are stored separately.
+  Future<void> deleteFinishedSessions() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final finished = await txn.rawQuery('''
+        SELECT id FROM sessions WHERE NOT EXISTS (
+          SELECT 1 FROM session_items
+          WHERE session_items.session_id = sessions.id AND applied = 0
+        )
+      ''');
+      for (final row in finished) {
+        for (final (table, column) in const [
+          ('undo_entries', 'session_id'),
+          ('session_items', 'session_id'),
+          ('sessions', 'id'),
+        ]) {
+          await txn.delete(table, where: '$column = ?', whereArgs: [row['id']]);
+        }
+      }
     });
   }
 

@@ -382,6 +382,7 @@ class SessionItem {
     this.lastError,
     this.conflictResolution,
     this.applied = false,
+    this.skipped = false,
   });
 
   final String itemId;
@@ -397,7 +398,14 @@ class SessionItem {
   final String? conflictResolution;
   final bool applied;
 
+  /// Skipped while reviewing: seen, and left for later. Marking the file
+  /// clears it.
+  final bool skipped;
+
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
+
+  /// Applied or marked, so nothing is left to choose.
+  bool get isDecided => applied || decision != DecisionType.unmarked;
 
   SessionItem copyWith({
     String? itemId,
@@ -414,6 +422,7 @@ class SessionItem {
     bool clearError = false,
     String? conflictResolution,
     bool? applied,
+    bool? skipped,
   }) {
     return SessionItem(
       itemId: itemId ?? this.itemId,
@@ -434,9 +443,13 @@ class SessionItem {
       lastError: clearError ? null : (lastError ?? this.lastError),
       conflictResolution: conflictResolution ?? this.conflictResolution,
       applied: applied ?? this.applied,
+      skipped: skipped ?? this.skipped,
     );
   }
 }
+
+/// Whole percent, rounded down so 100% only ever means all of it.
+int percentOf(int part, int total) => total == 0 ? 0 : part * 100 ~/ total;
 
 @immutable
 class UndoEntry {
@@ -513,6 +526,10 @@ class CleanupSession {
 
   int get pendingCount =>
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
+
+  int get decidedCount => items.where((i) => i.isDecided).length;
+
+  int get skippedCount => items.where((i) => i.skipped && !i.isDecided).length;
 
   int get pendingDiscardBytes => pendingDiscards
       .where((item) => item.executionStatus != ExecutionStatus.unavailable)
@@ -593,6 +610,7 @@ class SessionSummary {
     required this.currentIndex,
     required this.totalCount,
     required this.reviewedCount,
+    this.skippedCount = 0,
     required this.discardCount,
     required this.discardBytes,
     required this.moveCount,
@@ -610,6 +628,9 @@ class SessionSummary {
   final String? kind;
   final int totalCount;
   final int reviewedCount;
+
+  /// Files skipped while reviewing, still without a choice.
+  final int skippedCount;
   final int discardCount;
   final int discardBytes;
   final int moveCount;
@@ -619,5 +640,6 @@ class SessionSummary {
 
   int get pendingCount => discardCount + moveCount + keepCount;
   double get progress => totalCount == 0 ? 0 : reviewedCount / totalCount;
+  int get percent => percentOf(reviewedCount, totalCount);
   bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
 }

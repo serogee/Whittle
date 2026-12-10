@@ -119,6 +119,7 @@ class SessionEngine {
       previousPosition: itemIndex,
       newPosition: nextPos,
       recordUndo: true,
+      skipped: decision == DecisionType.unmarked,
     );
 
     final updated = (await _db.loadSession(session.id)) ?? session;
@@ -133,6 +134,7 @@ class SessionEngine {
     required DecisionType newDecision,
     MovePreset? movePreset,
     bool recordUndo = true,
+    bool skipped = false,
   }) async {
     final idx = session.items.indexWhere((i) => i.itemId == itemId);
     if (idx < 0) return session;
@@ -153,6 +155,7 @@ class SessionEngine {
       previousPosition: session.currentIndex,
       newPosition: session.currentIndex,
       recordUndo: recordUndo,
+      skipped: skipped,
     );
     return (await _db.loadSession(session.id)) ?? session;
   }
@@ -361,8 +364,9 @@ class SessionEngine {
     return (await _db.loadSession(session.id)) ?? session;
   }
 
-  /// Unmarks a group of items without recording individual undo entries.
-  Future<CleanupSession> unmarkItems(
+  /// Clears the marks of [itemIds] and leaves the files for later, without
+  /// recording undo entries.
+  Future<CleanupSession> skipItems(
     CleanupSession session,
     Iterable<String> itemIds,
   ) async {
@@ -373,6 +377,7 @@ class SessionEngine {
         itemId: id,
         newDecision: DecisionType.unmarked,
         recordUndo: false,
+        skipped: true,
       );
     }
     return current;

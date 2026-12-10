@@ -438,7 +438,13 @@ class _ResumeCard extends StatelessWidget {
     final c = WColors.of(context);
     final done = summary.isComplete;
     final detail = [
-      '${summary.reviewedCount} of ${summary.totalCount} reviewed',
+      if (done)
+        'Ready to check'
+      else ...[
+        '${summary.percent}%',
+        '${summary.reviewedCount} of ${summary.totalCount} reviewed',
+        if (summary.skippedCount > 0) '${summary.skippedCount} skipped',
+      ],
       if (summary.discardBytes > 0)
         '${formatBytes(summary.discardBytes)} to free',
     ].join(', ');

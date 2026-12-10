@@ -355,6 +355,7 @@ class WhittleAppState extends ChangeNotifier {
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
 
+    await db.deleteFinishedSessions();
     await refreshAccessAndData();
     lifetimeStats = await db.loadLifetimeStats();
     historyBatchCount = await db.countHistoryBatches();

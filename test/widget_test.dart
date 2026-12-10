@@ -224,7 +224,7 @@ void main() {
     // tile marks Discard.
     await tester.tap(find.text('Grid'));
     await settle();
-    expect(find.text('1 of 3 reviewed'), findsOneWidget);
+    expect(find.text('1 of 3 (33%)'), findsOneWidget);
     expect(find.text('Proceed (1)'), findsOneWidget);
 
     await tester.tap(

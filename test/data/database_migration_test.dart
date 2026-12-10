@@ -125,7 +125,68 @@ void main() {
     expect(sum.discardBytes, 350);
     expect(sum.keepCount, 1);
     expect(sum.pendingCount, 3);
+    expect(sum.percent, 75);
+    expect(sum.skippedCount, 0);
+    await db.recordDecisionAtomic(
+      sessionId: s.id,
+      previousItem: s.items[3],
+      newDecision: DecisionType.unmarked,
+      previousPosition: 0,
+      newPosition: 3,
+      skipped: true,
+    );
+    final skipped = (await db.loadSessionSummaries()).single;
+    expect(skipped.skippedCount, 1);
+    expect(skipped.reviewedCount, 3, reason: 'a skipped file is not decided');
+    expect(skipped.isComplete, isFalse);
     expect(sum.previewFiles, hasLength(3));
+    await db.close();
+  });
+
+  test('100% only ever means every file', () {
+    expect(percentOf(999, 1000), 99);
+    expect(percentOf(1000, 1000), 100);
+    expect(percentOf(0, 0), 0);
+  });
+
+  test('only sessions with nothing left to do are cleaned up', () async {
+    final db = WhittleDatabase(inMemory: true);
+    FileEntry f(String name) => FileEntry.fromJson({
+      'id': name,
+      'uri': 'content://x/$name',
+      'name': '$name.jpg',
+      'sizeBytes': 1,
+      'modifiedAt': 1,
+    });
+    Future<void> session(String id, int files, {required int applied}) async {
+      final s = await db.createSession(
+        id: id,
+        title: id,
+        subtitle: '',
+        files: [for (var i = 0; i < files; i++) f('$id$i')],
+      );
+      for (final item in s.items.take(applied)) {
+        await db.updateItemExecution(
+          itemId: item.itemId,
+          status: ExecutionStatus.succeeded,
+          applied: true,
+        );
+      }
+    }
+
+    await session('done', 2, applied: 2);
+    await session('empty', 0, applied: 0);
+    await session('half', 2, applied: 1);
+    await session('new', 1, applied: 0);
+
+    await db.deleteFinishedSessions();
+    final left = [for (final s in await db.loadSessionSummaries()) s.id];
+    expect(left, unorderedEquals(['half', 'new']));
+    final raw = await db.database;
+    expect(
+      await raw.query('session_items', where: "session_id = 'done'"),
+      isEmpty,
+    );
     await db.close();
   });
 

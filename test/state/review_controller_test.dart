@@ -84,6 +84,116 @@ void main() {
     expect(controller.discardCount, 1);
   });
 
+  group('opening a session again', () {
+    late List<String> ids;
+
+    Future<ReviewController> reopen() async {
+      final next = ReviewController(
+        sessionId: 's',
+        db: db,
+        engine: controller.engine,
+      );
+      addTearDown(next.dispose);
+      await next.load();
+      return next;
+    }
+
+    List<String> shown(ReviewController c) =>
+        c.session!.items.map((i) => i.itemId).toList();
+
+    setUp(() => ids = shown(controller));
+
+    /// Keep, skip and discard the first three of six files.
+    Future<void> reviewThree() async {
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.keep);
+      await controller.decide(DecisionType.unmarked);
+      await controller.decide(DecisionType.discard);
+    }
+
+    test('files marked in this visit stay, earlier ones are hidden', () async {
+      await reviewThree();
+      expect(shown(controller), ids);
+
+      final next = await reopen();
+      expect(shown(next), [ids[1], ids[3], ids[4], ids[5]]);
+      expect(next.earlierCount, 2);
+      // The totals still count the whole session.
+      expect(next.totalCount, 6);
+      expect(next.decidedCount, 2);
+      expect(next.skippedCount, 1);
+      expect(next.markedCount, 2);
+      expect(next.discardCount, 1);
+
+      await next.decide(DecisionType.keep);
+      expect(shown(next), [ids[1], ids[3], ids[4], ids[5]]);
+    });
+
+    test('it opens on the first file not seen, then on skipped ones', () async {
+      await reviewThree();
+      expect((await reopen()).currentItem!.itemId, ids[3]);
+
+      await controller.openCardsAt(3);
+      for (var i = 0; i < 3; i++) {
+        await controller.decide(DecisionType.keep);
+      }
+      expect((await reopen()).currentItem!.itemId, ids[1]);
+    });
+
+    test('hidden files come back on request, on the same file', () async {
+      await reviewThree();
+      final next = await reopen();
+      await next.jumpToIndex(2);
+      expect(next.currentItem!.itemId, ids[4]);
+      await next.showEarlier();
+      expect(shown(next), ids);
+      expect(next.currentItem!.itemId, ids[4]);
+      expect(next.earlierCount, 0);
+    });
+
+    test('undo brings back the file it changes', () async {
+      await reviewThree();
+      final next = await reopen();
+      await next.undo();
+      expect(next.currentItem!.itemId, ids[2]);
+      expect(next.currentItem!.decision, DecisionType.unmarked);
+      expect(next.earlierCount, 1);
+    });
+
+    test('undo to another mark also brings the file back', () async {
+      await controller.cycle(0);
+      await controller.cycle(0);
+      final next = await reopen();
+      expect(shown(next), isNot(contains(ids[0])));
+      await next.undo();
+      expect(next.currentItem!.itemId, ids[0]);
+      expect(next.currentItem!.decision, DecisionType.discard);
+    });
+
+    test('with every file marked earlier, all of them are shown', () async {
+      await controller.openCardsAt(0);
+      for (var i = 0; i < 6; i++) {
+        await controller.decide(DecisionType.discard);
+      }
+      final next = await reopen();
+      expect(shown(next), ids);
+      expect(next.earlierCount, 0);
+    });
+
+    test('marking or undoing a skipped file clears the skip', () async {
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.unmarked);
+      expect(controller.skippedCount, 1);
+      await controller.undo();
+      expect(controller.skippedCount, 0);
+
+      await controller.decide(DecisionType.unmarked);
+      await controller.cycle(0);
+      expect(controller.skippedCount, 0);
+      expect((await db.loadSession('s'))!.items[0].skipped, isFalse);
+    });
+  });
+
   group('files already applied', () {
     Future<List<String>> applyFirstTwo() async {
       final ids = controller.session!.items.map((i) => i.itemId).toList();
@@ -108,7 +218,7 @@ void main() {
 
       expect(controller.session!.items.map((i) => i.itemId), ids.skip(2));
       expect(controller.currentItem!.itemId, ids[3]);
-      expect(controller.reviewedCount, 1);
+      expect(controller.decidedCount, 3, reason: 'two applied, one marked');
 
       final reopened = ReviewController(
         sessionId: 's',
@@ -116,7 +226,7 @@ void main() {
         engine: controller.engine,
       );
       await reopened.load();
-      expect(reopened.length, 4);
+      expect(reopened.length, 3, reason: 'the earlier mark is tucked away');
       expect(reopened.currentItem!.itemId, ids[3]);
       reopened.dispose();
     });
@@ -139,7 +249,7 @@ void main() {
       await controller.openCardsAt(1);
       await controller.decide(DecisionType.discard);
       final ids = controller.session!.items.map((i) => i.itemId).toList();
-      await controller.engine.unmarkItems(controller.session!, [ids[1]]);
+      await controller.engine.skipItems(controller.session!, [ids[1]]);
       controller.setAside.add(ids[1]);
       await controller.reload();
       expect(
