@@ -86,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: WSpace.gutter,
                     ),
-                    child: _buildSuggestions(context, index),
+                    child: _buildSuggestions(context, state),
                   ),
                   WSectionHeader(title: 'More ways to clean'),
                   Padding(
@@ -189,7 +189,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSuggestions(BuildContext context, LibraryIndex index) {
+  Widget _buildSuggestions(BuildContext context, WhittleAppState state) {
+    final index = state.libraryIndex;
     switch (index.status) {
       case LibraryStatus.empty:
       case LibraryStatus.scanning:
@@ -198,7 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _IndexingProgressCard(index: index),
             if (index.suggestions.isNotEmpty) ...[
               const SizedBox(height: WSpace.xs),
-              _suggestionList(context, index),
+              _suggestionList(context, state),
             ],
           ],
         );
@@ -220,20 +221,21 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         }
-        return _suggestionList(context, index);
+        return _suggestionList(context, state);
     }
   }
 
-  Widget _suggestionList(BuildContext context, LibraryIndex index) => WCard(
+  Widget _suggestionList(BuildContext context, WhittleAppState state) => WCard(
     padding: EdgeInsets.zero,
     child: Column(
       children: [
-        for (final s in index.suggestions)
+        for (final s in state.libraryIndex.suggestions)
           WListRow(
             leading: WRowIcon(_iconFor(s.rule)),
             title: s.rule.title,
-            subtitle: s.rule.blurb,
-            value: '${s.count} (${formatBytes(s.bytes)})',
+            subtitle: '${s.rule.blurb}, ${formatBytes(s.bytes)}',
+            note: SessionSummary.statusOf(state.sessionsFrom(s.rule.sourceKey)),
+            value: '${formatCount(s.count)} left',
             chevron: _startingRuleId != s.rule.id,
             trailing: _startingRuleId == s.rule.id
                 ? const SizedBox.square(
@@ -242,7 +244,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 : null,
             enabled: _startingRuleId == null,
-            onTap: () => _startSuggestion(context, index, s),
+            onTap: () => _startSuggestion(context, state.libraryIndex, s),
           ),
       ],
     ),
@@ -258,12 +260,14 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final files = await index.filesFor(s.rule);
       if (!context.mounted) return;
-      await startCleanupSession(
+      await chooseCleanup(
         context,
         title: s.rule.title,
         files: files,
-        sourceKind: CleanupSourceKind.suggested,
-        sourceLabel: 'Suggested cleanup',
+        source: CleanupSource(
+          kind: CleanupSourceKind.suggested,
+          key: s.rule.sourceKey,
+        ),
       );
     } finally {
       if (mounted) setState(() => _startingRuleId = null);

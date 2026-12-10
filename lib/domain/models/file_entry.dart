@@ -161,6 +161,13 @@ class FileEntry {
   /// and grouping: [modifiedAt] is what identifies a file.
   final DateTime? takenAt;
 
+  /// What identifies this file across cleanups. Files opened by path and the
+  /// same files in the media library share their [physicalKey].
+  Set<String> get reviewKeys => {
+    if (uri.startsWith('content://media/') || physicalKey.isEmpty) uri,
+    if (physicalKey.isNotEmpty) physicalKey.toLowerCase(),
+  };
+
   String get fullLocation =>
       parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name';
 

@@ -433,7 +433,9 @@ void main() {
       kind: 'real',
     );
 
-    // Pending decisions appear in pendingKeys only (not appliedKeys).
+    await db.replaceLibrary([f1, f2], DateTime(2026));
+
+    // Marks count as marked, not as kept.
     await db.recordDecisionAtomic(
       sessionId: s.id,
       previousItem: s.items[0],
@@ -448,27 +450,22 @@ void main() {
       previousPosition: 1,
       newPosition: 1,
     );
-    var progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.appliedKeys, isEmpty);
-    expect(
-      progress.pendingKeys,
-      containsAll([
-        WhittleDatabase.reviewedFileKey(f1),
-        WhittleDatabase.reviewedFileKey(f2),
-      ]),
-    );
+    var reviews = await db.loadLibraryReviews();
+    expect(reviews.keptAt, isEmpty);
+    expect(reviews.markedKeys, {...f1.reviewKeys, ...f2.reviewKeys});
+    expect(reviews.isMarked(f2), isTrue);
 
-    // Undo immediately removes f2 from pendingKeys.
+    // Undo clears the mark right away.
     await db.popUndoAtomic(s.id);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, WhittleDatabase.reviewedFileKeys(f1));
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, f1.reviewKeys);
 
-    // Removing f1 from session clears it from pendingKeys too.
+    // So does removing the file from the session.
     await db.removeItemFromSession(s.id, s.items[0].itemId);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, isEmpty);
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, isEmpty);
 
-    // Deleting an abandoned session with pending decisions never leaks into appliedKeys.
+    // A Keep in an abandoned session was never applied.
     await db.recordDecisionAtomic(
       sessionId: s.id,
       previousItem: s.items[1],
@@ -477,14 +474,14 @@ void main() {
       newPosition: 0,
     );
     await db.deleteSession(s.id);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, isEmpty);
-    expect(progress.appliedKeys, isEmpty);
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, isEmpty);
+    expect(reviews.keptAt, isEmpty);
 
-    // Applied Keep persists in applied_reviewed_files even after session delete.
+    // An applied Keep outlives its session.
     await db.markFilesAppliedReviewed([f1]);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.appliedKeys, WhittleDatabase.reviewedFileKeys(f1));
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.keptAt.keys, [f1.uri]);
     await db.close();
   });
 
@@ -561,11 +558,15 @@ void main() {
     await v6.close();
 
     final db = WhittleDatabase(pathOverride: path);
-    final progress = await db.loadReviewedProgressKeys();
-    expect(
-      progress.appliedKeys,
-      contains('content://media/external/images/media/42'),
-    );
+    final kept = FileEntry.fromJson({
+      'id': 'm42',
+      'uri': 'content://media/external/images/media/42',
+      'name': 'a.jpg',
+      'sizeBytes': 100,
+      'modifiedAt': 1000,
+    });
+    await db.replaceLibrary([kept], DateTime(2026));
+    expect((await db.loadLibraryReviews()).isKept(kept), isTrue);
 
     final batch = HistoryBatch(
       id: 'hist_1',

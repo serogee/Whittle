@@ -12,6 +12,7 @@ import 'package:whittle/state/review_controller.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/temp_dir.dart';
 
 /// How an unfinished cleanup shows what is done and what is left.
 void main() {
@@ -67,7 +68,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
       await db.close();
-      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      await deleteTempDir(tempDir);
     });
   }
 

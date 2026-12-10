@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/domain/cleanup_grouping.dart';
+import 'package:whittle/domain/library_reviews.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 
@@ -126,14 +127,14 @@ void main() {
   );
 
   test('all 9 sort options order groups deterministically', () {
-    final applied = {WhittleDatabase.reviewedFileKey(files[0])};
+    final reviews = LibraryReviews(keptAt: {files[0].uri: DateTime(2026, 12)});
 
     List<String> titlesFor(CleanupGroupSort sort) => buildCleanupGroups(
       files: files,
       groupBy: CleanupGroupBy.folder,
       filterSelection: FilterSelection.all(),
       sort: sort,
-      appliedKeys: applied,
+      reviews: reviews,
     ).map((g) => g.title).toList();
 
     expect(titlesFor(CleanupGroupSort.alphaAsc), [
@@ -160,61 +161,96 @@ void main() {
     ]);
     expect(titlesFor(CleanupGroupSort.newest).first, 'Camera');
     expect(titlesFor(CleanupGroupSort.oldest).first, 'Downloads');
-    // Camera is 1/1 reviewed (1.0); Downloads and Screenshots are 0.0 -> Camera last.
-    expect(titlesFor(CleanupGroupSort.leastReviewed).last, 'Camera');
+    // Two files left, then one, then none.
+    expect(titlesFor(CleanupGroupSort.mostLeft), [
+      'Downloads',
+      'Screenshots',
+      'Camera',
+    ]);
   });
 
-  test(
-    'strikethrough activates only for applied decisions, never pending ones',
-    () {
-      final cameraKey = WhittleDatabase.reviewedFileKey(files[0]);
-
-      final withPendingOnly = buildCleanupGroups(
-        files: files,
-        groupBy: CleanupGroupBy.folder,
-        filterSelection: FilterSelection.all(),
-        sort: CleanupGroupSort.alphaAsc,
-        pendingKeys: {cameraKey},
-      );
-      final camPending = withPendingOnly.firstWhere((g) => g.title == 'Camera');
-      expect(camPending.reviewedCount, 1);
-      expect(camPending.isCompleted, isFalse);
-
-      final withApplied = buildCleanupGroups(
-        files: files,
-        groupBy: CleanupGroupBy.folder,
-        filterSelection: FilterSelection.all(),
-        sort: CleanupGroupSort.alphaAsc,
-        appliedKeys: {cameraKey},
-      );
-      final camApplied = withApplied.firstWhere((g) => g.title == 'Camera');
-      expect(camApplied.reviewedCount, 1);
-      expect(camApplied.isCompleted, isTrue);
-    },
-  );
-
-  test('filesForSession applies item count limit newest first', () {
-    final many = [
-      for (var i = 0; i < 65; i++)
+  group('what is left in a group', () {
+    final camera = [
+      for (var day = 1; day <= 4; day++)
         makeFile(
-          id: 'm$i',
-          name: 'img_$i.jpg',
-          parentPath: 'Internal Storage/DCIM/Camera',
+          id: 'c$day',
+          name: 'img_$day.jpg',
+          parentPath: 'DCIM/Camera',
           sizeBytes: 1000,
-          modifiedAt: DateTime(2026, 1, 1).add(Duration(days: i)),
+          modifiedAt: DateTime(2026, 11, day),
         ),
     ];
-    final group = buildCleanupGroups(
-      files: many,
+
+    CleanupGroup groupWith({
+      List<int> kept = const [],
+      List<int> marked = const [],
+      DateTime? keptAt,
+    }) => buildCleanupGroups(
+      files: camera,
       groupBy: CleanupGroupBy.folder,
       filterSelection: FilterSelection.all(),
       sort: CleanupGroupSort.alphaAsc,
+      reviews: LibraryReviews(
+        keptAt: {
+          for (final day in kept)
+            camera[day - 1].uri: keptAt ?? DateTime(2026, 12),
+        },
+        markedKeys: {for (final day in marked) ...camera[day - 1].reviewKeys},
+      ),
     ).single;
 
-    final capped = group.filesForSession(CleanupItemLimit.newest50);
-    expect(capped, hasLength(50));
-    expect(capped.first.name, 'img_64.jpg');
-    expect(capped.last.name, 'img_15.jpg');
+    test('kept files and files marked elsewhere do not count', () {
+      final group = groupWith(kept: [1], marked: [2]);
+      expect(group.totalCount, 4);
+      expect(group.left.map((f) => f.name), ['img_4.jpg', 'img_3.jpg']);
+      expect(group.statusLabel, '2 left to review');
+      expect(group.isCompleted, isFalse);
+    });
+
+    test('only newer files left are called new', () {
+      final lastReview = DateTime(2026, 11, 2, 12);
+      expect(groupWith(kept: [1, 2], keptAt: lastReview).statusLabel, '2 new');
+      expect(
+        groupWith(kept: [1, 3], keptAt: lastReview).statusLabel,
+        '2 left to review',
+        reason: 'the photo of day 2 was already there',
+      );
+    });
+
+    test('marks that are not applied never complete a group', () {
+      final marked = groupWith(kept: [1, 2], marked: [3, 4]);
+      expect(marked.isCompleted, isFalse);
+      expect(marked.statusLabel, 'All marked, not applied yet');
+
+      final kept = groupWith(kept: [1, 2, 3, 4]);
+      expect(kept.isCompleted, isTrue);
+      expect(kept.statusLabel, 'All reviewed');
+    });
+  });
+
+  test('filters are described in one short line', () {
+    String? describe({
+      FilterSelection? types,
+      CleanupAgeFilter age = CleanupAgeFilter.any,
+      CleanupMinSizeFilter size = CleanupMinSizeFilter.any,
+      CleanupItemLimit limit = CleanupItemLimit.all,
+    }) => describeCleanupFilters(
+      filterSelection: types ?? FilterSelection.all(),
+      ageFilter: age,
+      minSizeFilter: size,
+      itemLimit: limit,
+    );
+    final videos = FilterSelection.none().toggleCategory(FileCategory.videos);
+
+    expect(describe(), isNull);
+    expect(
+      describe(types: videos, size: CleanupMinSizeFilter.mb50),
+      'Videos, over 50 MB',
+    );
+    expect(
+      describe(age: CleanupAgeFilter.year1, limit: CleanupItemLimit.newest50),
+      'Older than 1 year, newest 50',
+    );
   });
 
   test(
@@ -254,19 +290,17 @@ void main() {
         );
 
         await db.markFilesAppliedReviewed([plainPhoto]);
-        final progress = await db.loadReviewedProgressKeys();
+        await db.replaceLibrary([mediaStorePhoto], DateTime(2026, 3, 2));
 
         final groups = buildCleanupGroups(
           files: [mediaStorePhoto],
           groupBy: CleanupGroupBy.folder,
           filterSelection: FilterSelection.all(),
           sort: CleanupGroupSort.alphaAsc,
-          appliedKeys: progress.appliedKeys,
-          pendingKeys: progress.pendingKeys,
+          reviews: await db.loadLibraryReviews(),
         );
         expect(groups, hasLength(1));
-        expect(groups.single.reviewedCount, 1);
-        expect(groups.single.appliedCount, 1);
+        expect(groups.single.left, isEmpty);
         expect(groups.single.isCompleted, isTrue);
       } finally {
         await db.close();

@@ -34,6 +34,9 @@ class ReviewController extends ChangeNotifier {
   /// asks for them with [showEarlier]; Final Review always lists them.
   final Set<String> _earlier = {};
 
+  /// Files were marked, skipped or removed here.
+  bool changed = false;
+
   /// Every file of the session, which the totals count.
   CleanupSession? _all;
 
@@ -182,6 +185,7 @@ class ReviewController extends ChangeNotifier {
       return;
     }
     _show(await engine.cycleGalleryItem(s, index));
+    changed = true;
     focusIndex = index;
   });
 
@@ -222,6 +226,7 @@ class ReviewController extends ChangeNotifier {
       s = await engine.removeItem(s!, id);
     }
     _show(s!);
+    changed = true;
     currentIndex = length == 0 ? 0 : currentIndex.clamp(0, length - 1);
   });
 
@@ -239,6 +244,7 @@ class ReviewController extends ChangeNotifier {
           movePreset: preset,
         );
         _show(res.session);
+        changed = true;
         focusIndex = index;
         if (res.reachedEnd) {
           mode = ReviewMode.grid;
@@ -261,6 +267,7 @@ class ReviewController extends ChangeNotifier {
     setAside.remove(itemId);
     _earlier.remove(itemId);
     _show(res.session);
+    changed = true;
     final idx = session!.items.indexWhere((i) => i.itemId == itemId);
     if (idx >= 0) {
       focusIndex = idx;

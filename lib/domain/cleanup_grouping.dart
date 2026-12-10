@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import '../data/whittle_database.dart';
+import 'library_reviews.dart';
 import 'models/cleanup_session.dart';
 import 'models/file_entry.dart';
 import 'search_query.dart';
@@ -23,7 +23,7 @@ enum CleanupGroupSort {
   smallestSize('Smallest size'),
   newest('Newest'),
   oldest('Oldest'),
-  leastReviewed('Least reviewed');
+  mostLeft('Most left to review');
 
   const CleanupGroupSort(this.label);
   final String label;
@@ -69,22 +69,29 @@ class CleanupGroup {
     required this.title,
     required this.subtitle,
     required this.files,
+    required this.left,
     required this.totalBytes,
-    required this.reviewedCount,
-    required this.appliedCount,
+    required this.lastKeptAt,
     required this.newestModifiedAt,
     required this.oldestModifiedAt,
     required this.representativeFile,
+    required this.isCompleted,
     this.category,
   });
 
   final String id;
   final String title;
   final String subtitle;
+
+  /// Every file of the group, newest first.
   final List<FileEntry> files;
+
+  /// The files to review: not kept, and not marked in another cleanup.
+  final List<FileEntry> left;
   final int totalBytes;
-  final int reviewedCount;
-  final int appliedCount;
+
+  /// When a file of this group was last kept.
+  final DateTime? lastKeptAt;
   final DateTime newestModifiedAt;
   final DateTime oldestModifiedAt;
   final FileEntry representativeFile;
@@ -92,21 +99,45 @@ class CleanupGroup {
 
   int get totalCount => files.length;
 
-  /// Strikethrough activates strictly when all remaining files in the group
-  /// have confirmed/applied decisions, never for unapplied pending marks.
-  bool get isCompleted => files.isNotEmpty && appliedCount >= files.length;
+  /// Every file was kept. Marks that are not applied yet do not count.
+  final bool isCompleted;
 
-  double get reviewedFraction =>
-      files.isEmpty ? 0.0 : (reviewedCount / files.length).clamp(0.0, 1.0);
-
-  /// Returns files ordered newest first, capped post-filter by [limit].
-  List<FileEntry> filesForSession(CleanupItemLimit limit) {
-    final sorted = List<FileEntry>.from(files)
-      ..sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
-    final cap = limit.maxCount;
-    if (cap == null || sorted.length <= cap) return sorted;
-    return sorted.sublist(0, cap);
+  /// "8 left to review", or "5 new" when the rest came after the last review.
+  String get statusLabel {
+    if (isCompleted) return 'All reviewed';
+    if (left.isEmpty) return 'All marked, not applied yet';
+    final last = lastKeptAt;
+    final onlyNew =
+        last != null && left.every((f) => f.modifiedAt.isAfter(last));
+    return '${formatCount(left.length)} ${onlyNew ? 'new' : 'left to review'}';
   }
+}
+
+/// The filters in use as one short line, such as "Videos, over 50 MB", or
+/// null when nothing is filtered.
+String? describeCleanupFilters({
+  required FilterSelection filterSelection,
+  required CleanupAgeFilter ageFilter,
+  required CleanupMinSizeFilter minSizeFilter,
+  required CleanupItemLimit itemLimit,
+}) {
+  final types = [
+    for (final c in FileCategory.values)
+      if (filterSelection.stateForCategory(c) != CategorySelectionState.none)
+        c.label,
+  ];
+  final parts = [
+    if (!filterSelection.allTypesSelected)
+      types.length <= 2 ? types.join(' and ') : '${types.length} file types',
+    if (ageFilter.olderThan != null)
+      'older than ${ageFilter.label.replaceAll('+', '')}',
+    if (minSizeFilter.minBytes > 0)
+      'over ${minSizeFilter.label.replaceAll('+', '')}',
+    if (itemLimit.maxCount != null) 'newest ${itemLimit.maxCount}',
+  ];
+  if (parts.isEmpty) return null;
+  final line = parts.join(', ');
+  return line[0].toUpperCase() + line.substring(1);
 }
 
 /// Groups, filters, searches, and sorts indexed files for Group Cleanup.
@@ -119,8 +150,7 @@ List<CleanupGroup> buildCleanupGroups({
   bool includeSubfolders = false,
   CleanupAgeFilter ageFilter = CleanupAgeFilter.any,
   CleanupMinSizeFilter minSizeFilter = CleanupMinSizeFilter.any,
-  Set<String> appliedKeys = const {},
-  Set<String> pendingKeys = const {},
+  LibraryReviews reviews = const LibraryReviews(),
   DateTime? now,
 }) {
   final current = now ?? DateTime.now();
@@ -169,7 +199,7 @@ List<CleanupGroup> buildCleanupGroups({
 
   // 3. Build immutable CleanupGroup models and apply search query.
   // Search filters which groups are shown without mutating a group's files,
-  // total size, reviewed count, or completion strikethrough state.
+  // total size, files left, or completion state.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
     if (!matcher.isEmpty) {
@@ -184,14 +214,20 @@ List<CleanupGroup> buildCleanupGroups({
 
     acc.files.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
     var totalBytes = 0;
-    var reviewedCount = 0;
-    var appliedCount = 0;
+    final left = <FileEntry>[];
+    var keptCount = 0;
+    DateTime? lastKeptAt;
     for (final f in acc.files) {
       if (f.sizeBytes > 0) totalBytes += f.sizeBytes;
-      final keys = WhittleDatabase.reviewedFileKeys(f);
-      final isApplied = keys.any(appliedKeys.contains);
-      if (isApplied) appliedCount++;
-      if (isApplied || keys.any(pendingKeys.contains)) reviewedCount++;
+      final keptAt = reviews.keptAt[f.uri];
+      if (keptAt != null) {
+        keptCount++;
+        if (lastKeptAt == null || keptAt.isAfter(lastKeptAt)) {
+          lastKeptAt = keptAt;
+        }
+      } else if (!reviews.isMarked(f)) {
+        left.add(f);
+      }
     }
 
     groups.add(
@@ -200,9 +236,10 @@ List<CleanupGroup> buildCleanupGroups({
         title: acc.title,
         subtitle: acc.subtitle,
         files: List<FileEntry>.unmodifiable(acc.files),
+        left: List<FileEntry>.unmodifiable(left),
         totalBytes: totalBytes,
-        reviewedCount: reviewedCount,
-        appliedCount: appliedCount,
+        lastKeptAt: lastKeptAt,
+        isCompleted: keptCount == acc.files.length,
         newestModifiedAt: acc.files.first.modifiedAt,
         oldestModifiedAt: acc.files.last.modifiedAt,
         representativeFile: acc.files.first,
@@ -230,9 +267,7 @@ List<CleanupGroup> buildCleanupGroups({
       CleanupGroupSort.oldest => a.oldestModifiedAt.compareTo(
         b.oldestModifiedAt,
       ),
-      CleanupGroupSort.leastReviewed => a.reviewedFraction.compareTo(
-        b.reviewedFraction,
-      ),
+      CleanupGroupSort.mostLeft => b.left.length.compareTo(a.left.length),
     };
     if (primary != 0) return primary;
     return a.title.toLowerCase().compareTo(b.title.toLowerCase());

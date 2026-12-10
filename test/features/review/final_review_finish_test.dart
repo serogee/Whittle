@@ -11,6 +11,7 @@ import 'package:whittle/state/review_controller.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/scripted_gateway.dart';
+import '../../support/temp_dir.dart';
 
 /// Ending a session from Final Review when some files could not be changed or
 /// were never decided.
@@ -148,7 +149,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
       await db.close();
-      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      await deleteTempDir(tempDir);
     });
   }
 
