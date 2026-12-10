@@ -188,6 +188,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     _inShell = AppShellScope.maybeOf(context) != null;
     if (_controller != null) {
       if (wasActive && !_tabActive) _refreshCounts();
+      if (!wasActive && _tabActive) _controller!.refresh();
       if (_tabActive && _isRouteVisible && _appResumed) {
         _lastInteraction ??= DateTime.now();
       }
@@ -202,7 +203,7 @@ class _ReviewScreenState extends State<ReviewScreen>
       initialMode: widget.initialMode,
       setAside: widget.setAside,
     )..addListener(_onChange);
-    _controller!.load();
+    _controller!.load().then((_) => _controller?.dropMissing());
     widget.onIndividualModeChanged?.call(
       widget.initialMode == ReviewMode.cards,
     );

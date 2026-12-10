@@ -3,7 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import '../support/local_storage_gateway.dart';
+import '../support/scripted_gateway.dart';
 
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
@@ -14,11 +14,12 @@ void main() {
   late Directory tempDir;
   late WhittleDatabase db;
   late ReviewController controller;
+  late ScriptedGateway gateway;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('whittle_rc_test_');
     await tempDir.delete(recursive: true);
-    final gateway = LocalTestStorageGateway(customRoot: tempDir);
+    gateway = ScriptedGateway(customRoot: tempDir);
     await gateway.initialize();
     db = WhittleDatabase(inMemory: true);
     final files = (await gateway.listAllAccessibleFiles()).take(6).toList();
@@ -191,6 +192,46 @@ void main() {
       await controller.cycle(0);
       expect(controller.skippedCount, 0);
       expect((await db.loadSession('s'))!.items[0].skipped, isFalse);
+    });
+  });
+
+  group('files that disappear while a review is open', () {
+    test('undecided ones are dropped, marked ones stay', () async {
+      final items = controller.session!.items;
+      await controller.cycle(0);
+      await controller.openCardsAt(3);
+      gateway.missing.addAll([for (final i in items.take(3)) i.file.name]);
+
+      await controller.dropMissing();
+      expect(controller.session!.items.map((i) => i.itemId), [
+        items[0].itemId,
+        items[3].itemId,
+        items[4].itemId,
+        items[5].itemId,
+      ]);
+      expect(controller.currentItem!.itemId, items[3].itemId);
+      expect(controller.totalCount, 4);
+      expect((await db.loadSession('s'))!.items, hasLength(4));
+    });
+
+    test('the next file takes the place of a missing current one', () async {
+      final items = controller.session!.items;
+      await controller.openCardsAt(2);
+      gateway.missing.add(items[2].file.name);
+      await controller.dropMissing();
+      expect(controller.currentItem!.itemId, items[3].itemId);
+    });
+
+    test('a file dropped by another cleanup takes no more marks', () async {
+      final items = controller.session!.items;
+      await db.removeItemFromSession('s', items[1].itemId);
+      await controller.cycle(1);
+      expect(controller.length, 5);
+      expect(controller.session!.activeUndoCount, 0);
+
+      await db.removeItemFromSession('s', items[2].itemId);
+      await controller.refresh();
+      expect(controller.length, 4);
     });
   });
 

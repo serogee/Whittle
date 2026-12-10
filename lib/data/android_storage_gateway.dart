@@ -534,6 +534,16 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<Set<String>> missingFiles(List<FileEntry> files) async {
+    final uris = await _channel.invokeListMethod<String>('missingFiles', {
+      'files': [
+        for (final f in files) {'uri': f.uri, 'physicalKey': f.physicalKey},
+      ],
+    });
+    return {...?uris};
+  }
+
+  @override
   Future<bool> checkDestinationAvailable(String destinationUri) async {
     final ok = await _channel.invokeMethod<bool>('checkDestinationAvailable', {
       'uri': destinationUri,

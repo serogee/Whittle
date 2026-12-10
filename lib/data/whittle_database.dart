@@ -863,6 +863,13 @@ class WhittleDatabase implements FileHashCache {
         sessionIds,
       );
 
+  /// [FileEntry.reviewKeys] of files marked Keep, but not applied yet, in any
+  /// session other than [sessionId].
+  Future<Set<String>> keptFileKeysOutside(String sessionId) => _sessionFileKeys(
+    "i.applied = 0 AND i.decision = 'keep' AND i.session_id != ?",
+    [sessionId],
+  );
+
   Future<Set<String>> _sessionFileKeys(
     String where, [
     List<Object?> args = const [],
@@ -1849,7 +1856,7 @@ class WhittleDatabase implements FileHashCache {
     final db = await database;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
-      await txn.update(
+      final found = await txn.update(
         'session_items',
         {
           'decision': newDecision.name,
@@ -1868,6 +1875,9 @@ class WhittleDatabase implements FileHashCache {
         where: 'item_id = ?',
         whereArgs: [previousItem.itemId],
       );
+
+      // Another cleanup removed the file meanwhile: nothing to undo either.
+      if (found == 0) return;
 
       if (recordUndo) {
         await txn.insert('undo_entries', {
@@ -2019,19 +2029,65 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
-  Future<void> removeItemFromSession(String sessionId, String itemId) async {
+  static Future<void> _deleteItems(
+    Transaction txn,
+    List<String> itemIds,
+  ) async {
+    for (var i = 0; i < itemIds.length; i += _maxIn) {
+      final some = itemIds.sublist(i, min(i + _maxIn, itemIds.length));
+      final marks = List.filled(some.length, '?').join(',');
+      for (final table in const ['session_items', 'undo_entries']) {
+        await txn.delete(table, where: 'item_id IN ($marks)', whereArgs: some);
+      }
+    }
+  }
+
+  /// Drops files that were deleted or moved from every session except
+  /// [sessionId], where they have no mark yet. Marked ones stay, so the user
+  /// sees what happened to a choice. Returns the sessions this left without
+  /// anything to do, which are deleted.
+  Future<List<String>> removeUndecidedCopies(
+    List<FileEntry> files, {
+    required String sessionId,
+  }) async {
+    if (files.isEmpty) return const [];
+    final db = await database;
+    final rows = await db.query(
+      'session_items',
+      columns: ['item_id', 'session_id', 'file_json'],
+      where: "applied = 0 AND decision = 'unmarked' AND session_id != ?",
+      whereArgs: [sessionId],
+    );
+    final gone = {for (final f in files) ...f.reviewKeys};
+    final copies = await _offUiThread(
+      rows,
+      (rows) => [
+        for (final r in rows)
+          if (_decodeFiles([r['file_json']! as String])
+              .any((f) => f.reviewKeys.any(gone.contains)))
+            (
+              itemId: r['item_id']! as String,
+              sessionId: r['session_id']! as String,
+            ),
+      ],
+    );
+    if (copies.isEmpty) return const [];
+    await db.transaction(
+      (txn) => _deleteItems(txn, [for (final c in copies) c.itemId]),
+    );
+    return deleteFinishedSessions(only: {for (final c in copies) c.sessionId});
+  }
+
+  Future<void> removeItemFromSession(String sessionId, String itemId) =>
+      removeItemsFromSession(sessionId, [itemId]);
+
+  Future<void> removeItemsFromSession(
+    String sessionId,
+    List<String> itemIds,
+  ) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete(
-        'session_items',
-        where: 'item_id = ?',
-        whereArgs: [itemId],
-      );
-      await txn.delete(
-        'undo_entries',
-        where: 'item_id = ?',
-        whereArgs: [itemId],
-      );
+      await _deleteItems(txn, itemIds);
       await txn.update(
         'sessions',
         {'updated_at': DateTime.now().millisecondsSinceEpoch},
@@ -2061,8 +2117,11 @@ class WhittleDatabase implements FileHashCache {
   /// Removes sessions with nothing left to do: every file is applied, or no
   /// files remain. The app can be closed on the result screen, which would
   /// otherwise leave one behind. History and totals are stored separately.
-  Future<void> deleteFinishedSessions() async {
+  ///
+  /// Checks [only] these sessions when given, and returns the removed ones.
+  Future<List<String>> deleteFinishedSessions({Set<String>? only}) async {
     final db = await database;
+    final removed = <String>[];
     await db.transaction((txn) async {
       final finished = await txn.rawQuery('''
         SELECT id FROM sessions WHERE NOT EXISTS (
@@ -2071,15 +2130,19 @@ class WhittleDatabase implements FileHashCache {
         )
       ''');
       for (final row in finished) {
+        final id = row['id']! as String;
+        if (only != null && !only.contains(id)) continue;
+        removed.add(id);
         for (final (table, column) in const [
           ('undo_entries', 'session_id'),
           ('session_items', 'session_id'),
           ('sessions', 'id'),
         ]) {
-          await txn.delete(table, where: '$column = ?', whereArgs: [row['id']]);
+          await txn.delete(table, where: '$column = ?', whereArgs: [id]);
         }
       }
     });
+    return removed;
   }
 
   // ---------------- Quick Move Presets & Folders ----------------

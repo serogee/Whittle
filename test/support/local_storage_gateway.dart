@@ -827,6 +827,13 @@ class LocalTestStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<Set<String>> missingFiles(List<FileEntry> files) async => {
+    for (final f in files)
+      // Files of the media library are made up by tests, not on disk.
+      if (!f.uri.startsWith('content://') && !await File(f.uri).exists()) f.uri,
+  };
+
+  @override
   Future<bool> checkDestinationAvailable(String destinationUri) async {
     return Directory(destinationUri).exists();
   }
