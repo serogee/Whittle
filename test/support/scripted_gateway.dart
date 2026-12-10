@@ -20,6 +20,15 @@ class ScriptedGateway extends LocalTestStorageGateway {
   /// exhausted, [identityOverride] or the real check applies.
   final Map<String, List<IdentityState>> identitySequence = {};
 
+  /// File names reported as certainly gone.
+  final Set<String> missing = {};
+
+  @override
+  Future<Set<String>> missingFiles(List<FileEntry> files) async => {
+    for (final f in files)
+      if (missing.contains(f.name)) f.uri,
+  };
+
   /// File names whose move/trash/delete returns this outcome instead of running.
   final Map<String, FileOpOutcome> outcomeOverride = {};
 

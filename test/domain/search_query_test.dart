@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/domain/cleanup_grouping.dart';
+import 'package:whittle/domain/library_reviews.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/domain/search_query.dart';
@@ -494,14 +495,14 @@ void main() {
         filterSelection: FilterSelection.all(),
         sort: CleanupGroupSort.mostFiles,
         searchQuery: 'receipt dec',
-        appliedKeys: WhittleDatabase.reviewedFileKeys(f1),
+        reviews: LibraryReviews(keptAt: {f1.uri: DateTime(2026)}),
       );
       expect(groups, hasLength(1));
       expect(groups.single.title, equals('Downloads'));
       // Whole group stays intact so session and strikethrough are never misleading.
       expect(groups.single.files, hasLength(2));
       expect(groups.single.totalBytes, equals(3000));
-      expect(groups.single.appliedCount, equals(1));
+      expect(groups.single.left, [f2]);
       expect(groups.single.isCompleted, isFalse);
     });
 

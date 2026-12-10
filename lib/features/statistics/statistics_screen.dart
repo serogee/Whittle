@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
-import '../../data/whittle_database.dart';
 import '../../design/design.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/file_entry.dart';
@@ -76,18 +75,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       final batches = await state.db.loadHistoryBatches();
       final lifetime = await state.db.loadLifetimeStats();
       final allFiles = await _index.allFiles();
-      final progress = await state.db.loadReviewedProgressKeys();
-      final allReviewedKeys = {
-        ...progress.appliedKeys,
-        ...progress.pendingKeys,
-      };
-      var reviewedCount = 0;
-      for (final f in allFiles) {
-        final keys = WhittleDatabase.reviewedFileKeys(f);
-        if (keys.any(allReviewedKeys.contains)) {
-          reviewedCount++;
-        }
-      }
+      final reviews = await state.db.loadLibraryReviews();
+      final reviewedCount = allFiles
+          .where((f) => reviews.isKept(f) || reviews.isMarked(f))
+          .length;
       if (!mounted) return;
       setState(() {
         _batches = batches;

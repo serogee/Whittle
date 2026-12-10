@@ -63,12 +63,14 @@ class ReviewScreen extends StatefulWidget {
 class _ReviewScreenState extends State<ReviewScreen>
     with WidgetsBindingObserver {
   ReviewController? _controller;
+  WhittleAppState? _state;
   final ScrollController _gridScroll = ScrollController();
   DateTime? _activeSince;
   DateTime? _lastInteraction;
   Timer? _idleTimer;
   bool _appResumed = true;
   bool _tabActive = true;
+  bool _inShell = false;
   bool _routeCovered = false;
   bool _idlePaused = false;
 
@@ -76,6 +78,19 @@ class _ReviewScreenState extends State<ReviewScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  /// Other screens show what is left, which changed if files were marked.
+  void _refreshCounts() {
+    final state = _state;
+    if (state == null || _controller?.changed != true) return;
+    unawaited(() async {
+      try {
+        await state.refreshSessions();
+      } catch (_) {
+        // The app is closing; everything is saved already.
+      }
+    }());
   }
 
   bool get _isRouteVisible {
@@ -168,15 +183,19 @@ class _ReviewScreenState extends State<ReviewScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final wasActive = _tabActive;
     _tabActive = AppTabVisibility.isActiveOf(context);
+    _inShell = AppShellScope.maybeOf(context) != null;
     if (_controller != null) {
+      if (wasActive && !_tabActive) _refreshCounts();
+      if (!wasActive && _tabActive) _controller!.refresh();
       if (_tabActive && _isRouteVisible && _appResumed) {
         _lastInteraction ??= DateTime.now();
       }
       _syncActiveTimer();
       return;
     }
-    final state = WhittleScope.read(context);
+    final state = _state = WhittleScope.read(context);
     _controller = ReviewController(
       sessionId: widget.sessionId,
       db: state.db,
@@ -184,7 +203,7 @@ class _ReviewScreenState extends State<ReviewScreen>
       initialMode: widget.initialMode,
       setAside: widget.setAside,
     )..addListener(_onChange);
-    _controller!.load();
+    _controller!.load().then((_) => _controller?.dropMissing());
     widget.onIndividualModeChanged?.call(
       widget.initialMode == ReviewMode.cards,
     );
@@ -198,6 +217,8 @@ class _ReviewScreenState extends State<ReviewScreen>
     _idleTimer?.cancel();
     _idleTimer = null;
     _flushActiveDuration();
+    // Its tab closed. A pushed review is followed up by whoever pushed it.
+    if (_inShell && _tabActive) _refreshCounts();
     widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
     _controller?.dispose();

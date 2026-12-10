@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'package:flutter/foundation.dart';
 
 import '../data/storage_gateway.dart';
@@ -62,6 +64,10 @@ class LibraryIndex extends ChangeNotifier {
   /// knows when to read them again.
   int revision = 0;
 
+  /// Goes up whenever files were marked, kept or skipped, which changes what
+  /// is left to review but not which files there are.
+  int reviewRevision = 0;
+
   /// A first scan is running and [totalCount] files can already be used.
   bool get isPartial => status == LibraryStatus.scanning && totalCount > 0;
 
@@ -119,6 +125,22 @@ class LibraryIndex extends ChangeNotifier {
     });
   }
 
+  /// Marks or kept files changed, so the suggestions are counted again.
+  ///
+  /// Runs unawaited, so it never throws.
+  Future<void> reviewsChanged() {
+    return _pendingUpdate = _pendingUpdate.then((_) async {
+      if (_disposed) return;
+      try {
+        await _computeSuggestions();
+        reviewRevision++;
+        _notify();
+      } catch (e) {
+        debugPrint('LibraryIndex.reviewsChanged: $e');
+      }
+    });
+  }
+
   Future<void> _pendingUpdate = Future.value();
 
   /// Completes once the files Whittle removed have left the index. It does
@@ -134,7 +156,7 @@ class LibraryIndex extends ChangeNotifier {
     await _inFlight;
   }
 
-  /// Files for a suggestion, in its review order.
+  /// Every file a suggestion covers, also kept ones, in its review order.
   Future<List<FileEntry>> filesFor(SuggestionRule rule) {
     final now = _clock();
     return db.libraryFiles(
@@ -229,14 +251,21 @@ class LibraryIndex extends ChangeNotifier {
     final run = ++_computing;
     final now = _clock();
     final all = await db.libraryAggregate('1 = 1', const []);
+    final marked = await db.libraryFilesByKeys(await db.markedFileKeys());
     final out = <Suggestion>[];
     for (final rule in SuggestionRules.all) {
       final agg = await db.libraryAggregate(
-        rule.where(now),
+        '(${rule.where(now)}) AND ${WhittleDatabase.notKept}',
         rule.whereArgs(now),
       );
-      if (agg.count > 0) {
-        out.add(Suggestion(rule: rule, count: agg.count, bytes: agg.bytes));
+      var count = agg.count;
+      var bytes = agg.bytes;
+      for (final f in marked.where((f) => rule.matches(f, now))) {
+        count--;
+        bytes -= max(f.sizeBytes, 0);
+      }
+      if (count > 0) {
+        out.add(Suggestion(rule: rule, count: count, bytes: bytes));
       }
     }
     // A later change is already being counted, and its numbers are newer.

@@ -279,9 +279,7 @@ class SessionEngine {
     CleanupSession session,
     Iterable<String> itemIds,
   ) async {
-    for (final id in itemIds) {
-      await _db.removeItemFromSession(session.id, id);
-    }
+    await _db.removeItemsFromSession(session.id, itemIds.toList());
     return (await _db.loadSession(session.id)) ?? session;
   }
 

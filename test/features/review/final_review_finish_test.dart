@@ -11,6 +11,7 @@ import 'package:whittle/state/review_controller.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/scripted_gateway.dart';
+import '../../support/temp_dir.dart';
 
 /// Ending a session from Final Review when some files could not be changed or
 /// were never decided.
@@ -148,7 +149,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
       await db.close();
-      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      await deleteTempDir(tempDir);
     });
   }
 
@@ -262,6 +263,64 @@ void main() {
     await tester.binding.handlePopRoute();
     await waitFor(tester, find.text('start'));
     expect(await stored(tester), isNull);
+    await close(tester);
+  });
+
+  /// Another cleanup marks the first [count] files of this one Keep.
+  Future<void> keepElsewhere(WidgetTester tester, int count) =>
+      tester.runAsync(() async {
+        final session = (await db.loadSession(sessionId))!;
+        final other = await appState.createSession(
+          title: 'Other',
+          subtitle: '',
+          files: [for (final i in session.items.take(count)) i.file],
+        );
+        for (final item in other.items) {
+          await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+            session: other,
+            itemId: item.itemId,
+            newDecision: DecisionType.keep,
+          );
+        }
+      });
+
+  Future<void> pressApply(WidgetTester tester) async {
+    final cta = find.byWidgetPredicate(
+      (w) =>
+          w is WButton &&
+          (w.label.startsWith('Free ') || w.label.startsWith('Apply ')),
+    );
+    await waitFor(tester, cta);
+    tester.widget<WButton>(cta.first).onPressed!();
+  }
+
+  testWidgets('files another cleanup keeps can be left out', (tester) async {
+    await open(tester, total: 5, discards: 3, refuse: false);
+    await keepElsewhere(tester, 2);
+    await pressApply(tester);
+    await waitFor(
+      tester,
+      find.text('2 of these are marked Keep in another cleanup'),
+    );
+    await press(tester, 'Leave them out');
+    for (var i = 0; i < 40; i++) {
+      await settle(tester);
+      if (find.textContaining('sorted').evaluate().isNotEmpty) break;
+      if (find.text('Delete them for good').evaluate().isNotEmpty) {
+        await press(tester, 'Delete them for good');
+      }
+    }
+    final items = (await stored(tester))!.items;
+    expect(
+      [for (final i in items) i.applied],
+      [false, false, true, true, false],
+    );
+    expect([for (final i in items.take(2)) i.skipped], [true, true]);
+    await tester.runAsync(() async {
+      for (final i in items.take(2)) {
+        expect(await File(i.file.uri).exists(), isTrue);
+      }
+    });
     await close(tester);
   });
 }

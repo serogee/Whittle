@@ -202,6 +202,10 @@ class WhittleStorageBridge(
                     )
                 }
             }
+            "missingFiles" -> {
+                val files = call.argument<List<Map<String, Any?>>>("files") ?: emptyList()
+                runAsync(result) { missingFiles(files) }
+            }
             "checkDestinationAvailable" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
                 runAsync(result) { isDestinationWritable(uriStr) }
@@ -1668,6 +1672,60 @@ class WhittleStorageBridge(
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * The uris of files that are certainly gone, or in the system Trash.
+     *
+     * Anything in doubt is left out. Without permission, or with a card taken
+     * out, a file that still exists looks the same as a deleted one.
+     */
+    private fun missingFiles(files: List<Map<String, Any?>>): List<String> {
+        val mounted = Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+        val seesPlain = mounted && hasAllFilesAccess()
+        val seesMedia = mounted && (hasAllFilesAccess() || requiredMediaPermissions().all {
+            ContextCompat.checkSelfPermission(activity, it) == PackageManager.PERMISSION_GRANTED
+        })
+        val readableTrees = HashMap<Uri, Boolean>()
+        return files.mapNotNull { file ->
+            val uriStr = file["uri"] as? String ?: return@mapNotNull null
+            val key = (file["physicalKey"] as? String).orEmpty()
+            val gone = try {
+                when {
+                    isPlainPath(uriStr) -> {
+                        val plain = toPlainFile(uriStr)
+                        seesPlain &&
+                            plain.absolutePath.startsWith("$INTERNAL_STORAGE_ROOT/") &&
+                            !plain.exists()
+                    }
+                    uriStr.startsWith("content://media/") ->
+                        seesMedia && key.startsWith("primary/") && isMediaGone(Uri.parse(uriStr))
+                    else -> isDocumentGone(Uri.parse(uriStr), readableTrees)
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (gone) uriStr else null
+        }
+    }
+
+    private fun isMediaGone(uri: Uri): Boolean {
+        val canTrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val column = if (canTrash) MediaStore.MediaColumns.IS_TRASHED else MediaStore.MediaColumns._ID
+        return activity.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
+            !c.moveToFirst() || (canTrash && c.getInt(0) == 1)
+        } ?: false
+    }
+
+    private fun isDocumentGone(uri: Uri, readableTrees: MutableMap<Uri, Boolean>): Boolean {
+        if (DocumentFile.fromSingleUri(activity, uri)?.exists() != false) return false
+        val root = DocumentsContract.buildDocumentUriUsingTree(
+            uri,
+            DocumentsContract.getTreeDocumentId(uri)
+        )
+        return readableTrees.getOrPut(root) {
+            DocumentFile.fromSingleUri(activity, root)?.let { it.exists() && it.canRead() } ?: false
         }
     }
 

@@ -260,6 +260,10 @@ abstract class StorageGateway {
 
   Future<IdentityCheckResult> verifyFileIdentity(FileEntry file);
 
+  /// The uris of [files] that are certainly gone. Files that changed, or that
+  /// cannot be seen right now, are never in here.
+  Future<Set<String>> missingFiles(List<FileEntry> files) async => const {};
+
   Future<bool> checkDestinationAvailable(String destinationUri);
 
   Future<FileOperationResult> createFolder(String parentUri, String folderName);

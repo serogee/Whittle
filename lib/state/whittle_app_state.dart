@@ -1544,6 +1544,8 @@ class WhittleAppState extends ChangeNotifier {
     bool recursive = false,
     CleanupSourceKind? sourceKind,
     String? sourceLabel,
+    String? sourceKey,
+    String? sourceFilter,
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
     final session = await db.createSession(
@@ -1556,6 +1558,8 @@ class WhittleAppState extends ChangeNotifier {
       kind: 'real',
       sourceKind: sourceKind?.name,
       sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
+      sourceKey: sourceKey,
+      sourceFilter: sourceFilter,
     );
     await refreshSessions();
     return session;
@@ -1578,23 +1582,32 @@ class WhittleAppState extends ChangeNotifier {
   }
 
   /// After an apply: refresh session cards, history totals, and drop removed
-  /// or moved files from the index so Home stops suggesting them.
+  /// or moved files from the index and from other cleanups, so nothing offers
+  /// them again.
   Future<void> afterApply(CleanupSession session) async {
     invalidateFolderMetrics();
+    final gone = [
+      for (final i in session.items)
+        if (i.applied && i.decision != DecisionType.keep) i.file,
+    ];
+    final emptied = await db.removeUndecidedCopies(gone, sessionId: session.id);
+    emptied.forEach(closeWorkspaceTabsForSession);
     await refreshSessions();
     await refreshHistorySummary();
-    unawaited(
-      libraryIndex.removeUris([
-        for (final i in session.items)
-          if (i.applied && i.decision != DecisionType.keep) i.file.uri,
-      ]),
-    );
+    unawaited(libraryIndex.removeUris([for (final f in gone) f.uri]));
   }
 
   Future<void> refreshSessions() async {
     sessions = await db.loadSessionSummaries();
     notifyListeners();
+    unawaited(libraryIndex.reviewsChanged());
   }
+
+  /// Unfinished cleanups of one suggestion or group, newest first.
+  List<SessionSummary> sessionsFrom(String sourceKey) => [
+    for (final s in sessions)
+      if (s.sourceKey == sourceKey) s,
+  ];
 
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);

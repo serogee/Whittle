@@ -617,6 +617,8 @@ class SessionSummary {
     required this.keepCount,
     required this.issueCount,
     this.kind,
+    this.sourceKey,
+    this.sourceFilter,
     this.previewFiles = const [],
   });
 
@@ -626,6 +628,13 @@ class SessionSummary {
   final DateTime updatedAt;
   final int currentIndex;
   final String? kind;
+
+  /// The suggestion or group this came from. Missing for files picked by
+  /// hand, and for sessions from before this was saved.
+  final String? sourceKey;
+
+  /// The filters it was started with, ready to show.
+  final String? sourceFilter;
   final int totalCount;
   final int reviewedCount;
 
@@ -642,4 +651,16 @@ class SessionSummary {
   double get progress => totalCount == 0 ? 0 : reviewedCount / totalCount;
   int get percent => percentOf(reviewedCount, totalCount);
   bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
+
+  /// "In progress, 40%"
+  String get statusLabel =>
+      isComplete ? 'Ready to check' : 'In progress, $percent%';
+
+  /// One line for all unfinished cleanups of a group or suggestion.
+  static String? statusOf(List<SessionSummary> sessions) =>
+      switch (sessions.length) {
+        0 => null,
+        1 => sessions.single.statusLabel,
+        final n => '$n in progress',
+      };
 }

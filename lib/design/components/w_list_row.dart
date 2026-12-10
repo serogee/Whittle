@@ -25,6 +25,7 @@ class WListRow extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.note,
     this.leading,
     this.value,
     this.chevron = false,
@@ -36,6 +37,10 @@ class WListRow extends StatelessWidget {
 
   final String title;
   final String? subtitle;
+
+  /// A line under the subtitle that stands out a little, for what is going on
+  /// with this row right now.
+  final String? note;
 
   /// Usually a [WRowIcon] or [WRowThumbnail].
   final Widget? leading;
@@ -67,10 +72,11 @@ class WListRow extends StatelessWidget {
         : Text(
             value!,
             // Figures line up in mono; words ("Move to Trash") stay in Geist.
-            style: (_hasDigit.hasMatch(value!)
-                    ? WType.figures(WType.label)
-                    : WType.label)
-                .copyWith(color: c.inkMuted, fontWeight: FontWeight.w400),
+            style:
+                (_hasDigit.hasMatch(value!)
+                        ? WType.figures(WType.label)
+                        : WType.label)
+                    .copyWith(color: c.inkMuted, fontWeight: FontWeight.w400),
           );
 
     final trailingParts = <Widget>[
@@ -121,6 +127,14 @@ class WListRow extends StatelessWidget {
                       maxLines: stackValue ? 3 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: WType.caption.copyWith(color: c.inkMuted),
+                    ),
+                  if (note != null)
+                    Text(
+                      note!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.figures(WType.caption)
+                          .copyWith(color: c.ink, fontWeight: FontWeight.w500),
                     ),
                   if (stackValue) valueText!,
                 ],

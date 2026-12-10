@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:flutter/foundation.dart';
 
 import '../domain/models/cleanup_session.dart';
@@ -33,6 +35,9 @@ class ReviewController extends ChangeNotifier {
   /// Files marked before this visit. They stay out of the way until the user
   /// asks for them with [showEarlier]; Final Review always lists them.
   final Set<String> _earlier = {};
+
+  /// Files were marked, skipped or removed here.
+  bool changed = false;
 
   /// Every file of the session, which the totals count.
   CleanupSession? _all;
@@ -182,6 +187,7 @@ class ReviewController extends ChangeNotifier {
       return;
     }
     _show(await engine.cycleGalleryItem(s, index));
+    changed = true;
     focusIndex = index;
   });
 
@@ -210,7 +216,7 @@ class ReviewController extends ChangeNotifier {
   /// Removes all items marked unavailable from the session and retires their
   /// undo steps cleanly.
   Future<void> removeUnavailableItems() => _run(() async {
-    var s = _all;
+    final s = _all;
     if (s == null) return;
     final targets = s.items
         .where(
@@ -218,12 +224,60 @@ class ReviewController extends ChangeNotifier {
         )
         .map((i) => i.itemId)
         .toList();
-    for (final id in targets) {
-      s = await engine.removeItem(s!, id);
-    }
-    _show(s!);
-    currentIndex = length == 0 ? 0 : currentIndex.clamp(0, length - 1);
+    _showInPlace(await engine.removeItems(s, targets));
+    changed = true;
   });
+
+  /// Shows [all] without leaving the current file. If that file is gone, the
+  /// one after it takes its place.
+  void _showInPlace(CleanupSession all) {
+    final itemId = currentItem?.itemId;
+    _show(all);
+    final index = session!.items.indexWhere((i) => i.itemId == itemId);
+    currentIndex = index >= 0
+        ? index
+        : (length == 0 ? 0 : currentIndex.clamp(0, length - 1));
+    focusIndex = null;
+  }
+
+  /// Takes over what other cleanups changed while this one was in the
+  /// background.
+  Future<void> refresh() => _run(() async {
+    final loaded = await db.loadSession(sessionId);
+    if (loaded != null) _showInPlace(loaded);
+  });
+
+  static const int _missingBatch = 50;
+
+  /// Drops files that were deleted outside Whittle, a few at a time while the
+  /// review is in use. Marked files stay and say what happened.
+  Future<void> dropMissing() async {
+    final files = [
+      for (final i in _all?.items ?? const <SessionItem>[])
+        if (!i.isDecided) i.file,
+    ];
+    for (var i = 0; i < files.length && !_disposed; i += _missingBatch) {
+      final Set<String> missing;
+      try {
+        missing = await engine.gateway.missingFiles(
+          files.sublist(i, min(i + _missingBatch, files.length)),
+        );
+      } catch (_) {
+        return;
+      }
+      if (missing.isEmpty || _disposed) continue;
+      await _run(() async {
+        final all = _all!;
+        final gone = [
+          for (final i in all.items)
+            if (!i.isDecided && missing.contains(i.file.uri)) i.itemId,
+        ];
+        if (gone.isEmpty) return;
+        _showInPlace(await engine.removeItems(all, gone));
+        changed = true;
+      });
+    }
+  }
 
   /// Cards decision on the current file, then advance. At the last file the
   /// view returns to the grid with that file in focus.
@@ -239,6 +293,7 @@ class ReviewController extends ChangeNotifier {
           movePreset: preset,
         );
         _show(res.session);
+        changed = true;
         focusIndex = index;
         if (res.reachedEnd) {
           mode = ReviewMode.grid;
@@ -261,6 +316,7 @@ class ReviewController extends ChangeNotifier {
     setAside.remove(itemId);
     _earlier.remove(itemId);
     _show(res.session);
+    changed = true;
     final idx = session!.items.indexWhere((i) => i.itemId == itemId);
     if (idx >= 0) {
       focusIndex = idx;

@@ -7,6 +7,7 @@ import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
 import '../../domain/cleanup_grouping.dart';
 import '../../domain/file_classifier.dart';
+import '../../domain/library_reviews.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
@@ -20,17 +21,11 @@ import '../shell/app_shell.dart';
 
 /// Group Cleanup screen: browse files grouped by Folder, File type,
 /// or Date range with search, shared Simple/Advanced filters, item count limits,
-/// 9-option sorting, and zero-drift reviewed progress.
+/// sorting, and what is left to review.
 class GroupCleanupScreen extends StatefulWidget {
-  const GroupCleanupScreen({
-    super.key,
-    this.showBackButton = true,
-    this.onStartSession,
-  });
+  const GroupCleanupScreen({super.key, this.showBackButton = true});
 
   final bool showBackButton;
-  final Future<void> Function(String title, List<FileEntry> files)?
-  onStartSession;
 
   @override
   State<GroupCleanupScreen> createState() => _GroupCleanupScreenState();
@@ -48,14 +43,14 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   CleanupMinSizeFilter _minSizeFilter = CleanupMinSizeFilter.any;
 
   List<FileEntry> _allFiles = const [];
-  Set<String> _appliedKeys = const {};
-  Set<String> _pendingKeys = const {};
+  LibraryReviews _reviews = const LibraryReviews();
   bool _loading = true;
   bool _starting = false;
   String _searchQuery = '';
 
   late final LibraryIndex _index = WhittleScope.read(context).libraryIndex;
   int _shownRevision = -1;
+  int _shownReviews = -1;
   Future<void>? _reading;
   bool _readAgain = false;
   bool _askedForScan = false;
@@ -73,7 +68,10 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   }
 
   void _onIndexChanged() {
-    if (_index.revision != _shownRevision) _loadData();
+    if (_index.revision != _shownRevision ||
+        _index.reviewRevision != _shownReviews) {
+      _loadData();
+    }
   }
 
   @override
@@ -100,14 +98,18 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
     try {
       await _index.saved;
       final revision = _index.revision;
-      final files = await _index.allFiles();
-      final progress = await state.db.loadReviewedProgressKeys();
+      final reviewRevision = _index.reviewRevision;
+      // Marking files changes what is left, not the files themselves.
+      final files = revision == _shownRevision
+          ? _allFiles
+          : await _index.allFiles();
+      final reviews = await state.db.loadLibraryReviews();
       if (!mounted) return;
       setState(() {
         _shownRevision = revision;
         _allFiles = files;
-        _appliedKeys = progress.appliedKeys;
-        _pendingKeys = progress.pendingKeys;
+        _shownReviews = reviewRevision;
+        _reviews = reviews;
         _loading = false;
       });
       if (files.isEmpty && !_askedForScan) {
@@ -209,8 +211,6 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
             includeSubfolders: draftSubfolders,
             ageFilter: draftAge,
             minSizeFilter: draftMinSize,
-            appliedKeys: _appliedKeys,
-            pendingKeys: _pendingKeys,
           ).fold<int>(0, (sum, g) => sum + g.totalCount);
 
           return Column(
@@ -452,19 +452,22 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
     if (_starting) return;
     setState(() => _starting = true);
     try {
-      final files = group.filesForSession(_itemLimit);
-      if (widget.onStartSession != null) {
-        await widget.onStartSession!(group.title, files);
-      } else {
-        await startCleanupSession(
-          context,
-          title: group.title,
-          files: files,
-          startInIndividual: true,
-          sourceKind: CleanupSourceKind.groupCleanup,
-          sourceLabel: 'Group cleanup',
-        );
-      }
+      await chooseCleanup(
+        context,
+        title: group.title,
+        files: group.files,
+        limit: _itemLimit.maxCount,
+        source: CleanupSource(
+          kind: CleanupSourceKind.groupCleanup,
+          key: group.id,
+          filter: describeCleanupFilters(
+            filterSelection: _filterSelection,
+            ageFilter: _ageFilter,
+            minSizeFilter: _minSizeFilter,
+            itemLimit: _itemLimit,
+          ),
+        ),
+      );
       if (mounted) await _loadData();
     } finally {
       if (mounted) setState(() => _starting = false);
@@ -490,8 +493,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
       includeSubfolders: _includeSubfolders,
       ageFilter: _ageFilter,
       minSizeFilter: _minSizeFilter,
-      appliedKeys: _appliedKeys,
-      pendingKeys: _pendingKeys,
+      reviews: _reviews,
     );
     final filterCount = _activeFilterCount;
     final shell = AppShellScope.maybeOf(context);
@@ -730,6 +732,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                           final g = groups[i];
                           return _GroupCard(
                             group: g,
+                            inProgress: state.sessionsFrom(g.id),
                             itemLimit: _itemLimit,
                             gateway: state.gateway,
                             onTap: () => _openGroup(g),
@@ -804,12 +807,16 @@ class _DropdownPill extends StatelessWidget {
 class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.group,
+    required this.inProgress,
     required this.itemLimit,
     required this.gateway,
     required this.onTap,
   });
 
   final CleanupGroup group;
+
+  /// Unfinished cleanups of this group, whatever their filters were.
+  final List<SessionSummary> inProgress;
   final CleanupItemLimit itemLimit;
   final StorageGateway gateway;
   final VoidCallback onTap;
@@ -819,9 +826,7 @@ class _GroupCard extends StatelessWidget {
     final c = WColors.of(context);
     final completed = group.isCompleted;
     final cap = itemLimit.maxCount;
-    final sessionCount = cap == null || group.totalCount <= cap
-        ? group.totalCount
-        : cap;
+    final status = SessionSummary.statusOf(inProgress);
 
     return WCard(
       padding: EdgeInsets.zero,
@@ -865,10 +870,12 @@ class _GroupCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Row(
                       children: [
-                        Text(
-                          '${group.reviewedCount}/${group.totalCount} reviewed',
-                          style: WType.figures(WType.caption)
-                              .copyWith(color: c.inkMuted),
+                        Flexible(
+                          child: Text(
+                            group.statusLabel,
+                            style: WType.figures(WType.caption)
+                                .copyWith(color: c.inkMuted),
+                          ),
                         ),
                         const SizedBox(width: WSpace.xs),
                         Text(
@@ -878,10 +885,18 @@ class _GroupCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (cap != null && group.totalCount > cap) ...[
+                    if (status != null) ...[
                       const SizedBox(height: 2),
                       Text(
-                        'Opens newest $sessionCount files',
+                        status,
+                        style: WType.figures(WType.caption)
+                            .copyWith(color: c.ink),
+                      ),
+                    ],
+                    if (cap != null && group.left.length > cap) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Opens newest $cap files',
                         style: WType.caption.copyWith(
                           color: c.inkSubtle,
                           fontSize: 11,

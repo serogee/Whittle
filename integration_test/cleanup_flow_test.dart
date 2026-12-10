@@ -64,7 +64,8 @@ void main() {
 
     // 2. One tap starts a cleanup of screenshots.
     await tapWhenShown(tester, find.text('Screenshots'));
-    await waitFor(tester, find.textContaining('reviewed'));
+    await tapWhenShown(tester, find.text('Grid'));
+    await waitFor(tester, find.text('0 of 6 (0%)'));
 
     // 3. Two grid taps mark two files Discard.
     for (final name in ['Class_Schedule_Fall', 'Screenshot_20261205_Chat']) {
@@ -73,7 +74,7 @@ void main() {
     await waitFor(tester, find.textContaining('2 to discard'));
 
     // 4. Final Review: one action frees the space.
-    await tapWhenShown(tester, find.text('Review'));
+    await tapWhenShown(tester, find.text('Proceed (2)'));
     await waitFor(tester, find.text('will be freed'));
     await tapWhenShown(tester, find.textContaining(RegExp(r'^Free ')));
     // Local test files may need confirmation when permanent delete is used.
@@ -97,7 +98,7 @@ void main() {
     await state.libraryIndex.settled;
     await tester.pump(const Duration(milliseconds: 300));
     expect(
-      find.textContaining(RegExp(r'^4 \(')),
+      find.text('4 left'),
       findsOneWidget,
       reason: 'Screenshots went from 6 to 4',
     );

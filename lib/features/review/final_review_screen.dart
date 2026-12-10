@@ -136,12 +136,53 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
   // ------------------------------------------------------------ apply
 
+  /// A tap on the button is being handled, so a second one does nothing.
+  bool _starting = false;
+
   Future<void> _apply() async {
+    if (_starting) return;
+    _starting = true;
+    try {
+      await _checkAndApply();
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _checkAndApply() async {
     final session = _session;
     if (session == null || _phase == _Phase.applying) return;
     final state = _state;
     final pref = state.settings.deletionPreference;
     final ready = _Left.of(session, _setAside).ready;
+    final keptElsewhere = await _keptElsewhere(ready);
+    if (!mounted) return;
+    if (keptElsewhere.isNotEmpty) {
+      final n = keptElsewhere.length;
+      final onlyDiscards = keptElsewhere.every(
+        (i) => i.decision == DecisionType.discard,
+      );
+      final leaveOut = await _confirm(
+        title:
+            '$n of these ${n == 1 ? 'is' : 'are'} marked Keep in another '
+            'cleanup',
+        body: [
+          ...keptElsewhere.take(4).map((i) => '- ${i.file.name}'),
+          if (n > 4) '- and ${n - 4} more',
+        ].join('\n'),
+        confirm: 'Leave ${n == 1 ? 'it' : 'them'} out',
+        cancel:
+            '${onlyDiscards ? 'Discard' : 'Change'} '
+            '${n == 1 ? 'it' : 'them'} too',
+      );
+      if (leaveOut == null || !mounted) return;
+      if (leaveOut) {
+        await _skip(keptElsewhere);
+        final left = keptElsewhere.map((i) => i.itemId).toSet();
+        ready.removeWhere((i) => left.contains(i.itemId));
+        if (ready.isEmpty || !mounted) return;
+      }
+    }
     final discards = ready
         .where((i) => i.decision == DecisionType.discard)
         .toList();
@@ -195,7 +236,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
 
     final result = await state.sessionEngine.applyChanges(
-      session: session,
+      session: _session!,
       deletionPreference: pref,
       confirmedPermanentFallbackIds: _permanentOk,
       itemIds: {for (final i in ready) i.itemId},
@@ -218,6 +259,20 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       _summary = result.summary;
       _phase = _Phase.done;
     });
+  }
+
+  /// Files about to be deleted or moved that another cleanup wants to keep.
+  Future<List<SessionItem>> _keptElsewhere(List<SessionItem> ready) async {
+    final changes = [
+      for (final i in ready)
+        if (i.decision != DecisionType.keep) i,
+    ];
+    if (changes.isEmpty) return const [];
+    final kept = await _state.db.keptFileKeysOutside(widget.sessionId);
+    return [
+      for (final i in changes)
+        if (i.file.reviewKeys.any(kept.contains)) i,
+    ];
   }
 
   Future<bool?> _confirm({
