@@ -40,6 +40,7 @@ class ReviewScreen extends StatefulWidget {
     this.initialMode = ReviewMode.cards,
     this.onIndividualModeChanged,
     this.idleTimeout = const Duration(minutes: 2),
+    this.setAside,
   });
 
   final String sessionId;
@@ -51,6 +52,9 @@ class ReviewScreen extends StatefulWidget {
   /// Inactivity cutoff after which review time stops accumulating until the
   /// user interacts with the review screen again.
   final Duration idleTimeout;
+
+  /// Files skipped in Final Review during this visit, left out of the review.
+  final Set<String>? setAside;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -178,6 +182,7 @@ class _ReviewScreenState extends State<ReviewScreen>
       db: state.db,
       engine: state.sessionEngine,
       initialMode: widget.initialMode,
+      setAside: widget.setAside,
     )..addListener(_onChange);
     _controller!.load();
     widget.onIndividualModeChanged?.call(
@@ -240,7 +245,7 @@ class _ReviewScreenState extends State<ReviewScreen>
 
   Future<void> _openFinalReview() async {
     final c = _controller!;
-    _routeCovered = true;
+    setState(() => _routeCovered = true);
     _idleTimer?.cancel();
     _idleTimer = null;
     await _flushActiveDuration();
@@ -248,13 +253,18 @@ class _ReviewScreenState extends State<ReviewScreen>
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => FinalReviewScreen(sessionId: c.sessionId),
+          builder: (_) => FinalReviewScreen(
+            sessionId: c.sessionId,
+            openedFromReview: true,
+            setAside: c.setAside,
+          ),
         ),
       );
     } finally {
       _routeCovered = false;
     }
     if (!mounted) return;
+    setState(() {});
     _lastInteraction = DateTime.now();
     _idlePaused = false;
     _syncActiveTimer();
@@ -325,6 +335,7 @@ class _ReviewScreenState extends State<ReviewScreen>
                           ? _IndividualView(
                               key: const ValueKey('individual'),
                               controller: controller,
+                              covered: _routeCovered,
                               proceedInTopBar: state.settings.proceedInTopBar,
                               swipeAnimationsEnabled:
                                   state.settings.swipeAnimationsEnabled,
@@ -560,7 +571,7 @@ class _GridView extends StatelessWidget {
     final items = controller.session!.items;
     final cols = state.settings.galleryDensity.columns;
     if (items.isEmpty) {
-      return const WEmptyState(message: 'No files in this session.');
+      return _NothingLeft(setAside: controller.setAside.length);
     }
     return GridView.builder(
       controller: scroll,
@@ -588,6 +599,21 @@ class _GridView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Every file is applied or skipped, so the review has nothing to show.
+class _NothingLeft extends StatelessWidget {
+  const _NothingLeft({required this.setAside});
+
+  final int setAside;
+
+  @override
+  Widget build(BuildContext context) => WEmptyState(
+    message: setAside == 0
+        ? 'Everything here is already applied.'
+        : 'Nothing else to review. $setAside skipped '
+              '${setAside == 1 ? 'file' : 'files'} will be here next time.',
+  );
 }
 
 bool _isVisual(FileEntry f) =>
@@ -857,12 +883,16 @@ class _IndividualView extends StatefulWidget {
   const _IndividualView({
     super.key,
     required this.controller,
+    required this.covered,
     required this.proceedInTopBar,
     required this.swipeAnimationsEnabled,
     required this.onProceed,
   });
 
   final ReviewController controller;
+
+  /// Another screen is on top, so the card must not hold a video player.
+  final bool covered;
   final bool proceedInTopBar;
   final bool swipeAnimationsEnabled;
   final VoidCallback onProceed;
@@ -885,6 +915,7 @@ class _IndividualViewState extends State<_IndividualView>
   bool _throwing = false;
   bool _showCoach = false;
   bool _quickMoveExpanded = false;
+  bool _fullscreenOpen = false;
   int _lastScrolledIndex = -1;
   int _lastPrefetchedIndex = -1;
 
@@ -979,6 +1010,19 @@ class _IndividualViewState extends State<_IndividualView>
     });
   }
 
+  /// Full screen plays its own copy, so the card lets go of its player first:
+  /// two decoders on one large video can exhaust the phone's memory.
+  Future<void> _openFullscreen(FileEntry file, StorageGateway gateway) async {
+    if (_fullscreenOpen) return;
+    setState(() => _fullscreenOpen = true);
+    await Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _FullscreenPreviewPage(file: file, gateway: gateway),
+      ),
+    );
+    if (mounted) setState(() => _fullscreenOpen = false);
+  }
+
   void _prefetchNeighbors(int index, StorageGateway gateway) {
     if (index == _lastPrefetchedIndex) return;
     _lastPrefetchedIndex = index;
@@ -988,11 +1032,13 @@ class _IndividualViewState extends State<_IndividualView>
       if (items == null || items.isEmpty) return;
       for (final offset in const [1, 2, -1]) {
         final targetIdx = index + offset;
-        if (targetIdx >= 0 && targetIdx < items.length) {
-          unawaited(
-            PreviewImageCache.prefetch(context, items[targetIdx].file, gateway),
-          );
+        if (targetIdx < 0 || targetIdx >= items.length) continue;
+        final file = items[targetIdx].file;
+        // A video still costs a decoder, so only the next card gets one.
+        if (offset != 1 && file.previewCapability == PreviewCapability.video) {
+          continue;
         }
+        unawaited(PreviewImageCache.prefetch(context, file, gateway));
       }
     });
   }
@@ -1166,7 +1212,7 @@ class _IndividualViewState extends State<_IndividualView>
     final state = WhittleScope.of(context);
     final item = c.currentItem;
     if (item == null) {
-      return const WEmptyState(message: 'No files in this session.');
+      return _NothingLeft(setAside: c.setAside.length);
     }
     _syncFilmstrip(c.currentIndex);
     _prefetchNeighbors(c.currentIndex, state.gateway);
@@ -1457,19 +1503,9 @@ class _IndividualViewState extends State<_IndividualView>
                                 child: _PreviewStage(
                                   item: item,
                                   gateway: state.gateway,
+                                  isActive: !_fullscreenOpen && !widget.covered,
                                   onFullscreen: () =>
-                                      Navigator.of(
-                                        context,
-                                        rootNavigator: true,
-                                      ).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) =>
-                                              _FullscreenPreviewPage(
-                                                file: file,
-                                                gateway: state.gateway,
-                                              ),
-                                        ),
-                                      ),
+                                      _openFullscreen(file, state.gateway),
                                 ),
                               ),
                             ),
@@ -1769,11 +1805,13 @@ class _PreviewStage extends StatelessWidget {
   const _PreviewStage({
     required this.item,
     required this.gateway,
+    required this.isActive,
     required this.onFullscreen,
   });
 
   final SessionItem item;
   final StorageGateway gateway;
+  final bool isActive;
   final VoidCallback onFullscreen;
 
   @override
@@ -1797,6 +1835,7 @@ class _PreviewStage extends StatelessWidget {
             file: file,
             gateway: gateway,
             contentPadding: const EdgeInsets.only(bottom: 14),
+            isActive: isActive,
             onRequestFullscreen: onFullscreen,
             onOpenWith: () => gateway.openWith(file),
           ),

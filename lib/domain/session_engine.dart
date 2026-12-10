@@ -97,6 +97,13 @@ class SessionEngine {
     final item = session.items[itemIndex];
     final reachedEnd = itemIndex >= session.items.length - 1;
     final nextPos = reachedEnd ? itemIndex : itemIndex + 1;
+    // Already carried out on disk: there is nothing left to decide.
+    if (item.applied) {
+      return (
+        session: await setCurrentIndex(session, nextPos),
+        reachedEnd: reachedEnd,
+      );
+    }
 
     await _db.recordDecisionAtomic(
       sessionId: session.id,
@@ -448,11 +455,13 @@ class SessionEngine {
 
   /// Executes all confirmed pending Moves, Discards, and Keeps.
   /// Continues independent items if one fails, records per-item outcomes in
-  /// SQLite, and retires undo entries only for applied items.
+  /// SQLite, and retires undo entries only for applied items. With [itemIds],
+  /// only those files are touched.
   Future<({CleanupSession session, ApplyBatchSummary summary})> applyChanges({
     required CleanupSession session,
     required DeletionPreference deletionPreference,
     required Set<String> confirmedPermanentFallbackIds,
+    Set<String>? itemIds,
     bool Function()? isCancelled,
     void Function(int done, int total, String currentFile)? onProgress,
   }) async {
@@ -461,7 +470,8 @@ class SessionEngine {
           (i) =>
               !i.applied &&
               i.decision != DecisionType.unmarked &&
-              i.executionStatus != ExecutionStatus.needsInspection,
+              i.executionStatus != ExecutionStatus.needsInspection &&
+              (itemIds == null || itemIds.contains(i.itemId)),
         )
         .toList();
 

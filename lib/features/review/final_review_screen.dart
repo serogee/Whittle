@@ -8,17 +8,76 @@ import '../../domain/session_engine.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
+import 'review_screen.dart';
 
 enum _Phase { review, applying, done }
+
+/// What a session still holds, which decides the buttons offered.
+class _Left {
+  _Left.of(CleanupSession s, Set<String> setAside)
+    : ready = s.items
+          .where((i) => i.hasPendingDecision && !_isIssue(i))
+          .toList(),
+      issues = s.items.where(_isIssue).toList(),
+      applied = s.items.where((i) => i.applied).length,
+      undecided = s.items
+          .where((i) => _isUndecided(i) && !setAside.contains(i.itemId))
+          .length,
+      skipped = s.items
+          .where((i) => _isUndecided(i) && setAside.contains(i.itemId))
+          .length;
+
+  /// Marked, and nothing stands in the way of applying it.
+  final List<SessionItem> ready;
+
+  /// Marked, but the last try did not go through. Never retried on its own.
+  final List<SessionItem> issues;
+  final int applied;
+
+  /// Files with no choice that the review still shows.
+  final int undecided;
+
+  /// Files skipped during this visit; they come back on the next one.
+  final int skipped;
+
+  int get readyDiscardBytes => ready
+      .where((i) => i.decision == DecisionType.discard)
+      .fold(0, (s, i) => s + (i.file.sizeBytes > 0 ? i.file.sizeBytes : 0));
+
+  /// Every file is applied, so the session has nothing more to offer.
+  bool get nothing =>
+      ready.isEmpty && issues.isEmpty && undecided == 0 && skipped == 0;
+
+  static bool _isUndecided(SessionItem i) =>
+      !i.applied && i.decision == DecisionType.unmarked;
+
+  static bool _isIssue(SessionItem i) =>
+      i.hasPendingDecision &&
+      i.executionStatus != ExecutionStatus.pending &&
+      i.executionStatus != ExecutionStatus.succeeded &&
+      i.executionStatus != ExecutionStatus.inProgress;
+}
 
 /// The last look before anything changes on disk: what will be freed, what
 /// moves where, and one button that says exactly what happens. Then it
 /// applies, shows progress, and ends on a clear result with a fix for every
 /// file that needs one.
 class FinalReviewScreen extends StatefulWidget {
-  const FinalReviewScreen({super.key, required this.sessionId});
+  const FinalReviewScreen({
+    super.key,
+    required this.sessionId,
+    this.openedFromReview = false,
+    this.setAside,
+  });
 
   final String sessionId;
+
+  /// The review is the screen underneath, so going back returns to it.
+  final bool openedFromReview;
+
+  /// Files skipped here during this visit. Shared with the review, which
+  /// leaves them out.
+  final Set<String>? setAside;
 
   @override
   State<FinalReviewScreen> createState() => _FinalReviewScreenState();
@@ -39,6 +98,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
   /// Files the user agreed may be deleted for good when Trash is missing.
   final Set<String> _permanentOk = {};
+
+  late final Set<String> _setAside = widget.setAside ?? {};
 
   WhittleAppState get _state => WhittleScope.read(context);
 
@@ -80,7 +141,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     if (session == null || _phase == _Phase.applying) return;
     final state = _state;
     final pref = state.settings.deletionPreference;
-    final discards = session.pendingDiscards;
+    final ready = _Left.of(session, _setAside).ready;
+    final discards = ready
+        .where((i) => i.decision == DecisionType.discard)
+        .toList();
 
     final important = discards
         .where((i) => i.file.safetyWarning.requiresExtraWarning)
@@ -126,7 +190,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       _phase = _Phase.applying;
       _cancelled = false;
       _done = 0;
-      _total = session.pendingCount;
+      _total = ready.length;
       _current = '';
     });
 
@@ -134,6 +198,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       session: session,
       deletionPreference: pref,
       confirmedPermanentFallbackIds: _permanentOk,
+      itemIds: {for (final i in ready) i.itemId},
       isCancelled: () => _cancelled,
       onProgress: (done, total, name) {
         if (!mounted) return;
@@ -195,36 +260,65 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     );
   }
 
-  Future<void> _finishWithoutApplying() async {
+  /// Ends the session for good. Asks first when choices would be dropped,
+  /// when skipped files are waiting, or when nothing was applied at all.
+  Future<void> _finish() async {
     final s = _session;
     if (s == null) return;
-    final ok = await _confirm(
-      title: 'Finish without applying?',
-      body: 'Your marks are cleared and no files change.',
-      confirm: 'Finish session',
-    );
-    if (ok != true || !mounted) return;
-    final closedReviewTab =
-        _state.settings.appWideTabs && _state.hasOpenReviewTab(s.id);
-    await _state.finishSession(s.id);
-    if (mounted && !closedReviewTab) {
-      Navigator.of(context).popUntil((r) => r.isFirst);
+    final left = _Left.of(s, _setAside);
+    final pending = s.pendingCount;
+    if (left.applied == 0 || pending > 0 || left.skipped > 0) {
+      final ok = await _confirm(
+        title: left.applied == 0
+            ? 'Finish without applying?'
+            : 'Finish session?',
+        body: left.applied == 0
+            ? 'Your marks are cleared and no files change.'
+            : [
+                'What you already applied stays.',
+                if (pending > 0)
+                  '$pending ${pending == 1 ? 'choice' : 'choices'} not applied '
+                      'yet will be dropped.',
+                if (left.skipped > 0)
+                  '${left.skipped} skipped '
+                      "${left.skipped == 1 ? 'file' : 'files'} won't come back "
+                      'here.',
+                'No other files change.',
+              ].join(' '),
+        confirm: 'Finish session',
+      );
+      if (ok != true || !mounted) return;
     }
+    await _state.finishSession(s.id);
+    if (mounted) _leave();
   }
 
-  Future<void> _finishAndLeave() async {
-    final s = _session;
-    var closedReviewTab = false;
-    if (s != null &&
-        s.items.every((i) => i.applied || !i.hasPendingDecision) &&
-        _issues(s).isEmpty) {
-      closedReviewTab =
-          _state.settings.appWideTabs && _state.hasOpenReviewTab(s.id);
-      await _state.finishSession(s.id);
+  /// Saves the session for another day. Its review closes too, so opening it
+  /// again starts a new visit with the skipped files back.
+  Future<void> _doneForNow() async {
+    final state = _state;
+    state.closeWorkspaceTabsForSession(widget.sessionId);
+    _leave();
+    await state.refreshSessions();
+  }
+
+  /// Back to where the cleanup started.
+  void _leave() => Navigator.of(context).popUntil((r) => r.isFirst);
+
+  Future<void> _keepReviewing() async {
+    final nav = Navigator.of(context);
+    if (widget.openedFromReview) {
+      nav.pop();
+      return;
     }
-    if (mounted && !closedReviewTab) {
-      Navigator.of(context).popUntil((r) => r.isFirst);
-    }
+    final state = _state;
+    await nav.pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ReviewScreen(sessionId: widget.sessionId, setAside: _setAside),
+      ),
+    );
+    await state.refreshSessions();
   }
 
   // ------------------------------------------------------------ edits
@@ -300,17 +394,6 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     );
   }
 
-  static List<SessionItem> _issues(CleanupSession s) => s.items
-      .where(
-        (i) =>
-            !i.applied &&
-            i.decision != DecisionType.unmarked &&
-            i.executionStatus != ExecutionStatus.pending &&
-            i.executionStatus != ExecutionStatus.succeeded &&
-            i.executionStatus != ExecutionStatus.inProgress,
-      )
-      .toList();
-
   // ------------------------------------------------------------ build
 
   @override
@@ -333,15 +416,26 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         ),
         _Phase.done => _DoneView(
           summary: _summary!,
-          issueCount: _issues(session).length,
-          onShowIssues: () => setState(() => _phase = _Phase.review),
-          onDone: _finishAndLeave,
+          left: _Left.of(session, _setAside),
+          onShowReview: () => setState(() => _phase = _Phase.review),
+          onKeepReviewing: _keepReviewing,
+          onDoneForNow: _doneForNow,
+          onFinish: _finish,
         ),
         _Phase.review => _buildReview(session),
       };
     }
+    // Going back from a completed result finishes it, the same as Done, so an
+    // empty session is never left behind.
+    final completed =
+        _phase == _Phase.done &&
+        session != null &&
+        session.items.every((i) => i.applied);
     return PopScope(
-      canPop: _phase != _Phase.applying,
+      canPop: _phase != _Phase.applying && !completed,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && completed) _finish();
+      },
       child: Scaffold(
         backgroundColor: c.paper,
         body: SafeArea(
@@ -358,11 +452,17 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   Widget _buildReview(CleanupSession session) {
     final c = WColors.of(context);
     final state = _state;
-    final discards = session.pendingDiscards;
-    final moves = session.pendingMoves;
-    final keeps = session.pendingKeeps;
-    final issues = _issues(session);
-    final issueIds = issues.map((i) => i.itemId).toSet();
+    final left = _Left.of(session, _setAside);
+    final discards = left.ready
+        .where((i) => i.decision == DecisionType.discard)
+        .toList();
+    final moves = left.ready
+        .where((i) => i.decision == DecisionType.move)
+        .toList();
+    final keeps = left.ready
+        .where((i) => i.decision == DecisionType.keep)
+        .toList();
+    final issues = left.issues;
     final unavailableIssues = issues
         .where((i) => i.executionStatus == ExecutionStatus.unavailable)
         .toList();
@@ -378,38 +478,45 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         otherIssues.add(issue);
       }
     }
-    final activeDiscards = discards
-        .where((d) => !issueIds.contains(d.itemId))
-        .toList();
-    final bytes = session.pendingDiscardBytes;
+    final bytes = left.readyDiscardBytes;
     final toTrash =
         state.settings.deletionPreference ==
         DeletionPreference.trashWhenAvailable;
-    final pending = session.pendingCount;
+    final skippable = issues
+        .where((i) => i.executionStatus != ExecutionStatus.unavailable)
+        .toList();
 
     // Moves grouped by destination.
     final byDest = <String, List<SessionItem>>{};
-    for (final m in moves.where((m) => !issueIds.contains(m.itemId))) {
+    for (final m in moves) {
       byDest.putIfAbsent(m.destinationLabel ?? 'Folder', () => []).add(m);
     }
 
     final rows = <Widget>[
       _ReviewHeader(
         onBack: () => Navigator.of(context).maybePop(),
-        onMenu: _finishWithoutApplying,
+        onMenu: _finish,
+        menuLabel: left.applied == 0
+            ? 'Finish without applying'
+            : 'Finish session',
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
         child: _TotalHero(
           bytes: bytes,
-          discards: activeDiscards.length,
-          moves: moves.where((m) => !issueIds.contains(m.itemId)).length,
+          discards: discards.length,
+          moves: moves.length,
           keeps: keeps.length,
           toTrash: toTrash,
         ),
       ),
       if (issues.isNotEmpty) ...[
-        WSectionHeader(title: 'Needs a look', value: '${issues.length}'),
+        WSectionHeader(
+          title: 'Needs a look',
+          value: '${issues.length}',
+          actionLabel: skippable.length > 1 ? 'Skip all' : null,
+          onAction: () => _skip(skippable),
+        ),
         if (unavailableIssues.length > 1)
           _BulkUnavailableCard(
             items: unavailableIssues,
@@ -436,7 +543,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
               }),
               onRecreate: () => _recreateMissingDestGroup(entry.value),
               onPickFolder: () => _retargetMissingDestGroup(entry.value),
-              onUnmarkAll: () => _unmarkGroup(entry.value),
+              onSkipAll: () => _skip(entry.value),
             ),
         _Group(
           children: [
@@ -462,14 +569,14 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           ],
         ),
       ],
-      if (activeDiscards.isNotEmpty) ...[
+      if (discards.isNotEmpty) ...[
         WSectionHeader(
           title: 'Discard',
-          value: '${activeDiscards.length}, ${formatBytes(bytes)}',
+          value: '${discards.length}, ${formatBytes(bytes)}',
         ),
         _Group(
           children: [
-            for (final i in activeDiscards)
+            for (final i in discards)
               _FileRow(
                 item: i,
                 state: state,
@@ -524,12 +631,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
             ),
           ),
       ],
-      if (pending == 0)
-        const Padding(
-          padding: EdgeInsets.only(top: WSpace.xl),
-          child: WEmptyState(
-            message: 'Nothing is marked yet. Go back and mark some files.',
-          ),
+      if (left.ready.isEmpty && issues.isEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: WSpace.xl),
+          child: WEmptyState(message: _nothingReady(left)),
         ),
       const SizedBox(height: WSpace.lg),
     ];
@@ -538,13 +643,30 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       children: [
         Expanded(child: ListView(children: rows)),
         _ApplyBar(
-          pending: pending,
-          bytes: bytes,
-          onApply: pending == 0 ? null : _apply,
-          onKeepReviewing: () => Navigator.of(context).maybePop(),
+          left: left,
+          onApply: _apply,
+          onKeepReviewing: _keepReviewing,
+          onDoneForNow: _doneForNow,
+          onFinish: _finish,
         ),
       ],
     );
+  }
+
+  static String _nothingReady(_Left left) {
+    final n = left.undecided;
+    if (n == 0) {
+      return left.nothing
+          ? 'Everything here is applied.'
+          : 'Nothing left to apply.';
+    }
+    if (left.applied == 0) {
+      return 'Nothing is marked. Keep reviewing to mark some files, or '
+          'finish and leave them all as they are.';
+    }
+    return '${left.applied} applied. $n '
+        '${n == 1 ? 'file has' : 'files have'} no choice '
+        'and will stay where ${n == 1 ? 'it is' : 'they are'}.';
   }
 
   Future<void> _resolve(SessionItem item, _Fix fix) async {
@@ -566,13 +688,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           ),
         );
       case _Fix.skip:
-        await _change(
-          (s) => engine.updatePendingDecisionFromFinalReview(
-            session: s,
-            itemId: item.itemId,
-            newDecision: DecisionType.unmarked,
-          ),
-        );
+        await _skip([item]);
       case _Fix.remove:
         await _change((s) => engine.removeItem(s, item.itemId));
       case _Fix.checkAgain:
@@ -679,19 +795,30 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     );
   }
 
-  Future<void> _unmarkGroup(List<SessionItem> items) async {
+  /// Clears the marks and keeps the files out of sight until the session is
+  /// opened again.
+  Future<void> _skip(List<SessionItem> items) async {
     final ids = items.map((i) => i.itemId).toList();
-    await _change((s) => _state.sessionEngine.unmarkItems(s, ids));
+    await _change((s) async {
+      final updated = await _state.sessionEngine.unmarkItems(s, ids);
+      _setAside.addAll(ids);
+      return updated;
+    });
   }
 }
 
 // ------------------------------------------------------------ pieces
 
 class _ReviewHeader extends StatelessWidget {
-  const _ReviewHeader({required this.onBack, required this.onMenu});
+  const _ReviewHeader({
+    required this.onBack,
+    required this.onMenu,
+    required this.menuLabel,
+  });
 
   final VoidCallback onBack;
   final VoidCallback onMenu;
+  final String menuLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -702,7 +829,7 @@ class _ReviewHeader extends StatelessWidget {
         children: [
           WIconButton(
             icon: Symbols.arrow_back_rounded,
-            tooltip: 'Keep reviewing',
+            tooltip: 'Back',
             onPressed: onBack,
           ),
           const SizedBox(width: WSpace.xxs),
@@ -716,8 +843,8 @@ class _ReviewHeader extends StatelessWidget {
             tooltip: 'More',
             icon: Icon(Symbols.more_vert_rounded, color: c.ink),
             onSelected: (_) => onMenu(),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 0, child: Text('Finish without applying')),
+            itemBuilder: (_) => [
+              PopupMenuItem(value: 0, child: Text(menuLabel)),
             ],
           ),
         ],
@@ -1003,7 +1130,7 @@ class _BulkMissingDestCard extends StatelessWidget {
     required this.onToggleExpand,
     required this.onRecreate,
     required this.onPickFolder,
-    required this.onUnmarkAll,
+    required this.onSkipAll,
   });
 
   final String folderLabel;
@@ -1013,7 +1140,7 @@ class _BulkMissingDestCard extends StatelessWidget {
   final VoidCallback onToggleExpand;
   final VoidCallback onRecreate;
   final VoidCallback onPickFolder;
-  final VoidCallback onUnmarkAll;
+  final VoidCallback onSkipAll;
 
   @override
   Widget build(BuildContext context) {
@@ -1082,7 +1209,7 @@ class _BulkMissingDestCard extends StatelessWidget {
                   label: 'Pick folder for all ${items.length}',
                   onPressed: onPickFolder,
                 ),
-                WButton.text(label: 'Unmark all', onPressed: onUnmarkAll),
+                WButton.text(label: 'Skip these', onPressed: onSkipAll),
               ],
             ),
           ],
@@ -1190,22 +1317,85 @@ class _IssueRow extends StatelessWidget {
   }
 }
 
-class _ApplyBar extends StatelessWidget {
-  const _ApplyBar({
-    required this.pending,
-    required this.bytes,
-    required this.onApply,
+/// The way out when nothing is ready to apply: back to the files still
+/// waiting for a choice, away until the next visit, or the end of the session.
+class _WayOut extends StatelessWidget {
+  const _WayOut({
+    required this.left,
     required this.onKeepReviewing,
+    required this.onDoneForNow,
+    required this.onFinish,
   });
 
-  final int pending;
-  final int bytes;
-  final VoidCallback? onApply;
+  final _Left left;
   final VoidCallback onKeepReviewing;
+  final VoidCallback onDoneForNow;
+  final VoidCallback onFinish;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    if (left.nothing) {
+      return WButton.primary(label: 'Done', expand: true, onPressed: onFinish);
+    }
+    final undecided = left.undecided;
+    final skipped = left.skipped;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (undecided > 0)
+          WButton.primary(
+            label: 'Keep reviewing ($undecided left)',
+            expand: true,
+            onPressed: onKeepReviewing,
+          )
+        else ...[
+          if (skipped > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: WSpace.xs),
+              child: Text(
+                '$skipped skipped ${skipped == 1 ? 'file' : 'files'} will be '
+                'here next time.',
+                textAlign: TextAlign.center,
+                style: WType.caption.copyWith(color: c.inkMuted),
+              ),
+            ),
+          WButton.primary(
+            label: 'Done for now',
+            expand: true,
+            onPressed: onDoneForNow,
+          ),
+        ],
+        WButton.text(
+          label: 'Finish session',
+          expand: true,
+          onPressed: onFinish,
+        ),
+      ],
+    );
+  }
+}
+
+class _ApplyBar extends StatelessWidget {
+  const _ApplyBar({
+    required this.left,
+    required this.onApply,
+    required this.onKeepReviewing,
+    required this.onDoneForNow,
+    required this.onFinish,
+  });
+
+  final _Left left;
+  final VoidCallback onApply;
+  final VoidCallback onKeepReviewing;
+  final VoidCallback onDoneForNow;
+  final VoidCallback onFinish;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    final ready = left.ready.length;
+    final bytes = left.readyDiscardBytes;
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
@@ -1220,26 +1410,33 @@ class _ApplyBar extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (bytes > 0)
-            WButton.destructive(
-              label: 'Free ${formatBytes(bytes)}',
-              icon: Symbols.delete_sweep_rounded,
-              expand: true,
-              onPressed: onApply,
+          if (ready == 0)
+            _WayOut(
+              left: left,
+              onKeepReviewing: onKeepReviewing,
+              onDoneForNow: onDoneForNow,
+              onFinish: onFinish,
             )
-          else
-            WButton.primary(
-              label: pending == 0
-                  ? 'Nothing to apply'
-                  : 'Apply $pending ${pending == 1 ? 'change' : 'changes'}',
+          else ...[
+            if (bytes > 0)
+              WButton.destructive(
+                label: 'Free ${formatBytes(bytes)}',
+                icon: Symbols.delete_sweep_rounded,
+                expand: true,
+                onPressed: onApply,
+              )
+            else
+              WButton.primary(
+                label: 'Apply $ready ${ready == 1 ? 'change' : 'changes'}',
+                expand: true,
+                onPressed: onApply,
+              ),
+            WButton.text(
+              label: 'Keep reviewing',
               expand: true,
-              onPressed: onApply,
+              onPressed: onKeepReviewing,
             ),
-          WButton.text(
-            label: 'Keep reviewing',
-            expand: true,
-            onPressed: onKeepReviewing,
-          ),
+          ],
         ],
       ),
     );
@@ -1308,19 +1505,26 @@ class _ApplyingView extends StatelessWidget {
 class _DoneView extends StatelessWidget {
   const _DoneView({
     required this.summary,
-    required this.issueCount,
-    required this.onShowIssues,
-    required this.onDone,
+    required this.left,
+    required this.onShowReview,
+    required this.onKeepReviewing,
+    required this.onDoneForNow,
+    required this.onFinish,
   });
 
   final ApplyBatchSummary summary;
-  final int issueCount;
-  final VoidCallback onShowIssues;
-  final VoidCallback onDone;
+  final _Left left;
+  final VoidCallback onShowReview;
+  final VoidCallback onKeepReviewing;
+  final VoidCallback onDoneForNow;
+  final VoidCallback onFinish;
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final issueCount = left.issues.length;
+    // Only there when the user stopped partway.
+    final ready = left.ready.length;
     final ok = summary.outcomes.where(
       (o) => o.status == ExecutionStatus.succeeded,
     );
@@ -1342,7 +1546,13 @@ class _DoneView extends StatelessWidget {
           Semantics(
             liveRegion: true,
             child: Text(
-              freed > 0 ? 'You freed ${formatBytes(freed)}' : 'All done',
+              freed > 0
+                  ? 'You freed ${formatBytes(freed)}'
+                  : sorted == 0 && issueCount > 0
+                  ? 'Nothing changed yet'
+                  : !left.nothing
+                  ? 'Changes applied'
+                  : 'All done',
               textAlign: TextAlign.center,
               style: WType.display.copyWith(color: c.ink),
             ),
@@ -1369,12 +1579,24 @@ class _DoneView extends StatelessWidget {
                     '$issueCount ${issueCount == 1 ? 'needs' : 'need'} a look',
                 subtitle: 'Nothing was lost. See what to do.',
                 chevron: true,
-                onTap: onShowIssues,
+                onTap: onShowReview,
               ),
             ),
           ],
           const Spacer(),
-          WButton.primary(label: 'Done', expand: true, onPressed: onDone),
+          if (ready > 0)
+            WButton.primary(
+              label: 'See $ready not applied yet',
+              expand: true,
+              onPressed: onShowReview,
+            )
+          else
+            _WayOut(
+              left: left,
+              onKeepReviewing: onKeepReviewing,
+              onDoneForNow: onDoneForNow,
+              onFinish: onFinish,
+            ),
         ],
       ),
     );

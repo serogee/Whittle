@@ -1,0 +1,267 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:whittle/data/storage_gateway.dart';
+import 'package:whittle/data/whittle_database.dart';
+import 'package:whittle/design/design.dart';
+import 'package:whittle/domain/models/cleanup_session.dart';
+import 'package:whittle/features/review/final_review_screen.dart';
+import 'package:whittle/state/review_controller.dart';
+import 'package:whittle/state/whittle_app_state.dart';
+
+import '../../support/scripted_gateway.dart';
+
+/// Ending a session from Final Review when some files could not be changed or
+/// were never decided.
+void main() {
+  late Directory tempDir;
+  late WhittleDatabase db;
+  late WhittleAppState appState;
+  late ScriptedGateway gateway;
+  late String sessionId;
+
+  Future<void> settle(WidgetTester tester) async {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (var i = 0; i < 40 && finder.evaluate().isEmpty; i++) {
+      await settle(tester);
+    }
+    expect(finder, findsWidgets);
+  }
+
+  /// Presses a button through its callback: sheet entrances never tick under
+  /// the test clock.
+  Future<void> press(WidgetTester tester, String label) async {
+    final button = find.ancestor(
+      of: find.text(label),
+      matching: find.byWidgetPredicate((w) => w is WButton),
+    );
+    await waitFor(tester, button);
+    // The last match is the one on top: a sheet repeats the label of the button
+    // that opened it.
+    tester.widget<WButton>(button.last).onPressed!();
+    await settle(tester);
+  }
+
+  Future<void> show(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: WhittleScope(
+          state: appState,
+          child: MaterialApp(
+            theme: WTheme.light(),
+            home: const Scaffold(body: Text('start')),
+          ),
+        ),
+      ),
+    );
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) =>
+                FinalReviewScreen(sessionId: sessionId, openedFromReview: true),
+          ),
+        );
+    await waitFor(tester, find.text('Check before applying'));
+  }
+
+  /// Opens Final Review with [discards] files marked Discard (all of which
+  /// Android refuses when [refuse] is set), one Keep, and the rest undecided.
+  Future<void> open(
+    WidgetTester tester, {
+    required int total,
+    required int discards,
+    bool refuse = true,
+  }) async {
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('whittle_finish_');
+      await tempDir.delete(recursive: true);
+      gateway = ScriptedGateway(customRoot: tempDir);
+      db = WhittleDatabase(inMemory: true);
+      appState = WhittleAppState(database: db, gatewayOverride: gateway);
+      await appState.initialize();
+      final files = (await gateway.listAllAccessibleFiles())
+          .take(total)
+          .toList();
+      var session = await appState.createSession(
+        title: 'Finish',
+        subtitle: '',
+        files: files,
+      );
+      for (var i = 0; i <= discards; i++) {
+        final discard = i < discards;
+        if (discard && refuse) {
+          gateway.outcomeOverride[files[i].name] = FileOpOutcome.failed;
+        }
+        session = await appState.sessionEngine
+            .updatePendingDecisionFromFinalReview(
+              session: session,
+              itemId: session.items[i].itemId,
+              newDecision: discard ? DecisionType.discard : DecisionType.keep,
+            );
+      }
+      sessionId = session.id;
+    });
+    await show(tester);
+  }
+
+  Finder button(String label) => find.byWidgetPredicate(
+    (w) => w is WButton && w.label == label,
+    description: 'button "$label"',
+  );
+
+  Future<void> apply(WidgetTester tester) async {
+    final cta = find.byWidgetPredicate(
+      (w) =>
+          w is WButton &&
+          (w.label.startsWith('Free ') || w.label.startsWith('Apply ')),
+    );
+    await waitFor(tester, cta);
+    tester.widget<WButton>(cta.first).onPressed!();
+    for (var i = 0; i < 40; i++) {
+      await settle(tester);
+      if (find.textContaining('sorted').evaluate().isNotEmpty) return;
+      for (final label in ['Discard them too', 'Delete them for good']) {
+        if (find.text(label).evaluate().isNotEmpty) await press(tester, label);
+      }
+    }
+    fail('apply did not finish');
+  }
+
+  Future<CleanupSession?> stored(WidgetTester tester) async =>
+      tester.runAsync<CleanupSession?>(() => db.loadSession(sessionId));
+
+  Future<void> close(WidgetTester tester) async {
+    var settled = false;
+    appState.libraryIndex.settled.then((_) => settled = true);
+    for (var i = 0; i < 40 && !settled; i++) {
+      await settle(tester);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await db.close();
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+  }
+
+  testWidgets('skipped files wait for next time, or finish for good', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2);
+    await apply(tester);
+    expect(find.text('2 need a look'), findsOneWidget);
+    expect(button('Done for now'), findsOneWidget);
+    expect(button('Finish session'), findsOneWidget);
+
+    await tester.tap(find.text('2 need a look'));
+    await settle(tester);
+    await press(tester, 'Skip all');
+    await waitFor(tester, find.text('2 skipped files will be here next time.'));
+    expect(button('Done for now'), findsOneWidget);
+    expect(find.textContaining('Keep reviewing'), findsNothing);
+
+    await press(tester, 'Finish session');
+    await waitFor(tester, find.textContaining("2 skipped files won't come"));
+    await press(tester, 'Finish session');
+    await waitFor(tester, find.text('start'));
+    expect(await stored(tester), isNull);
+    await close(tester);
+  });
+
+  testWidgets('done for now keeps the skipped files, and they come back', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2);
+    await apply(tester);
+    await tester.tap(find.text('2 need a look'));
+    await settle(tester);
+    await press(tester, 'Skip all');
+    await press(tester, 'Done for now');
+    await waitFor(tester, find.text('start'));
+
+    final session = (await stored(tester))!;
+    expect(session.items.where((i) => !i.applied), hasLength(2));
+    // The next visit starts with nothing set aside.
+    final next = ReviewController(
+      sessionId: sessionId,
+      db: db,
+      engine: appState.sessionEngine,
+    );
+    await tester.runAsync(next.load);
+    expect(next.length, 2);
+    next.dispose();
+    await close(tester);
+  });
+
+  testWidgets('failed files can wait without being skipped', (tester) async {
+    await open(tester, total: 3, discards: 2);
+    await apply(tester);
+    await press(tester, 'Done for now');
+    await waitFor(tester, find.text('start'));
+    final session = (await stored(tester))!;
+    expect(session.pendingDiscards, hasLength(2));
+    await close(tester);
+  });
+
+  testWidgets('applying again leaves the failed files alone', (tester) async {
+    await open(tester, total: 4, discards: 2);
+    await apply(tester);
+    final before = gateway.calls.length;
+    expect(before, greaterThan(0));
+
+    // One more choice is ready while two failed ones wait.
+    final session = (await stored(tester))!;
+    final fourth = session.items[3];
+    await tester.runAsync(
+      () => appState.sessionEngine.updatePendingDecisionFromFinalReview(
+        session: session,
+        itemId: fourth.itemId,
+        newDecision: DecisionType.keep,
+      ),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester);
+    await waitFor(tester, button('Apply 1 change'));
+    expect(find.textContaining('Free '), findsNothing);
+    await apply(tester);
+
+    final after = (await stored(tester))!;
+    expect(after.items.where((i) => i.applied), hasLength(2));
+    expect(gateway.calls.length, before);
+    await close(tester);
+  });
+
+  testWidgets('applying part of a session keeps the undecided files', (
+    tester,
+  ) async {
+    await open(tester, total: 5, discards: 1, refuse: false);
+    await apply(tester);
+    expect(button('Finish session'), findsOneWidget);
+    await press(tester, 'Keep reviewing (3 left)');
+    await waitFor(tester, find.text('start'));
+    final session = await stored(tester);
+    expect(session!.items.where((i) => !i.applied), hasLength(3));
+    await close(tester);
+  });
+
+  testWidgets('going back from a completed result finishes the session', (
+    tester,
+  ) async {
+    await open(tester, total: 2, discards: 1, refuse: false);
+    await apply(tester);
+    expect(button('Done'), findsOneWidget);
+    expect(button('Finish session'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await waitFor(tester, find.text('start'));
+    expect(await stored(tester), isNull);
+    await close(tester);
+  });
+}
