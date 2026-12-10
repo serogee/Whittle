@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -132,6 +133,7 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV7(db);
         await _upgradeToV8(db);
         await _upgradeToV9(db);
+        await _upgradeToV10(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -142,11 +144,12 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 7) await _upgradeToV7(db);
         if (oldVersion < 8) await _upgradeToV8(db);
         if (oldVersion < 9) await _upgradeToV9(db);
+        if (oldVersion < 10) await _upgradeToV10(db);
       },
     );
   }
 
-  static const int schemaVersion = 9;
+  static const int schemaVersion = 10;
 
   /// Stable primary key used to track applied Keep decisions across sessions.
   /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
@@ -219,6 +222,12 @@ class WhittleDatabase implements FileHashCache {
     await helper._upgradeToV6(db);
     await helper._upgradeToV7(db);
     await helper._upgradeToV8(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV9SchemaForTest(Database db) async {
+    await createV8SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV9(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -795,6 +804,21 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
+  /// v10: skipped files, where a session came from, and which scan last saw
+  /// each indexed file. Existing rows are left as they are.
+  Future<void> _upgradeToV10(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute(
+        'ALTER TABLE session_items ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_key TEXT');
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_filter TEXT');
+      await txn.execute(
+        'ALTER TABLE library_files ADD COLUMN scan_id INTEGER NOT NULL DEFAULT 0',
+      );
+    });
+  }
+
   // ---------------- Reviewed progress (zero-drift) ----------------
 
   /// Records that [files] had a Keep decision applied in Final Review.
@@ -920,66 +944,211 @@ class WhittleDatabase implements FileHashCache {
   /// to work while Group Cleanup, Home suggestions, and Search never duplicate
   /// the same photo/video/audio file.
   static List<FileEntry> deduplicateLibraryFiles(List<FileEntry> files) {
-    int rank(FileSourceType type) => switch (type) {
-      FileSourceType.mediaStore => 3,
-      FileSourceType.directFile => 2,
-      FileSourceType.saf => 1,
-    };
-
     final byKey = <String, FileEntry>{};
     for (final f in files) {
       if (f.isDirectory) continue;
-      final key = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
-          .toLowerCase();
+      final key = _physicalKey(f);
       final existing = byKey[key];
-      if (existing == null || rank(f.sourceType) > rank(existing.sourceType)) {
+      if (existing == null ||
+          _sourceRank(f.sourceType) > _sourceRank(existing.sourceType)) {
         byKey[key] = f;
       }
     }
     return byKey.values.toList();
   }
 
-  /// Replaces the whole index in one transaction, deduplicating by physical
-  /// file and storing normalized `parent_rel` for exact subfolder queries.
-  Future<void> replaceLibrary(
-    List<FileEntry> files,
-    DateTime indexedAt, {
-    String storageRoot = '/storage/emulated/0',
-  }) async {
-    final deduped = deduplicateLibraryFiles(files);
+  static int _sourceRank(FileSourceType type) => switch (type) {
+    FileSourceType.mediaStore => 3,
+    FileSourceType.directFile => 2,
+    FileSourceType.saf => 1,
+  };
+
+  static String _physicalKey(FileEntry f) =>
+      (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri).toLowerCase();
+
+  /// SQLite on older phones takes at most 999 values in one statement.
+  static const int _maxIn = 500;
+
+  /// Below this many rows, starting another isolate costs more than it saves.
+  static const int _isolateFrom = 200;
+
+  /// Runs [work] over [items] away from the UI thread when there are enough
+  /// of them to be felt as a stutter.
+  static Future<R> _offUiThread<T, R>(
+    List<T> items,
+    R Function(List<T> items) work,
+  ) async => items.length < _isolateFrom
+      ? work(items)
+      : await Isolate.run(() => work(items));
+
+  /// A number no saved file carries yet, for a new scan to mark files with.
+  Future<int> nextLibraryScanId() async {
     final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('library_files');
-      var batch = txn.batch();
-      var pending = 0;
-      for (final f in deduped) {
-        final parentRel = normalizeFolderRelPath(f.parentPath, storageRoot);
-        final physKey = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
-            .toLowerCase();
-        batch.insert('library_files', {
-          'uri': f.uri,
-          'name': f.name,
-          'ext': f.extension.toLowerCase(),
-          'parent_path': f.parentPath,
-          'parent_rel': parentRel,
-          'physical_key': physKey,
-          'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
-          'modified_at': f.modifiedAt.millisecondsSinceEpoch,
-          'category': f.category.name,
-          'file_json': jsonEncode(f.toJson()),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-        if (++pending == 500) {
-          await batch.commit(noResult: true);
-          batch = txn.batch();
-          pending = 0;
+    final rows = await db.rawQuery(
+      'SELECT COALESCE(MAX(scan_id), 0) + 1 AS id FROM library_files',
+    );
+    return (rows.first['id'] as num).toInt();
+  }
+
+  /// Saves one page of a scan in its own short transaction, so a session can
+  /// still open while a long scan runs. Only new or changed files are
+  /// written; the rest are just marked as seen by [scanId].
+  ///
+  /// [isRemoved] is asked right before saving, and leaves out files that were
+  /// deleted or moved after the scan listed them.
+  Future<void> saveLibraryPage(
+    List<FileEntry> files, {
+    required int scanId,
+    String storageRoot = '/storage/emulated/0',
+    bool Function(String uri)? isRemoved,
+  }) async {
+    for (var i = 0; i < files.length; i += _maxIn) {
+      final page = files.sublist(i, min(i + _maxIn, files.length));
+      final rows = await _offUiThread(
+        page,
+        (page) => _libraryRows(page, scanId, storageRoot),
+      );
+      if (isRemoved != null) {
+        rows.removeWhere((r) => isRemoved(r['uri']! as String));
+      }
+      if (rows.isEmpty) continue;
+      final db = await database;
+      await db.transaction((txn) => _saveLibraryRows(txn, rows, scanId));
+    }
+  }
+
+  static List<Map<String, Object?>> _libraryRows(
+    List<FileEntry> files,
+    int scanId,
+    String storageRoot,
+  ) => [
+    for (final f in deduplicateLibraryFiles(files))
+      {
+        'uri': f.uri,
+        'name': f.name,
+        'ext': f.extension.toLowerCase(),
+        'parent_path': f.parentPath,
+        'parent_rel': normalizeFolderRelPath(f.parentPath, storageRoot),
+        'physical_key': _physicalKey(f),
+        'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
+        'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+        'category': f.category.name,
+        'file_json': jsonEncode(f.toJson()),
+        'scan_id': scanId,
+      },
+  ];
+
+  static Future<void> _saveLibraryRows(
+    Transaction txn,
+    List<Map<String, Object?>> rows,
+    int scanId,
+  ) async {
+    final saved = <String, Map<String, Object?>>{};
+    final savedByKey = <String, List<Map<String, Object?>>>{};
+    for (final column in const ['uri', 'physical_key']) {
+      final found = await txn.query(
+        'library_files',
+        columns: ['uri', 'physical_key', 'scan_id', 'file_json'],
+        where: '$column IN (${List.filled(rows.length, '?').join(',')})',
+        whereArgs: [for (final r in rows) r[column]],
+      );
+      for (final row in found) {
+        if (column == 'uri') {
+          saved[row['uri']! as String] = row;
+        } else {
+          (savedByKey[row['physical_key']! as String] ??= []).add(row);
         }
       }
-      await batch.commit(noResult: true);
+    }
+
+    int rankOf(Object? fileJson) => _sourceRank(
+      FileSourceType.fromName(
+        (jsonDecode(fileJson! as String) as Map)['sourceType'] as String? ?? '',
+      ),
+    );
+
+    final batch = txn.batch();
+    final unchanged = <String>[];
+    for (final row in rows) {
+      final uri = row['uri']! as String;
+      final others = (savedByKey[row['physical_key']] ?? const [])
+          .where((o) => o['uri'] != uri)
+          .toList();
+      // The same file can be listed twice, by MediaStore and by folder. The
+      // better source from this scan wins; rows from an older scan never do.
+      if (others.any(
+        (o) =>
+            o['scan_id'] == scanId &&
+            rankOf(o['file_json']) >= rankOf(row['file_json']),
+      )) {
+        continue;
+      }
+      for (final o in others) {
+        batch.delete('library_files', where: 'uri = ?', whereArgs: [o['uri']]);
+      }
+      if (saved[uri]?['file_json'] == row['file_json']) {
+        unchanged.add(uri);
+      } else {
+        batch.insert(
+          'library_files',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    }
+    if (unchanged.isNotEmpty) {
+      batch.rawUpdate(
+        'UPDATE library_files SET scan_id = ? '
+        'WHERE uri IN (${List.filled(unchanged.length, '?').join(',')})',
+        [scanId, ...unchanged],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Ends a scan that listed everything: files it did not see are gone.
+  /// Never call this for a scan that failed or stopped early.
+  Future<void> finishLibraryScan(int scanId, DateTime indexedAt) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'library_files',
+        where: 'scan_id != ?',
+        whereArgs: [scanId],
+      );
       await txn.insert('library_meta', {
         'key': 'indexed_at',
         'value': '${indexedAt.millisecondsSinceEpoch}',
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
+  }
+
+  /// Makes the index hold exactly [files], as one whole scan would.
+  @visibleForTesting
+  Future<void> replaceLibrary(
+    List<FileEntry> files,
+    DateTime indexedAt, {
+    String storageRoot = '/storage/emulated/0',
+  }) async {
+    final scanId = await nextLibraryScanId();
+    await saveLibraryPage(files, scanId: scanId, storageRoot: storageRoot);
+    await finishLibraryScan(scanId, indexedAt);
+  }
+
+  /// The saved entries for [uris], keyed by uri.
+  Future<Map<String, FileEntry>> libraryFilesByUri(List<String> uris) async {
+    final out = <String, FileEntry>{};
+    for (var i = 0; i < uris.length; i += _maxIn) {
+      final chunk = uris.sublist(i, min(i + _maxIn, uris.length));
+      final found = await libraryFiles(
+        where: 'uri IN (${List.filled(chunk.length, '?').join(',')})',
+        args: chunk,
+      );
+      for (final f in found) {
+        out[f.uri] = f;
+      }
+    }
+    return out;
   }
 
   Future<DateTime?> libraryIndexedAt() async {
@@ -1051,14 +1220,16 @@ class WhittleDatabase implements FileHashCache {
       orderBy: orderBy,
       limit: limit,
     );
+    return _offUiThread([
+      for (final r in rows) r['file_json']! as String,
+    ], _decodeFiles);
+  }
+
+  static List<FileEntry> _decodeFiles(List<String> jsons) {
     final out = <FileEntry>[];
-    for (final r in rows) {
+    for (final json in jsons) {
       try {
-        out.add(
-          FileEntry.fromJson(
-            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
-          ),
-        );
+        out.add(FileEntry.fromJson(jsonDecode(json) as Map<String, dynamic>));
       } catch (_) {
         // A corrupt row is skipped; the next index refresh replaces it.
       }

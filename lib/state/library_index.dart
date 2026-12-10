@@ -21,8 +21,7 @@ enum LibraryStatus {
 
 enum LibraryScanStage {
   idle(''),
-  scanningStorage('Scanning storage…'),
-  updatingIndex('Updating library index…'),
+  scanningStorage('Looking through your files…'),
   computingSuggestions('Refreshing suggestions…');
 
   const LibraryScanStage(this.label);
@@ -46,6 +45,9 @@ class LibraryIndex extends ChangeNotifier {
 
   static const Duration staleAfter = Duration(minutes: 10);
 
+  /// How often a first scan shows what it found so far.
+  static const Duration _partialEvery = Duration(seconds: 1);
+
   LibraryStatus status = LibraryStatus.empty;
   bool refreshing = false;
   LibraryScanStage stage = LibraryScanStage.idle;
@@ -55,6 +57,17 @@ class LibraryIndex extends ChangeNotifier {
   int totalBytes = 0;
   List<Suggestion> suggestions = const [];
   String? lastError;
+
+  /// Goes up whenever the indexed files changed, so a screen that shows them
+  /// knows when to read them again.
+  int revision = 0;
+
+  /// A first scan is running and [totalCount] files can already be used.
+  bool get isPartial => status == LibraryStatus.scanning && totalCount > 0;
+
+  /// Uris Whittle deleted or moved while the current scan runs. The scan may
+  /// have listed them before that, so it must not add them back.
+  final Set<String> _removedDuringScan = {};
 
   Future<void>? _inFlight;
   bool _disposed = false;
@@ -95,11 +108,11 @@ class LibraryIndex extends ChangeNotifier {
   /// Runs unawaited after an apply, so it never throws.
   Future<void> removeUris(Iterable<String> uris) {
     final list = uris.toList();
+    if (_inFlight != null) _removedDuringScan.addAll(list);
     return _pendingUpdate = _pendingUpdate.then((_) async {
       try {
         await db.removeLibraryUris(list);
-        await _computeSuggestions();
-        _notify();
+        await _filesChanged();
       } catch (e) {
         debugPrint('LibraryIndex.removeUris: $e');
       }
@@ -108,7 +121,13 @@ class LibraryIndex extends ChangeNotifier {
 
   Future<void> _pendingUpdate = Future.value();
 
-  /// Completes once every update started so far has finished.
+  /// Completes once the files Whittle removed have left the index. It does
+  /// not wait for a scan, so saved files can be shown right away.
+  Future<void> get saved => _pendingUpdate;
+
+  /// Completes once every update started so far has finished, including a
+  /// running scan. Screens use [saved] instead, so a long scan never blocks
+  /// them.
   Future<void> get settled async {
     await _loading;
     await _pendingUpdate;
@@ -133,21 +152,53 @@ class LibraryIndex extends ChangeNotifier {
     stage = LibraryScanStage.scanningStorage;
     scannedFileCount = 0;
     lastError = null;
+    _removedDuringScan.clear();
     if (status != LibraryStatus.ready) status = LibraryStatus.scanning;
     _notify();
+    final clock = Stopwatch()..start();
+    final saving = Stopwatch();
+    Duration? firstShown;
+    Duration? lastShown;
     try {
       final gw = gateway();
-      final files = await gw.listAllAccessibleFiles();
-      scannedFileCount = files.length;
-      stage = LibraryScanStage.updatingIndex;
-      _notify();
+      final scanId = await db.nextLibraryScanId();
+      await for (final page in gw.scanFiles(savedFiles: db.libraryFilesByUri)) {
+        saving.start();
+        await db.saveLibraryPage(
+          page,
+          scanId: scanId,
+          storageRoot: gw.internalStorageRoot,
+          isRemoved: _removedDuringScan.contains,
+        );
+        saving.stop();
+        scannedFileCount += page.length;
+        // Saved results stay as they are until the scan is complete. With
+        // none yet, show what was found so far.
+        if (status == LibraryStatus.scanning &&
+            (lastShown == null || clock.elapsed - lastShown > _partialEvery)) {
+          await _filesChanged();
+          firstShown ??= clock.elapsed;
+          lastShown = clock.elapsed;
+        } else {
+          _notify();
+        }
+      }
+      final listed = clock.elapsed;
       final now = _clock();
-      await db.replaceLibrary(files, now, storageRoot: gw.internalStorageRoot);
+      await db.finishLibraryScan(scanId, now);
       indexedAt = now;
       stage = LibraryScanStage.computingSuggestions;
-      _notify();
-      await _computeSuggestions();
       status = LibraryStatus.ready;
+      await _filesChanged();
+      if (kDebugMode) {
+        debugPrint(
+          'Library scan: $scannedFileCount files, '
+          'first shown after ${firstShown?.inMilliseconds ?? '-'} ms, '
+          'listed and saved in ${listed.inMilliseconds} ms '
+          '(${saving.elapsedMilliseconds} ms saving), '
+          'done in ${clock.elapsedMilliseconds} ms',
+        );
+      }
     } catch (e) {
       lastError = '$e';
       if (status != LibraryStatus.ready) status = LibraryStatus.failed;
@@ -160,20 +211,24 @@ class LibraryIndex extends ChangeNotifier {
 
   Future<void> _readCache() async {
     indexedAt = await db.libraryIndexedAt();
-    if (indexedAt == null) {
-      status = LibraryStatus.empty;
-    } else {
-      await _computeSuggestions();
-      status = LibraryStatus.ready;
-    }
+    if (indexedAt != null) status = LibraryStatus.ready;
+    // Also counts what a first scan saved before the app was closed.
+    await _filesChanged();
+  }
+
+  /// Reads the totals again after files were added or removed.
+  Future<void> _filesChanged() async {
+    await _computeSuggestions();
+    revision++;
     _notify();
   }
 
+  int _computing = 0;
+
   Future<void> _computeSuggestions() async {
+    final run = ++_computing;
     final now = _clock();
     final all = await db.libraryAggregate('1 = 1', const []);
-    totalCount = all.count;
-    totalBytes = all.bytes;
     final out = <Suggestion>[];
     for (final rule in SuggestionRules.all) {
       final agg = await db.libraryAggregate(
@@ -184,6 +239,10 @@ class LibraryIndex extends ChangeNotifier {
         out.add(Suggestion(rule: rule, count: agg.count, bytes: agg.bytes));
       }
     }
+    // A later change is already being counted, and its numbers are newer.
+    if (run != _computing) return;
+    totalCount = all.count;
+    totalBytes = all.bytes;
     suggestions = out;
   }
 

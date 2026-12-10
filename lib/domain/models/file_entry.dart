@@ -132,6 +132,7 @@ class FileEntry {
     this.localPath,
     this.extraMeta,
     this.childCount,
+    this.takenAt,
   });
 
   final String id;
@@ -155,6 +156,10 @@ class FileEntry {
   final String? localPath;
   final Map<String, String>? extraMeta;
   final int? childCount;
+
+  /// When a photo or video was taken, if the phone knows. Only for showing
+  /// and grouping: [modifiedAt] is what identifies a file.
+  final DateTime? takenAt;
 
   String get fullLocation =>
       parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name';
@@ -198,6 +203,7 @@ class FileEntry {
     String? localPath,
     Map<String, String>? extraMeta,
     int? childCount,
+    DateTime? takenAt,
   }) {
     return FileEntry(
       id: id ?? this.id,
@@ -222,6 +228,7 @@ class FileEntry {
       localPath: localPath ?? this.localPath,
       extraMeta: extraMeta ?? this.extraMeta,
       childCount: childCount ?? this.childCount,
+      takenAt: takenAt ?? this.takenAt,
     );
   }
 
@@ -247,10 +254,12 @@ class FileEntry {
     'localPath': localPath,
     'extraMeta': extraMeta,
     'childCount': childCount,
+    'takenAt': ?takenAt?.millisecondsSinceEpoch,
   };
 
   factory FileEntry.fromJson(Map<String, dynamic> json) {
     final rawMeta = json['extraMeta'];
+    final takenAt = (json['takenAt'] as num?)?.toInt();
     return FileEntry(
       id: json['id'] as String,
       uri: json['uri'] as String,
@@ -283,6 +292,9 @@ class FileEntry {
           ? rawMeta.map((k, v) => MapEntry(k.toString(), v.toString()))
           : null,
       childCount: (json['childCount'] as num?)?.toInt(),
+      takenAt: takenAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(takenAt),
     );
   }
 }
@@ -347,6 +359,10 @@ String formatBytes(int bytes) {
       ? '${value.toStringAsFixed(0)} ${units[unitIndex]}'
       : '${value.toStringAsFixed(1)} ${units[unitIndex]}';
 }
+
+/// "12,400"
+String formatCount(int n) =>
+    n.toString().replaceAllMapped(RegExp(r'(?<=\d)(?=(\d{3})+$)'), (_) => ',');
 
 String formatDurationMs(int ms) {
   final totalSeconds = (ms / 1000).round();

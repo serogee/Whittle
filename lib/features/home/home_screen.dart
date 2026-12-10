@@ -8,6 +8,7 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/suggestion_rules.dart';
 import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/library_scan_line.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
@@ -61,16 +62,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onDrawer: AppShellScope.maybeOf(context)?.openDrawer,
                     onMore: () => _showMenu(context, state),
                   ),
-                  if (index.refreshing && index.status == LibraryStatus.ready)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        WSpace.gutter,
-                        WSpace.xs,
-                        WSpace.gutter,
-                        WSpace.xs,
-                      ),
-                      child: _IndexingProgressCard(index: index),
-                    ),
+                  if (index.status == LibraryStatus.ready)
+                    LibraryScanLine(index: index),
                   if (sessions.isNotEmpty) ...[
                     WSectionHeader(
                       title: 'In progress',
@@ -200,7 +193,15 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (index.status) {
       case LibraryStatus.empty:
       case LibraryStatus.scanning:
-        return _IndexingProgressCard(index: index);
+        return Column(
+          children: [
+            _IndexingProgressCard(index: index),
+            if (index.suggestions.isNotEmpty) ...[
+              const SizedBox(height: WSpace.xs),
+              _suggestionList(context, index),
+            ],
+          ],
+        );
       case LibraryStatus.failed:
         return WCard(
           child: _InlineStatus(
@@ -219,31 +220,33 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         }
-        return WCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              for (final s in index.suggestions)
-                WListRow(
-                  leading: WRowIcon(_iconFor(s.rule)),
-                  title: s.rule.title,
-                  subtitle: s.rule.blurb,
-                  value: '${s.count} (${formatBytes(s.bytes)})',
-                  chevron: _startingRuleId != s.rule.id,
-                  trailing: _startingRuleId == s.rule.id
-                      ? const SizedBox.square(
-                          dimension: WSize.iconSmall,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : null,
-                  enabled: _startingRuleId == null,
-                  onTap: () => _startSuggestion(context, index, s),
-                ),
-            ],
-          ),
-        );
+        return _suggestionList(context, index);
     }
   }
+
+  Widget _suggestionList(BuildContext context, LibraryIndex index) => WCard(
+    padding: EdgeInsets.zero,
+    child: Column(
+      children: [
+        for (final s in index.suggestions)
+          WListRow(
+            leading: WRowIcon(_iconFor(s.rule)),
+            title: s.rule.title,
+            subtitle: s.rule.blurb,
+            value: '${s.count} (${formatBytes(s.bytes)})',
+            chevron: _startingRuleId != s.rule.id,
+            trailing: _startingRuleId == s.rule.id
+                ? const SizedBox.square(
+                    dimension: WSize.iconSmall,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            enabled: _startingRuleId == null,
+            onTap: () => _startSuggestion(context, index, s),
+          ),
+      ],
+    ),
+  );
 
   Future<void> _startSuggestion(
     BuildContext context,
@@ -404,7 +407,7 @@ class _Header extends StatelessWidget {
                 const SizedBox(height: WSpace.xxs),
                 Text(
                   ready
-                      ? '${index.totalCount} '
+                      ? '${formatCount(index.totalCount)} '
                             '${index.totalCount == 1 ? 'file' : 'files'}, '
                             '${formatBytes(index.totalBytes)} Whittle can see'
                       : 'Offline. Nothing leaves your phone.',
@@ -486,11 +489,6 @@ class _IndexingProgressCard extends StatelessWidget {
     final label = stage == LibraryScanStage.idle
         ? 'Looking through your files…'
         : stage.label;
-    final double? value = switch (stage) {
-      LibraryScanStage.updatingIndex => 0.6,
-      LibraryScanStage.computingSuggestions => 0.88,
-      _ => null,
-    };
     final count = index.scannedFileCount;
     return WCard(
       child: Column(
@@ -506,14 +504,21 @@ class _IndexingProgressCard extends StatelessWidget {
               ),
               if (count > 0)
                 Text(
-                  '$count ${count == 1 ? 'file' : 'files'}',
+                  '${formatCount(count)} ${count == 1 ? 'file' : 'files'}',
                   style: WType.figures(WType.caption)
                       .copyWith(color: c.inkMuted),
                 ),
             ],
           ),
           const SizedBox(height: WSpace.xs),
-          WProgressBar(value: value, semanticLabel: 'Indexing files'),
+          const WProgressBar(value: null, semanticLabel: 'Indexing files'),
+          if (index.isPartial) ...[
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'You can start now. More may appear.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+          ],
         ],
       ),
     );
