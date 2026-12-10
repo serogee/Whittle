@@ -117,7 +117,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           WListRow(
                             leading: const WRowIcon(Symbols.tune_rounded),
                             title: 'Group cleanup',
-                            subtitle: 'Group by folder, type, or date',
+                            subtitle: 'Group by folder, type, or month',
                             chevron: true,
                             onTap: () {
                               final shell = AppShellScope.maybeOf(context);

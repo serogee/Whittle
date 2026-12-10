@@ -115,7 +115,7 @@ void main() {
 
       final byDate = buildCleanupGroups(
         files: files,
-        groupBy: CleanupGroupBy.dateRange,
+        groupBy: CleanupGroupBy.month,
         filterSelection: customFilter,
         sort: CleanupGroupSort.newest,
       );
@@ -225,6 +225,70 @@ void main() {
       final kept = groupWith(kept: [1, 2, 3, 4]);
       expect(kept.isCompleted, isTrue);
       expect(kept.statusLabel, 'All reviewed');
+    });
+  });
+
+  group('months', () {
+    final now = DateTime(2026, 12, 11);
+    FileEntry at(String id, DateTime modified, [DateTime? taken]) => makeFile(
+      id: id,
+      name: '$id.jpg',
+      parentPath: 'DCIM',
+      sizeBytes: 1000,
+      modifiedAt: modified,
+    ).copyWith(takenAt: taken);
+
+    List<CleanupGroup> months(
+      List<FileEntry> files, {
+      CleanupGroupSort sort = CleanupGroupSort.newest,
+      CleanupAgeFilter age = CleanupAgeFilter.any,
+    }) => buildCleanupGroups(
+      files: files,
+      groupBy: CleanupGroupBy.month,
+      filterSelection: FilterSelection.all(),
+      sort: sort,
+      ageFilter: age,
+      now: now,
+    );
+
+    test('use the date taken, unless it cannot be right', () {
+      final copied = DateTime(2026, 12, 1);
+      final groups = months([
+        at('old', copied, DateTime(2020, 8, 3)),
+        at('none', copied),
+        at('zero', copied, DateTime.fromMillisecondsSinceEpoch(0)),
+        at('future', copied, DateTime(2031, 1, 1)),
+      ]);
+      expect(
+        [for (final g in groups) g.title],
+        ['December 2026', 'August 2020'],
+      );
+      expect(groups.first.totalCount, 3);
+    });
+
+    test('the age filter and the order use the same date', () {
+      final files = [
+        at('a', DateTime(2026, 12, 1), DateTime(2020, 8, 3)),
+        at('b', DateTime(2026, 12, 2), DateTime(2020, 8, 9)),
+        at('c', DateTime(2026, 12, 3)),
+      ];
+      final old = months(files, age: CleanupAgeFilter.year1).single;
+      expect(old.title, 'August 2020');
+      expect([for (final f in old.files) f.name], ['b.jpg', 'a.jpg']);
+    });
+
+    test('follow the calendar, not the alphabet', () {
+      final files = [
+        at('a', DateTime(2026, 4, 1)),
+        at('b', DateTime(2025, 4, 1)),
+        at('c', DateTime(2025, 12, 1)),
+      ];
+      List<String> titles(CleanupGroupSort sort) => [
+        for (final g in months(files, sort: sort)) g.title,
+      ];
+      const ascending = ['April 2025', 'December 2025', 'April 2026'];
+      expect(titles(CleanupGroupSort.alphaAsc), ascending);
+      expect(titles(CleanupGroupSort.alphaDesc), ascending.reversed);
     });
   });
 
