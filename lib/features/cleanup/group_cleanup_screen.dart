@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -8,8 +10,10 @@ import '../../domain/file_classifier.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
+import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../../widgets/library_scan_line.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../home/start_session.dart';
 import '../shell/app_shell.dart';
@@ -50,6 +54,12 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   bool _starting = false;
   String _searchQuery = '';
 
+  late final LibraryIndex _index = WhittleScope.read(context).libraryIndex;
+  int _shownRevision = -1;
+  Future<void>? _reading;
+  bool _readAgain = false;
+  bool _askedForScan = false;
+
   @override
   void initState() {
     super.initState();
@@ -58,33 +68,52 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
         setState(() => _searchQuery = _searchController.text);
       }
     });
+    _index.addListener(_onIndexChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  void _onIndexChanged() {
+    if (_index.revision != _shownRevision) _loadData();
   }
 
   @override
   void dispose() {
+    _index.removeListener(_onIndexChanged);
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    final state = WhittleScope.read(context);
-    setState(() => _loading = true);
-    try {
-      await state.libraryIndex.settled;
-      var files = await state.libraryIndex.allFiles();
-      if (files.isEmpty) {
-        await state.libraryIndex.refresh();
-        files = await state.libraryIndex.allFiles();
+  /// Shows the saved files, without waiting for a scan. Runs again when the
+  /// files change, keeping the list on screen meanwhile.
+  Future<void> _loadData() {
+    _readAgain = true;
+    return _reading ??= () async {
+      while (_readAgain && mounted) {
+        _readAgain = false;
+        await _readFiles();
       }
+    }().whenComplete(() => _reading = null);
+  }
+
+  Future<void> _readFiles() async {
+    final state = WhittleScope.read(context);
+    try {
+      await _index.saved;
+      final revision = _index.revision;
+      final files = await _index.allFiles();
       final progress = await state.db.loadReviewedProgressKeys();
       if (!mounted) return;
       setState(() {
+        _shownRevision = revision;
         _allFiles = files;
         _appliedKeys = progress.appliedKeys;
         _pendingKeys = progress.pendingKeys;
         _loading = false;
       });
+      if (files.isEmpty && !_askedForScan) {
+        _askedForScan = true;
+        unawaited(_index.refresh());
+      }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -649,10 +678,15 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                 ),
               ),
             ),
+            LibraryScanLine(index: _index),
             // Group cards list
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
+                  : _allFiles.isEmpty && _index.refreshing
+                  ? const WEmptyState(
+                      message: 'Groups appear here as files are found.',
+                    )
                   : groups.isEmpty
                   ? WEmptyState(
                       message: filterCount > 0 || _searchQuery.isNotEmpty
@@ -672,14 +706,14 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                             _minSizeFilter = CleanupMinSizeFilter.any;
                           });
                         } else {
-                          _loadData();
+                          _index.refresh();
                         }
                       },
                     )
                   : RefreshIndicator(
                       color: c.ink,
                       onRefresh: () async {
-                        await state.libraryIndex.refresh();
+                        await _index.refresh();
                         await _loadData();
                       },
                       child: ListView.separated(

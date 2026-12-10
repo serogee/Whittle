@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../design/design.dart';
@@ -136,7 +138,11 @@ class _Scan extends StatefulWidget {
 }
 
 class _ScanState extends State<_Scan> {
+  /// A large library goes on scanning behind Home, which fills in as it runs.
+  static const _waitAtMost = Duration(seconds: 4);
+
   bool _done = false;
+  Timer? _limit;
 
   @override
   void initState() {
@@ -144,13 +150,22 @@ class _ScanState extends State<_Scan> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _run());
   }
 
+  @override
+  void dispose() {
+    _limit?.cancel();
+    super.dispose();
+  }
+
   Future<void> _run() async {
     final state = WhittleScope.read(context);
+    final waited = Completer<void>();
+    _limit = Timer(_waitAtMost, waited.complete);
     // Long enough to read, short enough not to wait on.
     await Future.wait([
-      state.libraryIndex.refresh(),
+      Future.any([state.libraryIndex.refresh(), waited.future]),
       Future<void>.delayed(const Duration(milliseconds: 1100)),
     ]);
+    _limit?.cancel();
     if (!mounted) return;
     setState(() => _done = true);
     await Future<void>.delayed(const Duration(milliseconds: 900));
@@ -166,9 +181,16 @@ class _ScanState extends State<_Scan> {
       listenable: index,
       builder: (context, _) {
         final found =
-            '${index.totalCount} '
+            '${formatCount(index.totalCount)} '
             '${index.totalCount == 1 ? 'file' : 'files'}, '
             '${formatBytes(index.totalBytes)}';
+        final result = !_done
+            ? 'Looking through your files…'
+            : !index.refreshing
+            ? 'Found $found'
+            : index.totalCount > 0
+            ? 'Found $found so far'
+            : 'Still looking. You can start now.';
         return Padding(
           padding: const EdgeInsets.all(WSpace.lg),
           child: Column(
@@ -182,7 +204,7 @@ class _ScanState extends State<_Scan> {
               Semantics(
                 liveRegion: true,
                 child: Text(
-                  _done ? 'Found $found' : 'Looking through your files…',
+                  result,
                   textAlign: TextAlign.center,
                   style: WType.title.copyWith(color: c.ink),
                 ),

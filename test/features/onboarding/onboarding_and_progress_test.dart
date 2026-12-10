@@ -120,7 +120,7 @@ void main() {
     },
   );
 
-  testWidgets('Home shows inline progress card while reloading after access', (
+  testWidgets('Home shows one quiet line while saved files are updated', (
     WidgetTester tester,
   ) async {
     late Directory tempDir;
@@ -148,7 +148,7 @@ void main() {
     );
     await tester.pump();
 
-    // Hold the next refresh in flight so the live indexing card stays visible.
+    // Hold the next refresh in flight so the line stays visible.
     final gate = Completer<void>();
     late Future<void> refreshFuture;
     await tester.runAsync(() async {
@@ -158,8 +158,8 @@ void main() {
     });
     await tester.pump();
 
-    expect(find.text('Scanning storage…'), findsOneWidget);
-    expect(find.byType(WProgressBar), findsOneWidget);
+    expect(find.text('Updating'), findsOneWidget);
+    expect(find.byType(WProgressBar), findsNothing);
 
     await tester.runAsync(() async {
       gate.complete();
@@ -167,7 +167,7 @@ void main() {
     });
     await tester.pump();
 
-    expect(find.text('Scanning storage…'), findsNothing);
+    expect(find.text('Updating'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {

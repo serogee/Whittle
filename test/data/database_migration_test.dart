@@ -225,6 +225,80 @@ void main() {
     await db.close();
   });
 
+  test(
+    'v9 database upgrades to v10 keeping sessions, marks and undo',
+    () async {
+      final path = p.join(dir.path, 'whittle_v9.db');
+      final v9 = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 9,
+          onCreate: (db, _) => WhittleDatabase.createV9SchemaForTest(db),
+        ),
+      );
+      final file = FileEntry.fromJson({
+        'id': 'f1',
+        'uri': 'content://media/external/images/media/1',
+        'physicalKey': 'primary/dcim/a.jpg:4096',
+        'name': 'a.jpg',
+        'sizeBytes': 4096,
+        'modifiedAt': 1000,
+      });
+      await v9.insert('sessions', {
+        'id': 's9',
+        'title': 'Camera',
+        'subtitle': '',
+        'created_at': 1,
+        'updated_at': 2,
+        'current_index': 0,
+        'recursive': 0,
+      });
+      await v9.insert('session_items', {
+        'item_id': 'i1',
+        'session_id': 's9',
+        'order_index': 0,
+        'file_json': jsonEncode(file.toJson()),
+        'size_bytes': 4096,
+        'decision': 'discard',
+      });
+      await v9.insert('undo_entries', {
+        'session_id': 's9',
+        'item_id': 'i1',
+        'previous_decision': 'unmarked',
+        'previous_position': 0,
+        'retired': 0,
+      });
+      await v9.insert('library_files', {
+        'uri': file.uri,
+        'name': file.name,
+        'ext': 'jpg',
+        'parent_path': 'DCIM',
+        'parent_rel': 'dcim',
+        'physical_key': file.physicalKey,
+        'size_bytes': 4096,
+        'modified_at': 1000,
+        'category': 'images',
+        'file_json': jsonEncode(file.toJson()),
+      });
+      await v9.insert('library_meta', {'key': 'indexed_at', 'value': '5000'});
+      await v9.close();
+
+      final db = WhittleDatabase(pathOverride: path);
+      final raw = await db.database;
+      expect(await raw.getVersion(), 10);
+      final session = (await db.loadSession('s9'))!;
+      expect(session.items.single.decision, DecisionType.discard);
+      expect(session.activeUndoCount, 1);
+      expect((await raw.query('session_items')).single['skipped'], 0);
+      expect((await raw.query('sessions')).single['source_key'], isNull);
+      // The saved files still show until the next scan ends.
+      expect(await db.libraryFiles(), hasLength(1));
+      expect(await db.libraryIndexedAt(), isNotNull);
+      expect(await db.nextLibraryScanId(), 1);
+      await db.close();
+    },
+  );
+
   test('proceedInTopBar defaults to false and persists in settings', () async {
     final db = WhittleDatabase(inMemory: true);
     final initial = await db.loadSettings();
