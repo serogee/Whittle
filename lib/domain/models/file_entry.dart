@@ -161,6 +161,17 @@ class FileEntry {
   /// and grouping: [modifiedAt] is what identifies a file.
   final DateTime? takenAt;
 
+  /// When this was taken, or last changed if the phone does not know. A date
+  /// in the future comes from a camera with a wrong clock.
+  DateTime takenOrModified(DateTime now) {
+    final taken = takenAt;
+    return taken == null ||
+            taken.millisecondsSinceEpoch <= 0 ||
+            taken.isAfter(now)
+        ? modifiedAt
+        : taken;
+  }
+
   /// What identifies this file across cleanups. Files opened by path and the
   /// same files in the media library share their [physicalKey].
   Set<String> get reviewKeys => {

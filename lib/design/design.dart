@@ -17,6 +17,7 @@ export 'components/w_icon_button.dart';
 export 'components/w_list_row.dart';
 export 'components/w_pressable.dart';
 export 'components/w_progress_bar.dart';
+export 'components/w_progress_outline.dart';
 export 'components/w_section_header.dart';
 export 'components/w_segmented.dart';
 export 'components/w_snackbar.dart';

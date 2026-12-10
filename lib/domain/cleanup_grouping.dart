@@ -8,7 +8,7 @@ import 'search_query.dart';
 enum CleanupGroupBy {
   folder('Folder'),
   fileType('File type'),
-  dateRange('Date range');
+  month('Month');
 
   const CleanupGroupBy(this.label);
   final String label;
@@ -72,9 +72,8 @@ class CleanupGroup {
     required this.left,
     required this.totalBytes,
     required this.lastKeptAt,
-    required this.newestModifiedAt,
-    required this.oldestModifiedAt,
-    required this.representativeFile,
+    required this.newestAt,
+    required this.oldestAt,
     required this.isCompleted,
     this.category,
   });
@@ -92,9 +91,10 @@ class CleanupGroup {
 
   /// When a file of this group was last kept.
   final DateTime? lastKeptAt;
-  final DateTime newestModifiedAt;
-  final DateTime oldestModifiedAt;
-  final FileEntry representativeFile;
+
+  /// Dates of the newest and oldest file, see [FileEntry.takenOrModified].
+  final DateTime newestAt;
+  final DateTime oldestAt;
   final FileCategory? category;
 
   int get totalCount => files.length;
@@ -158,6 +158,7 @@ List<CleanupGroup> buildCleanupGroups({
       ? null
       : current.subtract(ageFilter.olderThan!);
   final matcher = SearchMatcher.parse(searchQuery);
+  DateTime dateOf(FileEntry f) => f.takenOrModified(current);
 
   // 1. Filter files by type/format selection, age, and minimum size.
   final filtered = <FileEntry>[];
@@ -166,7 +167,7 @@ List<CleanupGroup> buildCleanupGroups({
       continue;
     }
     if (!filterSelection.matches(file)) continue;
-    if (cutoff != null && file.modifiedAt.isAfter(cutoff)) continue;
+    if (cutoff != null && dateOf(file).isAfter(cutoff)) continue;
     if (minSizeFilter.minBytes > 0 && file.sizeBytes < minSizeFilter.minBytes) {
       continue;
     }
@@ -181,7 +182,7 @@ List<CleanupGroup> buildCleanupGroups({
     final bucket = switch (groupBy) {
       CleanupGroupBy.folder => _folderBucket(file, includeSubfolders),
       CleanupGroupBy.fileType => _typeBucket(file),
-      CleanupGroupBy.dateRange => _monthBucket(file),
+      CleanupGroupBy.month => _monthBucket(dateOf(file)),
     };
     buckets
         .putIfAbsent(
@@ -212,7 +213,7 @@ List<CleanupGroup> buildCleanupGroups({
       if (!matchesAnyFile) continue;
     }
 
-    acc.files.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    acc.files.sort((a, b) => dateOf(b).compareTo(dateOf(a)));
     var totalBytes = 0;
     final left = <FileEntry>[];
     var keptCount = 0;
@@ -240,37 +241,31 @@ List<CleanupGroup> buildCleanupGroups({
         totalBytes: totalBytes,
         lastKeptAt: lastKeptAt,
         isCompleted: keptCount == acc.files.length,
-        newestModifiedAt: acc.files.first.modifiedAt,
-        oldestModifiedAt: acc.files.last.modifiedAt,
-        representativeFile: acc.files.first,
+        newestAt: dateOf(acc.files.first),
+        oldestAt: dateOf(acc.files.last),
         category: acc.category,
       ),
     );
   }
 
-  // 4. Sort according to the 9 sort options.
+  // 4. Sort according to the 9 sort options. Months follow the calendar where
+  // other groups follow the alphabet; their ids start with the year.
+  String nameOf(CleanupGroup g) =>
+      groupBy == CleanupGroupBy.month ? g.id : g.title.toLowerCase();
   groups.sort((a, b) {
     final primary = switch (sort) {
-      CleanupGroupSort.alphaAsc => a.title.toLowerCase().compareTo(
-        b.title.toLowerCase(),
-      ),
-      CleanupGroupSort.alphaDesc => b.title.toLowerCase().compareTo(
-        a.title.toLowerCase(),
-      ),
+      CleanupGroupSort.alphaAsc => nameOf(a).compareTo(nameOf(b)),
+      CleanupGroupSort.alphaDesc => nameOf(b).compareTo(nameOf(a)),
       CleanupGroupSort.mostFiles => b.totalCount.compareTo(a.totalCount),
       CleanupGroupSort.fewestFiles => a.totalCount.compareTo(b.totalCount),
       CleanupGroupSort.largestSize => b.totalBytes.compareTo(a.totalBytes),
       CleanupGroupSort.smallestSize => a.totalBytes.compareTo(b.totalBytes),
-      CleanupGroupSort.newest => b.newestModifiedAt.compareTo(
-        a.newestModifiedAt,
-      ),
-      CleanupGroupSort.oldest => a.oldestModifiedAt.compareTo(
-        b.oldestModifiedAt,
-      ),
+      CleanupGroupSort.newest => b.newestAt.compareTo(a.newestAt),
+      CleanupGroupSort.oldest => a.oldestAt.compareTo(b.oldestAt),
       CleanupGroupSort.mostLeft => b.left.length.compareTo(a.left.length),
     };
     if (primary != 0) return primary;
-    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    return nameOf(a).compareTo(nameOf(b));
   });
 
   return groups;
@@ -361,8 +356,7 @@ const List<String> _monthNames = [
   'December',
 ];
 
-_BucketMeta _monthBucket(FileEntry file) {
-  final dt = file.modifiedAt;
+_BucketMeta _monthBucket(DateTime dt) {
   final ym = '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
   final label = '${_monthNames[dt.month - 1]} ${dt.year}';
   return _BucketMeta(id: 'date:$ym', title: label, subtitle: '');

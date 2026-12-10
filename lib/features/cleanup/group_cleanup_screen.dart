@@ -13,14 +13,14 @@ import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
-import '../../widgets/file_thumbnail.dart';
+import '../../widgets/cleanup_thumbnail.dart';
 import '../../widgets/library_scan_line.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../home/start_session.dart';
 import '../shell/app_shell.dart';
 
 /// Group Cleanup screen: browse files grouped by Folder, File type,
-/// or Date range with search, shared Simple/Advanced filters, item count limits,
+/// or Month with search, shared Simple/Advanced filters, item count limits,
 /// sorting, and what is left to review.
 class GroupCleanupScreen extends StatefulWidget {
   const GroupCleanupScreen({super.key, this.showBackButton = true});
@@ -35,7 +35,15 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   CleanupGroupBy _groupBy = CleanupGroupBy.folder;
-  CleanupGroupSort _sort = CleanupGroupSort.largestSize;
+  CleanupGroupSort? _pickedSort;
+
+  /// Months start with the newest one, like a calendar. The other groups
+  /// start where the most space is.
+  CleanupGroupSort get _sort =>
+      _pickedSort ??
+      (_groupBy == CleanupGroupBy.month
+          ? CleanupGroupSort.newest
+          : CleanupGroupSort.largestSize);
   FilterSelection _filterSelection = FilterSelection.all();
   CleanupItemLimit _itemLimit = CleanupItemLimit.all;
   bool _includeSubfolders = false;
@@ -148,7 +156,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                 CleanupGroupBy.folder => 'Group files by their folder',
                 CleanupGroupBy.fileType =>
                   'Images, videos, documents, and more',
-                CleanupGroupBy.dateRange => 'Group files by month and year',
+                CleanupGroupBy.month => 'By the date taken, or last changed',
               },
               trailing: mode == _groupBy
                   ? Icon(Symbols.check_rounded, color: c.ink)
@@ -183,7 +191,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
       ),
     );
     if (picked != null && picked != _sort && mounted) {
-      setState(() => _sort = picked);
+      setState(() => _pickedSort = picked);
     }
   }
 
@@ -477,7 +485,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   static IconData _iconForGroupBy(CleanupGroupBy mode) => switch (mode) {
     CleanupGroupBy.folder => Symbols.folder_rounded,
     CleanupGroupBy.fileType => Symbols.category_rounded,
-    CleanupGroupBy.dateRange => Symbols.calendar_month_rounded,
+    CleanupGroupBy.month => Symbols.calendar_month_rounded,
   };
 
   @override
@@ -837,19 +845,18 @@ class _GroupCard extends StatelessWidget {
           padding: const EdgeInsets.all(WSpace.sm),
           child: Row(
             children: [
-              // Leading representative thumbnail
-              ClipRRect(
-                borderRadius: WRadius.mdAll,
-                child: SizedBox(
-                  width: 64,
-                  height: 64,
-                  child: FileThumbnail(
-                    entry: group.representativeFile,
-                    gateway: gateway,
-                    size: 64,
-                    borderRadius: 0,
-                  ),
+              CleanupThumbnail(
+                files: CleanupThumbnail.pick(
+                  group.left.isEmpty ? group.files : group.left,
                 ),
+                gateway: gateway,
+                size: 64,
+                // Several at once have no single progress to show.
+                progress: switch (inProgress.length) {
+                  0 => completed ? 1 : null,
+                  1 => inProgress.single.progress,
+                  _ => null,
+                },
               ),
               const SizedBox(width: WSpace.sm),
               Expanded(

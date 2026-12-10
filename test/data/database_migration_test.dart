@@ -139,7 +139,7 @@ void main() {
     expect(skipped.skippedCount, 1);
     expect(skipped.reviewedCount, 3, reason: 'a skipped file is not decided');
     expect(skipped.isComplete, isFalse);
-    expect(sum.previewFiles, hasLength(3));
+    expect(sum.previewFiles, hasLength(4));
     await db.close();
   });
 

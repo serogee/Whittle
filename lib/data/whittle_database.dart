@@ -1664,7 +1664,7 @@ class WhittleDatabase implements FileHashCache {
   }
 
   /// One row per session with the counts the Home resume card and the
-  /// sessions list need, in two queries regardless of session count.
+  /// sessions list need, without reading all files of every session.
   ///
   /// Excludes any legacy archived rows marked `kind = 'sample'` from older installs.
   Future<List<SessionSummary>> loadSessionSummaries({String? kind}) async {
@@ -1692,23 +1692,10 @@ class WhittleDatabase implements FileHashCache {
       ORDER BY s.updated_at DESC
     ''', kind == null ? null : [kind]);
 
-    final previews = <String, List<FileEntry>>{};
-    final previewRows = await db.rawQuery('''
-      SELECT session_id, file_json FROM session_items
-      WHERE applied = 0 AND order_index >= 0
-      ORDER BY session_id, order_index
-    ''');
-    for (final r in previewRows) {
-      final list = previews.putIfAbsent(r['session_id'] as String, () => []);
-      if (list.length >= 3) continue;
-      try {
-        list.add(
-          FileEntry.fromJson(
-            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
-          ),
-        );
-      } catch (_) {}
-    }
+    final previews = <String, List<FileEntry>>{
+      for (final r in rows)
+        r['id']! as String: await _sessionPreviews(db, r['id']! as String),
+    };
 
     int n(Object? v) => (v as num?)?.toInt() ?? 0;
     return [
@@ -1733,6 +1720,20 @@ class WhittleDatabase implements FileHashCache {
           previewFiles: previews[r['id']] ?? const [],
         ),
     ];
+  }
+
+  /// The first files of a session that are still where they were. Enough to
+  /// find a picture among them, without reading the whole session.
+  Future<List<FileEntry>> _sessionPreviews(Database db, String id) async {
+    final rows = await db.query(
+      'session_items',
+      columns: ['file_json'],
+      where: "session_id = ? AND (applied = 0 OR decision = 'keep')",
+      whereArgs: [id],
+      orderBy: 'order_index',
+      limit: 20,
+    );
+    return _decodeFiles([for (final r in rows) r['file_json']! as String]);
   }
 
   Future<CleanupSession?> loadSession(String sessionId) async {

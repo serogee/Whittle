@@ -5,6 +5,7 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/cleanup_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../home/start_session.dart';
 import '../review/final_review_screen.dart';
@@ -133,30 +134,17 @@ class _SessionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = WColors.of(context);
     final s = summary;
     final detail = [
       s.isComplete ? 'Ready to check' : '${s.reviewedCount} of ${s.totalCount}',
       formatShortDate(s.updatedAt),
     ].join(', ');
     return WListRow(
-      leading: SizedBox.square(
-        dimension: WSize.leading,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            CircularProgressIndicator(
-              value: s.progress,
-              strokeWidth: 3,
-              color: c.ink,
-              backgroundColor: c.sunken,
-              semanticsLabel: 'Review progress',
-              semanticsValue: '${s.percent}%',
-            ),
-            if (s.isComplete)
-              Icon(Symbols.check_rounded, size: WSize.iconSmall, color: c.ink),
-          ],
-        ),
+      leading: CleanupThumbnail(
+        files: CleanupThumbnail.pick(s.previewFiles),
+        gateway: WhittleScope.of(context).gateway,
+        size: 48,
+        progress: s.progress,
       ),
       title: s.title,
       subtitle: detail,
