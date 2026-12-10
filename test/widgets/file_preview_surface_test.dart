@@ -3,12 +3,16 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:whittle/data/storage_gateway.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/widgets/file_preview_surface.dart';
 import 'package:whittle/widgets/file_thumbnail.dart';
 import 'package:whittle/widgets/preview_image_cache.dart';
+import 'package:whittle/widgets/tab_visibility.dart';
+
+import '../support/fake_video_platform.dart';
 
 // 1x1 transparent PNG (valid decodable image bytes).
 final Uint8List _tinyPng = Uint8List.fromList([
@@ -450,4 +454,159 @@ void main() {
       expect(FileThumbnail.cachedBytesFor(vidEntry), isNotNull);
     },
   );
+
+  group('video players', () {
+    late FakeVideoPlatform platform;
+    late _SpyStorageGateway gateway;
+
+    setUp(() {
+      platform = FakeVideoPlatform.install();
+      gateway = _SpyStorageGateway()..thumbnailResult = _tinyPng;
+    });
+
+    FileEntry clip(int n) => _makeEntry(
+      id: 'clip_$n',
+      uri: 'content://media/external/video/media/$n',
+      name: 'clip_$n.mp4',
+      extension: 'mp4',
+      category: FileCategory.videos,
+      previewCapability: PreviewCapability.video,
+    );
+
+    Future<void> show(
+      WidgetTester tester,
+      FileEntry file, {
+      bool active = true,
+      bool tabActive = true,
+    }) => tester.pumpWidget(
+      MaterialApp(
+        theme: WTheme.light(),
+        home: Scaffold(
+          body: AppTabVisibility(
+            isActive: tabActive,
+            child: FilePreviewSurface(
+              file: file,
+              gateway: gateway,
+              isActive: active,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    /// Past the settle delay, and through every pending platform reply.
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Finder playing() => find.byTooltip('Play');
+
+    testWidgets('never overlap when swiping through several videos', (
+      tester,
+    ) async {
+      platform.releaseDelay = const Duration(milliseconds: 250);
+      for (var n = 0; n < 5; n++) {
+        await show(tester, clip(n));
+        // Long enough to start opening, shorter than a release.
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+      await settle(tester);
+
+      expect(platform.mostAlive, 1);
+      expect(platform.alive, hasLength(1));
+      expect(platform.openedUris.last, endsWith('/4'));
+      expect(playing(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+      expect(platform.alive, isEmpty);
+    });
+
+    testWidgets('a card left while opening plays when it returns', (
+      tester,
+    ) async {
+      platform.holdOpening = true;
+      await show(tester, clip(1));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(platform.alive, hasLength(1));
+
+      await show(tester, clip(1), active: false);
+      await settle(tester);
+      expect(platform.alive, isEmpty);
+
+      platform.holdOpening = false;
+      await show(tester, clip(1));
+      await settle(tester);
+      expect(platform.alive, hasLength(1));
+      expect(playing(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+    });
+
+    testWidgets('a hidden tab releases it and reopens at the same place', (
+      tester,
+    ) async {
+      await show(tester, clip(1));
+      await settle(tester);
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(
+        const Duration(seconds: 7).inMilliseconds.toDouble(),
+      );
+      await settle(tester);
+
+      await show(tester, clip(1), tabActive: false);
+      await settle(tester);
+      expect(platform.alive, isEmpty);
+
+      await show(tester, clip(1));
+      await settle(tester);
+      expect(platform.alive, hasLength(1));
+      expect(platform.positions[platform.alive.single], 7000);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+    });
+
+    testWidgets('leaving the app releases it, coming back reopens it', (
+      tester,
+    ) async {
+      await show(tester, clip(1));
+      await settle(tester);
+      final binding = tester.binding;
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await settle(tester);
+      expect(platform.alive, hasLength(1), reason: 'still on screen');
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await settle(tester);
+      expect(platform.alive, isEmpty);
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(platform.alive, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+    });
+
+    testWidgets('a video that cannot open shows it once, and the next plays', (
+      tester,
+    ) async {
+      platform.failToCreate = true;
+      await show(tester, clip(1));
+      await settle(tester);
+      expect(find.byIcon(Symbols.play_arrow_rounded), findsOneWidget);
+      expect(playing(), findsNothing);
+
+      platform.failToCreate = false;
+      await show(tester, clip(2));
+      await settle(tester);
+      expect(playing(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester);
+    });
+  });
 }

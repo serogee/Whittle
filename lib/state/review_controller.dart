@@ -17,13 +17,35 @@ class ReviewController extends ChangeNotifier {
     required this.db,
     required this.engine,
     ReviewMode initialMode = ReviewMode.grid,
-  }) : mode = initialMode;
+    Set<String>? setAside,
+  }) : mode = initialMode,
+       setAside = setAside ?? {};
 
   final String sessionId;
   final WhittleDatabase db;
   final SessionEngine engine;
 
-  CleanupSession? session;
+  /// Ids of files skipped in Final Review because their change failed. They
+  /// stay out of sight for this visit only: the set is never saved, so the
+  /// next time the session is opened they are back.
+  final Set<String> setAside;
+
+  /// The session as the review shows it: files whose change was already
+  /// applied are left out, so a finished file never comes back for another
+  /// decision, and so are the ones in [setAside]. Final Review and the
+  /// summaries still read every item.
+  CleanupSession? get session => _session;
+  CleanupSession? _session;
+  set session(CleanupSession? next) =>
+      _session = next == null ? null : _onlyVisible(next);
+
+  CleanupSession _onlyVisible(CleanupSession s) {
+    bool visible(SessionItem i) => !i.applied && !setAside.contains(i.itemId);
+    return s.items.every(visible)
+        ? s
+        : s.copyWith(items: s.items.where(visible).toList());
+  }
+
   bool loading = true;
   ReviewMode mode;
 
@@ -72,20 +94,39 @@ class ReviewController extends ChangeNotifier {
     var loaded = await db.loadSession(sessionId);
     if (loaded != null) loaded = await engine.reconcileOnResume(loaded);
     session = loaded;
-    if (loaded != null && loaded.items.isNotEmpty) {
-      currentIndex = loaded.currentIndex.clamp(0, loaded.items.length - 1);
+    if (loaded != null && length > 0) {
+      // The saved position counted files that may have been applied since, so
+      // it only holds while nothing has been left out.
+      currentIndex = length == loaded.items.length
+          ? loaded.currentIndex.clamp(0, length - 1)
+          : _firstUndecided;
     }
     loading = false;
   });
 
-  /// Re-reads the session (after Final Review changed it).
+  int get _firstUndecided {
+    final i =
+        session?.items.indexWhere((i) => i.decision == DecisionType.unmarked) ??
+        -1;
+    return i < 0 ? 0 : i;
+  }
+
+  /// Re-reads the session (after Final Review changed it). When files were
+  /// applied or removed there, review continues at the first undecided file.
   Future<void> reload() => _run(() async {
+    final before = length;
     final loaded = await db.loadSession(sessionId);
-    if (loaded != null) {
-      session = loaded;
-      if (loaded.items.isNotEmpty) {
-        currentIndex = currentIndex.clamp(0, loaded.items.length - 1);
-      }
+    if (loaded == null) return;
+    session = loaded;
+    if (length == 0) {
+      currentIndex = 0;
+      focusIndex = null;
+    } else if (length != before) {
+      currentIndex = _firstUndecided;
+      focusIndex = null;
+      session = await engine.setCurrentIndex(session!, currentIndex);
+    } else {
+      currentIndex = currentIndex.clamp(0, length - 1);
     }
   });
 
@@ -181,9 +222,16 @@ class ReviewController extends ChangeNotifier {
     final s = session;
     if (s == null || s.activeUndoCount == 0) return;
     final res = await engine.undo(s);
+    // The engine's index counts applied files; the review's does not.
+    final full = res.affectedIndex;
+    final itemId = full != null && full < res.session.items.length
+        ? res.session.items[full].itemId
+        : null;
+    // Undo never changes a file that can't be seen.
+    setAside.remove(itemId);
     session = res.session;
-    final idx = res.affectedIndex;
-    if (idx != null) {
+    final idx = session!.items.indexWhere((i) => i.itemId == itemId);
+    if (idx >= 0) {
       focusIndex = idx;
       currentIndex = idx;
     }

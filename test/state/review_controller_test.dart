@@ -83,4 +83,97 @@ void main() {
     await controller.undo();
     expect(controller.discardCount, 1);
   });
+
+  group('files already applied', () {
+    Future<List<String>> applyFirstTwo() async {
+      final ids = controller.session!.items.map((i) => i.itemId).toList();
+      for (final id in ids.take(2)) {
+        await db.updateItemExecution(
+          itemId: id,
+          status: ExecutionStatus.succeeded,
+          applied: true,
+          retireUndo: true,
+        );
+      }
+      return ids;
+    }
+
+    test('leave the review and it continues at the first undecided', () async {
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.keep);
+      await controller.decide(DecisionType.keep);
+      await controller.decide(DecisionType.discard);
+      final ids = await applyFirstTwo();
+      await controller.reload();
+
+      expect(controller.session!.items.map((i) => i.itemId), ids.skip(2));
+      expect(controller.currentItem!.itemId, ids[3]);
+      expect(controller.reviewedCount, 1);
+
+      final reopened = ReviewController(
+        sessionId: 's',
+        db: db,
+        engine: controller.engine,
+      );
+      await reopened.load();
+      expect(reopened.length, 4);
+      expect(reopened.currentItem!.itemId, ids[3]);
+      reopened.dispose();
+    });
+
+    test('decisions and undo still hit the right file', () async {
+      final ids = await applyFirstTwo();
+      await controller.reload();
+      await controller.openCardsAt(1);
+      await controller.decide(DecisionType.discard);
+      var stored = (await db.loadSession('s'))!;
+      expect(stored.items[3].decision, DecisionType.discard);
+
+      await controller.undo();
+      stored = (await db.loadSession('s'))!;
+      expect(stored.items[3].decision, DecisionType.unmarked);
+      expect(controller.currentItem!.itemId, ids[3]);
+    });
+
+    test('files set aside are hidden for this visit only', () async {
+      await controller.openCardsAt(1);
+      await controller.decide(DecisionType.discard);
+      final ids = controller.session!.items.map((i) => i.itemId).toList();
+      await controller.engine.unmarkItems(controller.session!, [ids[1]]);
+      controller.setAside.add(ids[1]);
+      await controller.reload();
+      expect(
+        controller.session!.items.map((i) => i.itemId),
+        isNot(contains(ids[1])),
+      );
+
+      final nextVisit = ReviewController(
+        sessionId: 's',
+        db: db,
+        engine: controller.engine,
+      );
+      await nextVisit.load();
+      expect(nextVisit.length, ids.length);
+      nextVisit.dispose();
+
+      // Undo reaches the hidden file, so it has to come back into view.
+      await controller.undo();
+      expect(controller.length, ids.length);
+      expect(controller.currentItem!.itemId, ids[1]);
+      expect(controller.setAside, isEmpty);
+    });
+
+    test('the engine refuses to re-decide one', () async {
+      await applyFirstTwo();
+      final full = (await db.loadSession('s'))!;
+      await controller.engine.applyIndividualAction(
+        session: full,
+        itemIndex: 0,
+        decision: DecisionType.discard,
+      );
+      final stored = (await db.loadSession('s'))!;
+      expect(stored.items[0].decision, DecisionType.unmarked);
+      expect(stored.activeUndoCount, 0);
+    });
+  });
 }

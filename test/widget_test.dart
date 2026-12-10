@@ -325,11 +325,15 @@ void main() {
         await settle();
       }
     }
-    for (var i = 0; i < 30 && find.text('Done').evaluate().isEmpty; i++) {
+    final result = find.textContaining('sorted');
+    for (var i = 0; i < 30 && result.evaluate().isEmpty; i++) {
       await settle();
     }
-    expect(find.text('Done'), findsOneWidget);
-    expect(find.textContaining('sorted'), findsOneWidget);
+    expect(result, findsOneWidget);
+    // The third file never got a choice, so the session isn't over.
+    expect(find.text('Keep reviewing (1 left)'), findsOneWidget);
+    expect(find.text('Finish session'), findsOneWidget);
+    expect(find.text('Done'), findsNothing);
 
     // Let the library index finish its post-apply update before closing.
     var indexSettled = false;

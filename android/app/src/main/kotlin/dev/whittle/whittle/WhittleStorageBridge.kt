@@ -32,6 +32,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -53,11 +54,16 @@ class WhittleStorageBridge(
         private const val MEDIASTORE_IMAGES_URI = "whittle://mediastore/images"
         private const val MEDIASTORE_VIDEOS_URI = "whittle://mediastore/videos"
         private const val MEDIASTORE_AUDIO_URI = "whittle://mediastore/audio"
+        private const val THUMBNAIL_THREADS = 4
     }
 
     private val channel = MethodChannel(messenger, CHANNEL)
     private val executor = Executors.newCachedThreadPool()
     private val metricsExecutor = Executors.newSingleThreadExecutor()
+
+    // Decoding is memory-heavy (a single 4K video frame is ~33 MB), so a grid
+    // of thumbnails must queue instead of decoding all at once.
+    private val thumbnailExecutor = Executors.newFixedThreadPool(THUMBNAIL_THREADS)
     private val metricsRequestSeq = AtomicLong(0)
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -84,6 +90,7 @@ class WhittleStorageBridge(
         channel.setMethodCallHandler(null)
         metricsRequestSeq.incrementAndGet()
         metricsExecutor.shutdownNow()
+        thumbnailExecutor.shutdownNow()
         executor.shutdownNow()
     }
 
@@ -117,7 +124,9 @@ class WhittleStorageBridge(
                 val isVideo = call.argument<Boolean>("isVideo") ?: false
                 val maxW = call.argument<Int>("maxWidth") ?: 360
                 val maxH = call.argument<Int>("maxHeight") ?: 360
-                runAsync(result) { loadThumbnail(uriStr, isVideo, maxW, maxH) }
+                runAsync(result, thumbnailExecutor) {
+                    loadThumbnail(uriStr, isVideo, maxW, maxH)
+                }
             }
             "getFileMetadata" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
@@ -227,14 +236,23 @@ class WhittleStorageBridge(
         }
     }
 
-    private fun runAsync(result: MethodChannel.Result, block: () -> Any?) {
-        executor.execute {
+    private fun runAsync(
+        result: MethodChannel.Result,
+        on: ExecutorService = executor,
+        block: () -> Any?
+    ) {
+        on.execute {
             try {
                 val value = block()
                 mainHandler.post { result.success(value) }
             } catch (e: Exception) {
                 mainHandler.post {
                     result.error("WHITTLE_IO", e.message ?: "Storage error", null)
+                }
+            } catch (_: OutOfMemoryError) {
+                // An Error escaping a worker thread would close the whole app.
+                mainHandler.post {
+                    result.error("WHITTLE_IO", "Not enough memory to read this file", null)
                 }
             }
         }
@@ -1281,7 +1299,7 @@ class WhittleStorageBridge(
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(file.absolutePath)
-                        val frame = retriever.getFrameAtTime(0)
+                        val frame = videoFrame(retriever, maxW, maxH)
                         if (frame != null) {
                             return compressBitmap(scaleBitmap(frame, maxW, maxH))
                         }
@@ -1317,7 +1335,7 @@ class WhittleStorageBridge(
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(activity, uri)
-                    val frame = retriever.getFrameAtTime(0)
+                    val frame = videoFrame(retriever, maxW, maxH)
                     if (frame != null) {
                         val scaled = scaleBitmap(frame, maxW, maxH)
                         return compressBitmap(scaled)
@@ -1347,8 +1365,23 @@ class WhittleStorageBridge(
             compressBitmap(scaleBitmap(bmp, maxW, maxH))
         } catch (_: Exception) {
             null
+        } catch (_: OutOfMemoryError) {
+            null
         }
     }
+
+    /** First frame, scaled while decoding where Android supports it. */
+    private fun videoFrame(retriever: MediaMetadataRetriever, maxW: Int, maxH: Int): Bitmap? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(
+                0,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxW,
+                maxH
+            )
+        } else {
+            retriever.getFrameAtTime(0)
+        }
 
     @RequiresApi(Build.VERSION_CODES.P)
     private object Api28ImageDecoder {
