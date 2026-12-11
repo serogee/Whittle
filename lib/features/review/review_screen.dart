@@ -975,7 +975,7 @@ class _Pill extends StatelessWidget {
       decoration: BoxDecoration(color: color, borderRadius: WRadius.smAll),
       child: Text(
         text,
-        maxLines: 1,
+        maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: WType.figures(WType.caption).copyWith(color: onColor),
       ),
