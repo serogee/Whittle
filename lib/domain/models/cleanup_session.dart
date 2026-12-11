@@ -383,6 +383,7 @@ class SessionItem {
     this.conflictResolution,
     this.applied = false,
     this.skipped = false,
+    this.decidedAt,
   });
 
   final String itemId;
@@ -401,6 +402,10 @@ class SessionItem {
   /// Skipped while reviewing: seen, and left for later. Marking the file
   /// clears it.
   final bool skipped;
+
+  /// When the current mark was made. Null when that is not known: a mark from
+  /// an older version, or one that Undo brought back.
+  final DateTime? decidedAt;
 
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
 
@@ -423,6 +428,7 @@ class SessionItem {
     String? conflictResolution,
     bool? applied,
     bool? skipped,
+    DateTime? decidedAt,
   }) {
     return SessionItem(
       itemId: itemId ?? this.itemId,
@@ -444,6 +450,7 @@ class SessionItem {
       conflictResolution: conflictResolution ?? this.conflictResolution,
       applied: applied ?? this.applied,
       skipped: skipped ?? this.skipped,
+      decidedAt: decidedAt ?? this.decidedAt,
     );
   }
 }

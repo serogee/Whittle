@@ -6,6 +6,7 @@ import 'package:whittle/data/storage_gateway.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
+import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/features/review/final_review_screen.dart';
 import 'package:whittle/state/review_controller.dart';
 import 'package:whittle/state/whittle_app_state.dart';
@@ -119,14 +120,8 @@ void main() {
     description: 'button "$label"',
   );
 
-  Future<void> apply(WidgetTester tester) async {
-    final cta = find.byWidgetPredicate(
-      (w) =>
-          w is WButton &&
-          (w.label.startsWith('Free ') || w.label.startsWith('Apply ')),
-    );
-    await waitFor(tester, cta);
-    tester.widget<WButton>(cta.first).onPressed!();
+  /// Waits for the result, and agrees to every question on the way.
+  Future<void> applied(WidgetTester tester) async {
     for (var i = 0; i < 40; i++) {
       await settle(tester);
       if (find.textContaining('sorted').evaluate().isNotEmpty) return;
@@ -135,6 +130,17 @@ void main() {
       }
     }
     fail('apply did not finish');
+  }
+
+  Future<void> apply(WidgetTester tester) async {
+    final cta = find.byWidgetPredicate(
+      (w) =>
+          w is WButton &&
+          (w.label.startsWith('Free ') || w.label.startsWith('Apply ')),
+    );
+    await waitFor(tester, cta);
+    tester.widget<WButton>(cta.first).onPressed!();
+    await applied(tester);
   }
 
   Future<CleanupSession?> stored(WidgetTester tester) async =>
@@ -298,18 +304,13 @@ void main() {
     await open(tester, total: 5, discards: 3, refuse: false);
     await keepElsewhere(tester, 2);
     await pressApply(tester);
-    await waitFor(
-      tester,
-      find.text('2 of these are marked Keep in another cleanup'),
+    await waitFor(tester, find.text('2 of these are kept elsewhere'));
+    expect(
+      find.text('Marked Keep in Other, not applied yet'),
+      findsNWidgets(2),
     );
     await press(tester, 'Leave them out');
-    for (var i = 0; i < 40; i++) {
-      await settle(tester);
-      if (find.textContaining('sorted').evaluate().isNotEmpty) break;
-      if (find.text('Delete them for good').evaluate().isNotEmpty) {
-        await press(tester, 'Delete them for good');
-      }
-    }
+    await applied(tester);
     final items = (await stored(tester))!.items;
     expect(
       [for (final i in items) i.applied],
@@ -321,6 +322,87 @@ void main() {
         expect(await File(i.file.uri).exists(), isTrue);
       }
     });
+    await close(tester);
+  });
+
+  /// Another cleanup keeps the first [count] files of this one, applies that,
+  /// and is finished, so only the saved Keeps are left of it.
+  Future<void> keepAndFinishElsewhere(WidgetTester tester, int count) async {
+    await keepElsewhere(tester, count);
+    await tester.runAsync(() async {
+      final other = (await db.loadAllSessions()).firstWhere(
+        (s) => s.id != sessionId,
+      );
+      await appState.sessionEngine.applyChanges(
+        session: other,
+        deletionPreference: DeletionPreference.trashWhenAvailable,
+        confirmedPermanentFallbackIds: const {},
+      );
+      await appState.finishSession(other.id);
+    });
+  }
+
+  testWidgets('a file that was kept for good asks before it is discarded', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    await keepAndFinishElsewhere(tester, 1);
+    await pressApply(tester);
+    await waitFor(tester, find.text('1 of these is kept elsewhere'));
+    expect(
+      find.text('Kept on ${formatShortDate(DateTime.now())}'),
+      findsOneWidget,
+    );
+    await press(tester, 'Leave it out');
+    await applied(tester);
+    final items = (await stored(tester))!.items;
+    expect([for (final i in items) i.applied], [false, true, true]);
+    await tester.runAsync(
+      () async => expect(await File(items.first.file.uri).exists(), isTrue),
+    );
+    await close(tester);
+  });
+
+  testWidgets('a discard marked after the file was kept does not ask', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    await keepAndFinishElsewhere(tester, 1);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final session = (await db.loadSession(sessionId))!;
+      await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+        session: session,
+        itemId: session.items.first.itemId,
+        newDecision: DecisionType.discard,
+      );
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester);
+    await apply(tester);
+    final items = (await stored(tester))!.items;
+    expect([for (final i in items) i.applied], [true, true, true]);
+    await close(tester);
+  });
+
+  testWidgets('a file edited after it was kept does not ask', (tester) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    await keepAndFinishElsewhere(tester, 1);
+    await tester.runAsync(() async {
+      final item = (await db.loadSession(sessionId))!.items.first;
+      await db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.pending,
+        refreshedFile: item.file.copyWith(
+          modifiedAt: DateTime.now().add(const Duration(seconds: 2)),
+        ),
+      );
+    });
+    final kept = await tester.runAsync(() async {
+      final items = (await db.loadSession(sessionId))!.items;
+      return db.keptTimes([for (final i in items) i.file]);
+    });
+    expect(kept, isEmpty);
     await close(tester);
   });
 }

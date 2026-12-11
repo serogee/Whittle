@@ -12,6 +12,9 @@ import 'review_screen.dart';
 
 enum _Phase { review, applying, done }
 
+/// A file in a question, and what the user should know about it.
+typedef _NotedFile = ({SessionItem item, String note});
+
 /// What a session still holds, which decides the buttons offered.
 class _Left {
   _Left.of(CleanupSession s, Set<String> setAside)
@@ -160,16 +163,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     if (keptElsewhere.isNotEmpty) {
       final n = keptElsewhere.length;
       final onlyDiscards = keptElsewhere.every(
-        (i) => i.decision == DecisionType.discard,
+        (k) => k.item.decision == DecisionType.discard,
       );
       final leaveOut = await _confirm(
-        title:
-            '$n of these ${n == 1 ? 'is' : 'are'} marked Keep in another '
-            'cleanup',
-        body: [
-          ...keptElsewhere.take(4).map((i) => '- ${i.file.name}'),
-          if (n > 4) '- and ${n - 4} more',
-        ].join('\n'),
+        title: '$n of these ${n == 1 ? 'is' : 'are'} kept elsewhere',
+        body: n > 4 ? 'And ${n - 4} more' : null,
+        files: keptElsewhere.take(4).toList(),
         confirm: 'Leave ${n == 1 ? 'it' : 'them'} out',
         cancel:
             '${onlyDiscards ? 'Discard' : 'Change'} '
@@ -177,8 +176,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       );
       if (leaveOut == null || !mounted) return;
       if (leaveOut) {
-        await _skip(keptElsewhere);
-        final left = keptElsewhere.map((i) => i.itemId).toSet();
+        await _skip([for (final k in keptElsewhere) k.item]);
+        final left = {for (final k in keptElsewhere) k.item.itemId};
         ready.removeWhere((i) => left.contains(i.itemId));
         if (ready.isEmpty || !mounted) return;
       }
@@ -261,34 +260,71 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
-  /// Files about to be deleted or moved that another cleanup wants to keep.
-  Future<List<SessionItem>> _keptElsewhere(List<SessionItem> ready) async {
+  /// Files about to be deleted or moved that are kept in another cleanup, with
+  /// what is known about that. A file marked after it was kept is left alone:
+  /// the mark is the latest choice.
+  Future<List<_NotedFile>> _keptElsewhere(List<SessionItem> ready) async {
     final changes = [
       for (final i in ready)
         if (i.decision != DecisionType.keep) i,
     ];
     if (changes.isEmpty) return const [];
-    final kept = await _state.db.keptFileKeysOutside(widget.sessionId);
+    final db = _state.db;
+    final waiting = await db.waitingKeepsOutside(widget.sessionId);
+    final kept = await db.keptTimes([for (final i in changes) i.file]);
+
+    String? noteFor(SessionItem i) {
+      for (final key in i.file.reviewKeys) {
+        final title = waiting[key];
+        if (title != null) return 'Marked Keep in $title, not applied yet';
+      }
+      final at = kept[i.file.uri];
+      final decided = i.decidedAt;
+      if (at == null || (decided != null && decided.isAfter(at))) return null;
+      return 'Kept on ${formatShortDate(at)}';
+    }
+
     return [
       for (final i in changes)
-        if (i.file.reviewKeys.any(kept.contains)) i,
+        if (noteFor(i) case final note?) (item: i, note: note),
     ];
   }
 
   Future<bool?> _confirm({
     required String title,
-    required String body,
     required String confirm,
+    String? body,
+    List<_NotedFile> files = const [],
     String cancel = 'Go back',
     bool destructive = false,
   }) {
     return showWBottomSheet<bool>(
       context: context,
       title: title,
-      scrollable: false,
-      builder: (ctx) => Text(
-        body,
-        style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+      scrollable: files.isNotEmpty,
+      builder: (ctx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final f in files)
+            WListRow(
+              leading: WRowThumbnail(
+                child: FileThumbnail(
+                  entry: f.item.file,
+                  gateway: _state.gateway,
+                  size: WSize.leading,
+                  borderRadius: 0,
+                ),
+              ),
+              title: f.item.file.name,
+              subtitle: f.note,
+            ),
+          if (body != null)
+            Text(
+              body,
+              style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+            ),
+        ],
       ),
       footer: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
