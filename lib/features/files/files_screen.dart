@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:path/path.dart' as p;
 
 import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
@@ -1118,6 +1119,18 @@ class _FilesScreenState extends State<FilesScreen>
     final name = await _askName(context, 'Rename', entry.name);
     if (name == null || name == entry.name) return;
     final res = await state.gateway.renameEntry(entry, name);
+    if (res.isSuccess) {
+      // A search can list files from other folders than the one of the tab. A
+      // folder the user added has no path to tell which, so the name alone
+      // could find another file there.
+      final byPath = !entry.uri.startsWith('content://');
+      await state.followMoves({
+        entry: (
+          uri: res.resultUri,
+          name: byPath ? res.resultName ?? name : null,
+        ),
+      }, folder: byPath ? p.dirname(entry.uri) : tab.currentUri);
+    }
     state.clearTabSelection(state.activeTabIndex);
     state.invalidateFolderMetrics(tab.currentUri);
     await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
@@ -1174,22 +1187,29 @@ class _FilesScreenState extends State<FilesScreen>
         .where((e) => !e.isDirectory)
         .toList();
     var done = 0;
+    final moved = <FileEntry, ({String? uri, String? name})>{};
     ConflictStrategy? forAll;
     for (final entry in entries) {
       Future<FileOperationResult> run(ConflictStrategy s) => isMove
           ? state.gateway.moveEntry(entry, dest, conflict: s)
           : state.gateway.copyEntry(entry, dest, conflict: s);
-      var res = await run(forAll ?? ConflictStrategy.ask);
+      var strategy = forAll ?? ConflictStrategy.ask;
+      var res = await run(strategy);
       if (res.outcome == FileOpOutcome.nameConflict && context.mounted) {
         final choice = await _askConflict(context, entry.name);
         if (choice == null) break;
         if (choice.applyToAll) forAll = choice.strategy;
-        if (choice.strategy != ConflictStrategy.skip) {
-          res = await run(choice.strategy);
-        }
+        strategy = choice.strategy;
+        if (strategy != ConflictStrategy.skip) res = await run(strategy);
       }
-      if (res.isSuccess) done++;
+      if (!res.isSuccess) continue;
+      done++;
+      // With "skip", success can also mean that the file stayed.
+      if (isMove && strategy != ConflictStrategy.skip) {
+        moved[entry] = (uri: res.resultUri, name: res.resultName);
+      }
     }
+    await state.followMoves(moved, folder: dest);
 
     state.clearTabSelection(state.activeTabIndex);
     state.invalidateFolderMetrics(source.currentUri);

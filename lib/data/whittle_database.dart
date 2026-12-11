@@ -1873,13 +1873,10 @@ class WhittleDatabase implements FileHashCache {
     'item_id': item.itemId,
     'session_id': item.sessionId,
     'order_index': item.orderIndex,
-    'file_json': jsonEncode(item.file.toJson()),
-    'size_bytes': item.file.sizeBytes < 0 ? 0 : item.file.sizeBytes,
+    ..._fileColumns(item.file, item.copies),
     'decision': DecisionType.unmarked.name,
     'execution_status': ExecutionStatus.pending.name,
     'applied': 0,
-    if (item.copies.isNotEmpty)
-      'copies_json': jsonEncode([for (final f in item.copies) f.toJson()]),
   };
 
   SessionItem _rowToSessionItem(Map<String, Object?> row) {
@@ -1907,15 +1904,25 @@ class WhittleDatabase implements FileHashCache {
       skipped: (row['skipped'] as int? ?? 0) == 1,
       decidedAt: time('decided_at'),
       addedAt: time('added_at'),
-      copies: switch (row['copies_json']) {
-        final String json => [
-          for (final f in jsonDecode(json) as List<dynamic>)
-            FileEntry.fromJson(f as Map<String, dynamic>),
-        ],
-        _ => const [],
-      },
+      copies: _decodeCopies(row['copies_json']),
     );
   }
+
+  static List<FileEntry> _decodeCopies(Object? json) => [
+    if (json is String)
+      for (final f in jsonDecode(json) as List<dynamic>)
+        FileEntry.fromJson(f as Map<String, dynamic>),
+  ];
+
+  static Map<String, Object?> _fileColumns(
+    FileEntry file,
+    List<FileEntry> copies,
+  ) => {
+    'file_json': jsonEncode(file.toJson()),
+    'size_bytes': file.sizeBytes < 0 ? 0 : file.sizeBytes,
+    if (copies.isNotEmpty)
+      'copies_json': jsonEncode([for (final f in copies) f.toJson()]),
+  };
 
   /// Execution fields to write when an item's decision changes. An item whose
   /// last apply had an uncertain outcome keeps `needsInspection` (and its
@@ -2233,6 +2240,130 @@ class WhittleDatabase implements FileHashCache {
         where: 'id = ?',
         whereArgs: [sessionId],
       );
+    });
+  }
+
+  /// Points cleanups that are not applied yet, the saved copies of duplicates,
+  /// and Keeps at files that were renamed or moved. The same file can be saved
+  /// in another form, by the media library for example, so [resolve] says what
+  /// each saved one becomes.
+  Future<void> followFiles(
+    List<MovedFile> moves, {
+    required Future<FileEntry> Function(FileEntry saved, MovedFile move)
+    resolve,
+  }) async {
+    final byKey = {
+      for (final m in moves)
+        for (final key in {m.from.uri, ...m.from.reviewKeys}) key: m,
+    };
+    if (byKey.isEmpty) return;
+    final db = await database;
+    final rows = await db.query(
+      'session_items',
+      columns: ['item_id', 'file_json', 'copies_json'],
+      where: 'applied = 0',
+    );
+    final hits = await _itemsWithFiles(rows, byKey.keys.toSet());
+
+    Future<FileEntry> follow(FileEntry f) async {
+      final move =
+          byKey[f.uri] ??
+          f.reviewKeys.map((k) => byKey[k]).nonNulls.firstOrNull;
+      return move == null ? f : await resolve(f, move);
+    }
+
+    final values = {
+      for (final hit in hits)
+        hit.id: _fileColumns(await follow(hit.file), [
+          for (final f in hit.copies) await follow(f),
+        ]),
+    };
+    final kept = await keptTimes([for (final m in moves) m.from]);
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      values.forEach(
+        (id, row) => batch.update(
+          'session_items',
+          row,
+          where: 'item_id = ?',
+          whereArgs: [id],
+        ),
+      );
+      for (final m in moves) {
+        for (final key in m.from.reviewKeys) {
+          batch.delete(
+            'applied_reviewed_files',
+            where: 'file_key = ?',
+            whereArgs: [key],
+          );
+        }
+      }
+      for (final m in moves) {
+        final at = kept[m.from.uri];
+        if (at == null) continue;
+        // A moved file can carry the time of the move. It is still the one
+        // that was kept.
+        final changed = m.to.modifiedAt;
+        for (final key in m.to.reviewKeys) {
+          batch.insert('applied_reviewed_files', {
+            'file_key': key,
+            'applied_at':
+                (changed.isAfter(at) ? changed : at).millisecondsSinceEpoch,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// The [rows] of session items with a file or a saved copy in [keys]. On its
+  /// own, so that only [keys] is sent along to the other isolate.
+  static Future<List<({String id, FileEntry file, List<FileEntry> copies})>>
+  _itemsWithFiles(List<Map<String, Object?>> rows, Set<String> keys) =>
+      _offUiThread(rows, (rows) {
+        bool moved(FileEntry f) =>
+            keys.contains(f.uri) || f.reviewKeys.any(keys.contains);
+        return [
+          for (final r in rows)
+            if ((
+                  id: r['item_id']! as String,
+                  file: _decodeFiles([r['file_json']! as String]).single,
+                  copies: _decodeCopies(r['copies_json']),
+                )
+                case final hit when moved(hit.file) || hit.copies.any(moved))
+              hit,
+        ];
+      });
+
+  /// The same for the index of the library.
+  Future<void> followLibraryFiles(
+    List<MovedFile> moves, {
+    required String storageRoot,
+  }) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final last = await txn.rawQuery(
+        'SELECT COALESCE(MAX(scan_id), 0) AS id FROM library_files',
+      );
+      final scanId = (last.first['id']! as num).toInt();
+      for (var i = 0; i < moves.length; i += _maxIn) {
+        final some = moves.sublist(i, min(i + _maxIn, moves.length));
+        final indexed = <FileEntry>[];
+        for (final m in some) {
+          final gone = await txn.delete(
+            'library_files',
+            where: 'uri = ? OR physical_key = ?',
+            whereArgs: [m.from.uri, _physicalKey(m.from)],
+          );
+          if (gone > 0) indexed.add(m.to);
+        }
+        if (indexed.isEmpty) continue;
+        await _saveLibraryRows(
+          txn,
+          _libraryRows(indexed, scanId, storageRoot),
+          scanId,
+        );
+      }
     });
   }
 

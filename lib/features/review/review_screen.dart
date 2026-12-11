@@ -194,6 +194,8 @@ class _ReviewScreenState extends State<ReviewScreen>
     if (_appResumed && _isRouteVisible && _tabActive) {
       _lastInteraction = DateTime.now();
       _idlePaused = false;
+      // Files can be deleted in another app meanwhile.
+      _controller?.dropMissing();
     }
     _syncActiveTimer();
   }
@@ -206,7 +208,11 @@ class _ReviewScreenState extends State<ReviewScreen>
     _inShell = AppShellScope.maybeOf(context) != null;
     if (_controller != null) {
       if (wasActive && !_tabActive) _refreshCounts();
-      if (!wasActive && _tabActive) _controller!.refresh();
+      if (!wasActive && _tabActive) {
+        _controller!.refresh().then((_) {
+          if (mounted) _controller?.dropMissing();
+        });
+      }
       if (_tabActive && _isRouteVisible && _appResumed) {
         _lastInteraction ??= DateTime.now();
       }

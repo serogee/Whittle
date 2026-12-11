@@ -214,6 +214,15 @@ void main() {
       expect((await db.loadSession('s'))!.items, hasLength(4));
     });
 
+    test('asking again while a check runs waits for that one', () async {
+      final first = controller.dropMissing();
+      expect(controller.dropMissing(), same(first));
+      await first;
+      gateway.missing.add(controller.session!.items[1].file.name);
+      await controller.dropMissing();
+      expect(controller.totalCount, 5);
+    });
+
     test('the next file takes the place of a missing current one', () async {
       final items = controller.session!.items;
       await controller.openCardsAt(2);

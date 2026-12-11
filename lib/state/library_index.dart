@@ -125,6 +125,26 @@ class LibraryIndex extends ChangeNotifier {
     });
   }
 
+  /// Files were renamed or moved with Whittle, so they keep their place.
+  ///
+  /// Runs unawaited, so it never throws.
+  Future<void> followFiles(List<MovedFile> moves) {
+    if (_inFlight != null) {
+      _removedDuringScan.addAll([for (final m in moves) m.from.uri]);
+    }
+    return _pendingUpdate = _pendingUpdate.then((_) async {
+      try {
+        await db.followLibraryFiles(
+          moves,
+          storageRoot: gateway().internalStorageRoot,
+        );
+        await _filesChanged();
+      } catch (e) {
+        debugPrint('LibraryIndex.followFiles: $e');
+      }
+    });
+  }
+
   /// Marks or kept files changed, so the suggestions are counted again.
   ///
   /// Runs unawaited, so it never throws.

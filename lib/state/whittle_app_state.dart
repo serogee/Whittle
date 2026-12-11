@@ -1598,8 +1598,11 @@ class WhittleAppState extends ChangeNotifier {
 
   /// After an apply: refresh session cards, history totals, and drop removed
   /// or moved files from the index and from other cleanups, so nothing offers
-  /// them again.
-  Future<void> afterApply(CleanupSession session) async {
+  /// them again. Where another cleanup marked a moved file, the mark follows.
+  Future<void> afterApply(
+    CleanupSession session, {
+    List<ItemApplyOutcome> outcomes = const [],
+  }) async {
     invalidateFolderMetrics();
     final gone = [
       for (final i in session.items)
@@ -1620,6 +1623,116 @@ class WhittleAppState extends ChangeNotifier {
     await refreshSessions();
     await refreshHistorySummary();
     unawaited(libraryIndex.removeUris([for (final f in gone) f.uri]));
+
+    final itemsById = {for (final i in session.items) i.itemId: i};
+    final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
+    for (final o in outcomes) {
+      final item = itemsById[o.itemId];
+      if (o.movedTo case final to? when item?.destinationUri != null) {
+        (moved[item!.destinationUri!] ??= {})[item.file] = to;
+      }
+    }
+    for (final MapEntry(key: folder, value: files) in moved.entries) {
+      await followMoves(files, folder: folder);
+    }
+  }
+
+  /// Whittle renamed or moved these files, and [folder] is where they are now.
+  /// Cleanups, Keeps and the library index follow them.
+  Future<void> followMoves(
+    Map<FileEntry, ({String? uri, String? name})> files, {
+    required String folder,
+  }) async {
+    if (files.isEmpty) return;
+    try {
+      final there = await _gateway.listDirectory(
+        folder,
+        recursive: false,
+        excludeProtected: false,
+      );
+      final byUri = {for (final f in there) f.uri: f};
+      final byName = {for (final f in there) f.name: f};
+      final moves = <MovedFile>[];
+      for (final MapEntry(key: from, value: result) in files.entries) {
+        final to = byUri[result.uri] ?? byName[result.name];
+        if (to == null || to.isDirectory != from.isDirectory) continue;
+        if (from.isDirectory) {
+          moves.addAll(await _filesInside(from, to));
+        } else if (to.sizeBytes == from.sizeBytes) {
+          moves.add((from: from, to: to));
+        }
+      }
+      if (moves.isEmpty) return;
+      await db.followFiles(moves, resolve: _nowAt);
+      unawaited(libraryIndex.followFiles(moves));
+      await refreshSessions();
+    } catch (e) {
+      // The files did move. What still points at the old place says so later.
+      debugPrint('followMoves: $e');
+    }
+  }
+
+  static bool _sameDate(FileEntry a, FileEntry b) =>
+      a.modifiedAt.difference(b.modifiedAt).abs() <= const Duration(seconds: 2);
+
+  /// What a [saved] file is now. Android keeps its own record of most media
+  /// through a rename, and Trash needs that one.
+  Future<FileEntry> _nowAt(FileEntry saved, MovedFile move) async {
+    final from = move.from;
+    final renamed = from.parentPath == move.to.parentPath;
+    // Edited since it was saved. With its old size and date, it still asks for
+    // a look before anything happens to it.
+    final edited =
+        saved.sizeBytes != from.sizeBytes ||
+        !_sameDate(saved, from) ||
+        (renamed && !_sameDate(from, move.to));
+    final to = edited
+        ? move.to.copyWith(
+            sizeBytes: saved.sizeBytes,
+            modifiedAt: saved.modifiedAt,
+          )
+        : move.to;
+    if (saved.uri == from.uri) return to;
+    final check = await _gateway.verifyFileIdentity(saved);
+    return switch (check.state) {
+      IdentityState.relocated => check.refreshedFile ?? to,
+      // Renamed, but not read again by Android yet.
+      IdentityState.verified when renamed => saved.copyWith(
+        name: to.name,
+        extension: to.extension,
+        physicalKey: to.physicalKey,
+      ),
+      _ => to,
+    };
+  }
+
+  /// The files in a folder that was renamed from [from] to [to].
+  Future<List<MovedFile>> _filesInside(FileEntry from, FileEntry to) async {
+    // Folders the user added have ids that can't be compared.
+    if (to.uri.startsWith('content://')) return const [];
+    final files = await _gateway.listDirectory(
+      to.uri,
+      recursive: true,
+      excludeProtected: false,
+    );
+    return [
+      for (final file in files)
+        if (!file.isDirectory && file.uri.startsWith(to.uri))
+          (from: _beforeRename(file, from, to), to: file),
+    ];
+  }
+
+  static FileEntry _beforeRename(FileEntry file, FileEntry from, FileEntry to) {
+    final inside = file.uri.substring(to.uri.length);
+    final key = file.physicalKey.toLowerCase();
+    final folder = to.name.toLowerCase();
+    final at = key.lastIndexOf('$folder${inside.toLowerCase()}');
+    return file.copyWith(
+      uri: '${from.uri}$inside',
+      physicalKey: at < 0
+          ? key
+          : key.replaceRange(at, at + folder.length, from.name.toLowerCase()),
+    );
   }
 
   Future<void> refreshSessions() async {

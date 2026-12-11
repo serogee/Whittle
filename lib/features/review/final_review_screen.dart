@@ -296,7 +296,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         });
       },
     );
-    await state.afterApply(result.session);
+    await state.afterApply(result.session, outcomes: result.summary.outcomes);
     if (!mounted) return;
     setState(() {
       _session = result.session;

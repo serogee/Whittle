@@ -309,9 +309,15 @@ class ReviewController extends ChangeNotifier {
 
   static const int _missingBatch = 50;
 
+  Future<void>? _checking;
+
   /// Drops files that were deleted outside Whittle, a few at a time while the
-  /// review is in use. Marked files stay and say what happened.
-  Future<void> dropMissing() async {
+  /// review is in use. Marked files stay and say what happened. Asking again
+  /// while a check runs does nothing.
+  Future<void> dropMissing() =>
+      _checking ??= _dropMissing().whenComplete(() => _checking = null);
+
+  Future<void> _dropMissing() async {
     final files = [
       for (final i in _all?.items ?? const <SessionItem>[])
         if (!i.isDecided) i.file,
