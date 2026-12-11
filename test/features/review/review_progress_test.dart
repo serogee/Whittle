@@ -120,33 +120,6 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('files kept elsewhere are left out, or put back', (tester) async {
-    await start(tester, marked: 4);
-    final id = appState.sessions.single.id;
-    await tester.runAsync(() async {
-      final items = (await db.loadSession(id))!.items;
-      await db.markFilesAppliedReviewed([items[5].file, items[6].file]);
-    });
-    await open(
-      tester,
-      ReviewScreen(sessionId: id, initialMode: ReviewMode.grid),
-    );
-    expect(
-      find.text('2 files you already kept elsewhere were left out'),
-      findsOneWidget,
-    );
-    expect(find.text('4 of 8 (50%)'), findsOneWidget);
-    await tester.tap(find.text('Put back'));
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(find.text('4 of 10 (40%)'), findsOneWidget);
-    await close(tester);
-  });
-
   testWidgets('Home and the list say how far a cleanup is', (tester) async {
     await start(tester, marked: 4);
     await open(tester, const HomeScreen());

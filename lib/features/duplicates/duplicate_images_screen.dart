@@ -278,6 +278,9 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
               itemId: item.itemId,
               newDecision: DecisionType.discard,
               recordUndo: false,
+              // A mark from another cleanup was not shown here. It stays, and
+              // the final check asks about a Keep.
+              onlyHere: item.markedElsewhere,
             );
       }
       await state.refreshSessions();

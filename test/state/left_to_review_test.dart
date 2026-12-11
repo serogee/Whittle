@@ -28,7 +28,11 @@ void main() {
       .where((s) => s.rule.id == SuggestionRules.screenshots.id)
       .firstOrNull;
 
-  Future<CleanupSession> mark(List<FileEntry> files, String id) async {
+  Future<CleanupSession> mark(
+    List<FileEntry> files,
+    String id, {
+    bool onlyHere = false,
+  }) async {
     final s = await db.createSession(
       id: id,
       title: id,
@@ -38,10 +42,11 @@ void main() {
     for (final item in s.items) {
       await db.recordDecisionAtomic(
         sessionId: id,
-        previousItem: item,
+        itemId: item.itemId,
         newDecision: DecisionType.discard,
         previousPosition: 0,
         newPosition: 0,
+        onlyHere: onlyHere,
       );
     }
     return s;
@@ -100,24 +105,6 @@ void main() {
     );
     await db.markFilesAppliedReviewed([byPath]);
     expect((await db.loadLibraryReviews()).isKept(shots[0]), isTrue);
-  });
-
-  test('files that are gone leave other cleanups unless marked', () async {
-    await mark([shots[0]], 'applied');
-    await mark([shots[0]], 'marked');
-    Future<void> undecided(String id, List<FileEntry> files) =>
-        db.createSession(id: id, title: id, subtitle: '', files: files);
-    await undecided('only', [shots[0]]);
-    await undecided('some', [shots[0], shots[1]]);
-
-    final emptied = await db.removeUndecidedCopies([
-      shots[0],
-    ], sessionId: 'applied');
-    expect(emptied, ['only']);
-    expect(await db.loadSession('only'), isNull);
-    expect((await db.loadSession('some'))!.items.single.file.name, 'b.jpg');
-    expect((await db.loadSession('marked'))!.items, hasLength(1));
-    expect((await db.loadSession('applied'))!.items, hasLength(1));
   });
 
   test('files added to a session go last, and never twice', () async {

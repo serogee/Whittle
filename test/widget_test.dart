@@ -201,10 +201,13 @@ void main() {
     Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 20));
       await tester.pump(const Duration(milliseconds: 260));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 120)),
-      );
-      await tester.pump(const Duration(milliseconds: 300));
+      // Saving a mark takes several steps, and each waits for a frame here.
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+      }
     }
 
     final semantics = tester.ensureSemantics();
@@ -321,19 +324,17 @@ void main() {
     // Demo files may have no Trash: confirm the fallback sheet when shown.
     // The sheet's entrance never ticks under the test clock, so press its
     // buttons through their callbacks.
-    for (final label in ['Discard them too', 'Delete them for good']) {
-      await settle();
-      final btn = find.ancestor(
-        of: find.text(label),
-        matching: find.byType(WButton),
-      );
-      if (btn.evaluate().isNotEmpty) {
-        tester.widget<WButton>(btn.first).onPressed?.call();
-        await settle();
-      }
-    }
     final result = find.textContaining('sorted');
     for (var i = 0; i < 30 && result.evaluate().isEmpty; i++) {
+      for (final label in ['Discard them too', 'Delete them for good']) {
+        final btn = find.ancestor(
+          of: find.text(label),
+          matching: find.byType(WButton),
+        );
+        if (btn.evaluate().isNotEmpty) {
+          tester.widget<WButton>(btn.first).onPressed?.call();
+        }
+      }
       await settle();
     }
     expect(result, findsOneWidget);

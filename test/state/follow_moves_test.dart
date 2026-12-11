@@ -278,7 +278,7 @@ void main() {
     ];
     await rename(files[0], 'new_${files[0].name}');
     await move(files[1]);
-    await applyAll(await moving(files[2], await sorted()));
+    await move(files[2]);
     // A renamed file is still where it was.
     expect(await movedTo(), [null, 'Sorted', 'Sorted']);
 
@@ -383,30 +383,20 @@ void main() {
     expect(await db.libraryFilesByUri([files[0].uri]), hasLength(1));
   });
 
-  test('a move that a cleanup applies is followed by the others', () async {
-    final dest = await Directory(p.join(tempDir.path, 'Sorted')).create();
+  test('a move that a cleanup applies is done in the others', () async {
     final marked = await discarded([files[0]]);
     final undecided = await appState.createSession(
       title: 'Other',
       subtitle: '',
       files: [files[0], files[1]],
     );
-    final mover = await moving(files[0], dest);
-    final result = await appState.sessionEngine.applyChanges(
-      session: mover,
-      deletionPreference: DeletionPreference.trashWhenAvailable,
-      confirmedPermanentFallbackIds: const {},
-    );
-    expect(result.summary.succeededCount, 1);
-    await appState.afterApply(
-      result.session,
-      outcomes: result.summary.outcomes,
-    );
+    await applyAll(await moving(files[0], await sorted()));
 
-    final item = (await db.loadSession(marked.id))!.items.single;
-    expect(item.file.uri, p.join(dest.path, files[0].name));
-    expect(item.decision, DecisionType.discard);
-    // No choice was made there, and the file has its place now.
-    expect((await db.loadSession(undecided.id))!.items, hasLength(1));
+    // It had nothing else to do.
+    expect(await db.loadSession(marked.id), isNull);
+    final items = (await db.loadSession(undecided.id))!.items;
+    expect([for (final i in items) i.applied], [true, false]);
+    expect(items.first.decision, DecisionType.move);
+    expect(items.first.destinationLabel, 'Sorted');
   });
 }

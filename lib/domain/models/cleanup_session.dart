@@ -390,6 +390,8 @@ class SessionItem {
     this.addedAt,
     this.movedAt,
     this.movedTo,
+    this.markSessionId,
+    this.markedIn,
     this.copies = const [],
   });
 
@@ -422,6 +424,12 @@ class SessionItem {
   final DateTime? movedAt;
   final String? movedTo;
 
+  /// The cleanup where the current mark was set, and its name. All cleanups
+  /// that have the file share its mark. Null when it was set in this one
+  /// before marks were shared.
+  final String? markSessionId;
+  final String? markedIn;
+
   /// The other copies a duplicate scan found of this file.
   final List<FileEntry> copies;
 
@@ -432,6 +440,10 @@ class SessionItem {
   bool get wasAlreadyDeleted => applied && lastError == alreadyDeleted;
 
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
+
+  /// Marked, not applied yet, and the mark was set in another cleanup.
+  bool get markedElsewhere =>
+      hasPendingDecision && markSessionId != null && markSessionId != sessionId;
 
   /// Applied or marked, so nothing is left to choose.
   bool get isDecided => applied || decision != DecisionType.unmarked;
@@ -480,6 +492,8 @@ class SessionItem {
       addedAt: addedAt ?? this.addedAt,
       movedAt: movedAt,
       movedTo: movedTo,
+      markSessionId: markSessionId,
+      markedIn: markedIn,
       copies: copies ?? this.copies,
     );
   }

@@ -1596,9 +1596,9 @@ class WhittleAppState extends ChangeNotifier {
     await refreshHistorySummary();
   }
 
-  /// After an apply: refresh session cards and history totals, and drop
-  /// removed files from the index and from other cleanups, so nothing offers
-  /// them again. The index and marks in other cleanups follow a moved file.
+  /// After an apply: refresh session cards and history totals, end cleanups
+  /// with nothing left to do, and drop removed files from the index, so
+  /// nothing offers them again. The index follows a moved file.
   Future<void> afterApply(
     CleanupSession session, {
     List<ItemApplyOutcome> outcomes = const [],
@@ -1628,17 +1628,10 @@ class WhittleAppState extends ChangeNotifier {
             item.destinationLabel ?? 'another folder';
       }
     }
-    for (final emptied in [
-      await db.removeUndecidedCopies([
-        ...deleted,
-        ...left,
-      ], sessionId: session.id),
-      await db.settleDiscardedCopies(deleted, sessionId: session.id),
-      // This one still shows its result.
-      await db.deleteFinishedSessions(except: {session.id}),
-    ]) {
-      emptied.forEach(closeWorkspaceTabsForSession);
-    }
+    // The files are done in other cleanups too, which can leave those with
+    // nothing to do. This one still shows its result.
+    final finished = await db.deleteFinishedSessions(except: {session.id});
+    finished.forEach(closeWorkspaceTabsForSession);
     await refreshSessions();
     await refreshHistorySummary();
 

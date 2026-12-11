@@ -79,7 +79,7 @@ class SessionEngine {
 
     await _db.recordDecisionAtomic(
       sessionId: session.id,
-      previousItem: item,
+      itemId: item.itemId,
       newDecision: next,
       previousPosition: session.currentIndex,
       newPosition: itemIndex,
@@ -111,7 +111,7 @@ class SessionEngine {
 
     await _db.recordDecisionAtomic(
       sessionId: session.id,
-      previousItem: item,
+      itemId: item.itemId,
       newDecision: decision,
       destinationPresetId: decision == DecisionType.move
           ? movePreset?.id
@@ -131,7 +131,8 @@ class SessionEngine {
   }
 
   /// Edits a single item's decision directly from Final Review (without
-  /// jumping review cursor or retiring unrelated undo entries).
+  /// jumping review cursor or retiring unrelated undo entries). [onlyHere]
+  /// leaves the mark the file has in other cleanups alone.
   Future<CleanupSession> updatePendingDecisionFromFinalReview({
     required CleanupSession session,
     required String itemId,
@@ -139,6 +140,7 @@ class SessionEngine {
     MovePreset? movePreset,
     bool recordUndo = true,
     bool skipped = false,
+    bool onlyHere = false,
   }) async {
     final idx = session.items.indexWhere((i) => i.itemId == itemId);
     if (idx < 0) return session;
@@ -147,7 +149,7 @@ class SessionEngine {
 
     await _db.recordDecisionAtomic(
       sessionId: session.id,
-      previousItem: item,
+      itemId: item.itemId,
       newDecision: newDecision,
       destinationPresetId: newDecision == DecisionType.move
           ? movePreset?.id
@@ -160,6 +162,7 @@ class SessionEngine {
       newPosition: session.currentIndex,
       recordUndo: recordUndo,
       skipped: skipped,
+      onlyHere: onlyHere,
     );
     return (await _db.loadSession(session.id)) ?? session;
   }

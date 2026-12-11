@@ -8,6 +8,7 @@ import 'package:whittle/domain/models/cleanup_history.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/features/home/start_session.dart';
+import 'package:whittle/features/review/final_review_screen.dart';
 import 'package:whittle/features/review/review_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
@@ -127,7 +128,7 @@ void main() {
     for (final item in s.items.take(marked)) {
       await db.recordDecisionAtomic(
         sessionId: s.id,
-        previousItem: item,
+        itemId: item.itemId,
         newDecision: DecisionType.keep,
         previousPosition: 0,
         newPosition: 0,
@@ -162,7 +163,7 @@ void main() {
     }
 
     await start(tester, before: before);
-    expect(find.text('1 is waiting in another cleanup'), findsOneWidget);
+    expect(find.text('1 already marked in Earlier'), findsOneWidget);
     await press(tester, 'Review 6 new files');
     expect(await started(tester), uris(files.skip(4)));
     await close(tester);
@@ -328,14 +329,11 @@ void main() {
       matching: 2,
       before: () => session(files.take(2).toList(), marked: 2),
     );
-    expect(
-      find.text('These files are already marked in another cleanup.'),
-      findsOneWidget,
-    );
+    expect(find.text('2 already marked in Earlier'), findsOneWidget);
     expect(find.byType(WButton), findsNothing);
     await tester.tap(find.text('All 10'));
     await settle(tester);
-    expect(find.text('2 are waiting in another cleanup'), findsOneWidget);
+    expect(find.text('2 already marked in Earlier'), findsOneWidget);
     await press(tester, 'Review 8 files');
     expect(await started(tester), uris(files.skip(2)));
     await close(tester);
@@ -367,13 +365,53 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('when everything is marked elsewhere it says so', (tester) async {
-    await start(tester, before: () => session(files, marked: files.length));
-    expect(
-      find.text('These files are already marked in another cleanup.'),
-      findsOneWidget,
+  /// Opens the cleanup in the row that says [text].
+  Future<void> openRow(WidgetTester tester, String text) async {
+    tester
+        .widget<WListRow>(
+          find.ancestor(of: find.text(text), matching: find.byType(WListRow)),
+        )
+        .onTap!();
+    await settle(tester);
+  }
+
+  testWidgets('files marked elsewhere are left out, and it says where', (
+    tester,
+  ) async {
+    late String earlier;
+    await start(
+      tester,
+      before: () async {
+        await session(files.take(4).toList(), marked: 2);
+        earlier = appState.sessions.single.id;
+        // The same files with their marks, so these are not marks of its own.
+        await appState.createSession(
+          title: 'Later',
+          subtitle: '',
+          files: files.take(3).toList(),
+        );
+      },
     );
     expect(find.byType(ReviewScreen), findsNothing);
+    expect(find.text('2 already marked in Earlier'), findsOneWidget);
+    expect(find.textContaining('marked in Later'), findsNothing);
+    expect(find.text('Review 8 files'), findsOneWidget);
+    await openRow(tester, '2 already marked in Earlier');
+    expect(
+      tester.widget<ReviewScreen>(find.byType(ReviewScreen)).sessionId,
+      earlier,
+    );
+    expect(appState.sessions, hasLength(2));
+    await close(tester);
+  });
+
+  testWidgets('when everything is marked elsewhere it opens from here', (
+    tester,
+  ) async {
+    await start(tester, before: () => session(files, marked: files.length));
+    expect(find.byType(WButton), findsNothing);
+    await openRow(tester, '10 already marked in Earlier');
+    expect(find.byType(FinalReviewScreen), findsOneWidget);
     await close(tester);
   });
 }

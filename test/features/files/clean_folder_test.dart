@@ -175,6 +175,8 @@ void main() {
     await leave(tester);
 
     await clean(tester, 'Include subfolders');
+    expect(find.text('1 already marked in Trip'), findsOneWidget);
+    await press(tester, 'Review 3 files');
     final all = await shown(tester);
     expect(all.id, isNot(first.id));
     expect(all.recursive, isTrue);
