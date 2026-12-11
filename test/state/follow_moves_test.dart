@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -250,6 +251,79 @@ void main() {
     );
     expect(result.summary.outcomes.single.status, ExecutionStatus.succeeded);
     expect(result.summary.outcomes.single.movedTo, isNull);
+  });
+
+  /// Applies [s] the way the final check does.
+  Future<void> applyAll(CleanupSession s) async {
+    final result = await appState.sessionEngine.applyChanges(
+      session: s,
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+    );
+    await appState.afterApply(
+      result.session,
+      outcomes: result.summary.outcomes,
+    );
+  }
+
+  Future<Directory> sorted() =>
+      Directory(p.join(tempDir.path, 'Sorted')).create();
+
+  test('a file that a cleanup moved stays in the library', () async {
+    final taken = DateTime(2020, 5, 17, 12);
+    await (await db.database).update(
+      'library_files',
+      {'file_json': jsonEncode(files[0].copyWith(takenAt: taken).toJson())},
+      where: 'uri = ?',
+      whereArgs: [files[0].uri],
+    );
+    final dest = await sorted();
+    await applyAll(await moving(files[0], dest));
+    await appState.libraryIndex.settled;
+
+    final now = p.join(dest.path, files[0].name);
+    final found = await db.libraryFilesByUri([files[0].uri, now]);
+    expect(found.keys, [now]);
+    // The folder does not say when a photo was taken. It stays in its month.
+    expect(found[now]!.takenAt, taken);
+  });
+
+  test('a moved file that was not found leaves the library', () async {
+    final s = await moving(files[0], await sorted());
+    final result = await appState.sessionEngine.applyChanges(
+      session: s,
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+    );
+    await File(p.join(tempDir.path, 'Sorted', files[0].name)).delete();
+    await appState.afterApply(
+      result.session,
+      outcomes: result.summary.outcomes,
+    );
+    await appState.libraryIndex.settled;
+    expect(await db.libraryFilesByUri([files[0].uri]), isEmpty);
+  });
+
+  test('a new file in the old place of a move stays listed', () async {
+    var s = await moving(files[0], await sorted());
+    await applyAll(s);
+    await appState.libraryIndex.settled;
+    await File(files[0].uri).writeAsString('another file');
+    await appState.libraryIndex.refresh();
+    expect(await db.libraryFilesByUri([files[0].uri]), hasLength(1));
+
+    // Anything else applied in the same cleanup is not about that file.
+    await db.addFilesToSession(s.id, [files[1]]);
+    s = (await db.loadSession(s.id))!;
+    await applyAll(
+      await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+        session: s,
+        itemId: s.items.last.itemId,
+        newDecision: DecisionType.keep,
+      ),
+    );
+    await appState.libraryIndex.settled;
+    expect(await db.libraryFilesByUri([files[0].uri]), hasLength(1));
   });
 
   test('a move that a cleanup applies is followed by the others', () async {

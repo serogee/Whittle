@@ -2335,7 +2335,8 @@ class WhittleDatabase implements FileHashCache {
         ];
       });
 
-  /// The same for the index of the library.
+  /// The same for the index of the library. A folder does not say when a photo
+  /// was taken, so that date is carried over too.
   Future<void> followLibraryFiles(
     List<MovedFile> moves, {
     required String storageRoot,
@@ -2350,12 +2351,26 @@ class WhittleDatabase implements FileHashCache {
         final some = moves.sublist(i, min(i + _maxIn, moves.length));
         final indexed = <FileEntry>[];
         for (final m in some) {
-          final gone = await txn.delete(
+          const where = 'uri = ? OR physical_key = ?';
+          final args = [m.from.uri, _physicalKey(m.from)];
+          final rows = await txn.query(
             'library_files',
-            where: 'uri = ? OR physical_key = ?',
-            whereArgs: [m.from.uri, _physicalKey(m.from)],
+            columns: ['file_json'],
+            where: where,
+            whereArgs: args,
           );
-          if (gone > 0) indexed.add(m.to);
+          if (rows.isEmpty) continue;
+          await txn.delete('library_files', where: where, whereArgs: args);
+          final saved = _decodeFiles([
+            for (final r in rows) r['file_json']! as String,
+          ]);
+          indexed.add(
+            m.to.takenAt != null
+                ? m.to
+                : m.to.copyWith(
+                    takenAt: saved.map((f) => f.takenAt).nonNulls.firstOrNull,
+                  ),
+          );
         }
         if (indexed.isEmpty) continue;
         await _saveLibraryRows(
