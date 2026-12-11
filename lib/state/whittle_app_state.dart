@@ -1675,11 +1675,7 @@ class WhittleAppState extends ChangeNotifier {
   }) async {
     if (files.isEmpty) return const {};
     try {
-      final there = await _gateway.listDirectory(
-        folder,
-        recursive: false,
-        excludeProtected: false,
-      );
+      final there = await _gateway.entriesIn(folder, files.values);
       final byUri = {for (final f in there) f.uri: f};
       final byName = {for (final f in there) f.name: f};
       final moves = <MovedFile>[];

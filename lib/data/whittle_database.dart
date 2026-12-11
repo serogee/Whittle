@@ -2675,11 +2675,24 @@ class WhittleDatabase implements FileHashCache {
     };
     if (byKey.isEmpty) return;
     final db = await database;
-    final rows = await db.query(
-      'session_items',
-      columns: ['item_id', 'file_json', 'copies_json', 'applied'],
-      where: "applied = 0 OR decision IN ('keep', 'move')",
-    );
+    const columns = ['item_id', 'file_json', 'copies_json', 'applied'];
+    const open = "(applied = 0 OR decision IN ('keep', 'move'))";
+    final keys = byKey.keys.toList();
+    final rows = [
+      // Saved copies have no key of their own to look for.
+      ...await db.query(
+        'session_items',
+        columns: columns,
+        where: 'copies_json IS NOT NULL AND $open',
+      ),
+      for (var i = 0; i < keys.length; i += _maxIn ~/ 2)
+        ...await _itemsByKey(
+          db,
+          keys.sublist(i, min(i + _maxIn ~/ 2, keys.length)),
+          columns: columns,
+          where: 'copies_json IS NULL AND $open',
+        ),
+    ];
     final hits = await _itemsWithFiles(rows, byKey.keys.toSet());
     final applied = {
       for (final r in rows)
@@ -2745,6 +2758,21 @@ class WhittleDatabase implements FileHashCache {
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  static Future<List<Map<String, Object?>>> _itemsByKey(
+    DatabaseExecutor db,
+    List<String> keys, {
+    required List<String> columns,
+    required String where,
+  }) {
+    final places = List.filled(keys.length, '?').join(',');
+    return db.query(
+      'session_items',
+      columns: columns,
+      where: '(uri_key IN ($places) OR physical_key IN ($places)) AND $where',
+      whereArgs: [...keys, ...keys],
+    );
   }
 
   /// The [rows] of session items with a file or a saved copy in [keys]. On its

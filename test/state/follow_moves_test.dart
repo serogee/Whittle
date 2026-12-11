@@ -157,6 +157,27 @@ void main() {
     expect(items, hasLength(301));
   });
 
+  test('marks follow when many files move at once', () async {
+    FileEntry at(String folder, int i) => files[0].copyWith(
+      id: '$folder$i',
+      uri: '/$folder/$i.jpg',
+      physicalKey: 'primary/$folder/$i.jpg:1',
+    );
+    final s = await appState.createSession(
+      title: 'Large',
+      subtitle: '',
+      files: [for (var i = 0; i < 700; i++) at('old', i)],
+    );
+    await db.followFiles([
+      for (var i = 0; i < 650; i++) (from: at('old', i), to: at('new', i)),
+    ], resolve: (_, move) async => move.to);
+    final items = (await db.loadSession(s.id))!.items;
+    expect(
+      [for (final i in items) i.file.uri],
+      [for (var i = 0; i < 700; i++) '/${i < 650 ? 'new' : 'old'}/$i.jpg'],
+    );
+  });
+
   test('the saved copy of a duplicate follows', () async {
     final s = await discarded(
       [files[0]],
