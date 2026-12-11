@@ -23,6 +23,9 @@ enum ExecutionStatus {
   succeeded,
   failed,
   unavailable,
+
+  /// Edited since it was listed, so the mark may not be right any more.
+  changed,
   conflict,
   needsInspection,
   trashUnavailable;
@@ -383,6 +386,8 @@ class SessionItem {
     this.conflictResolution,
     this.applied = false,
     this.skipped = false,
+    this.decidedAt,
+    this.copies = const [],
   });
 
   final String itemId;
@@ -401,6 +406,19 @@ class SessionItem {
   /// Skipped while reviewing: seen, and left for later. Marking the file
   /// clears it.
   final bool skipped;
+
+  /// When the current mark was made. Null when that is not known: a mark from
+  /// an older version, or one that Undo brought back.
+  final DateTime? decidedAt;
+
+  /// The other copies a duplicate scan found of this file.
+  final List<FileEntry> copies;
+
+  /// [lastError] of a Discard that counts as done because the file was already
+  /// deleted.
+  static const String alreadyDeleted = 'Already deleted.';
+
+  bool get wasAlreadyDeleted => applied && lastError == alreadyDeleted;
 
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
 
@@ -423,6 +441,8 @@ class SessionItem {
     String? conflictResolution,
     bool? applied,
     bool? skipped,
+    DateTime? decidedAt,
+    List<FileEntry>? copies,
   }) {
     return SessionItem(
       itemId: itemId ?? this.itemId,
@@ -444,6 +464,8 @@ class SessionItem {
       conflictResolution: conflictResolution ?? this.conflictResolution,
       applied: applied ?? this.applied,
       skipped: skipped ?? this.skipped,
+      decidedAt: decidedAt ?? this.decidedAt,
+      copies: copies ?? this.copies,
     );
   }
 }
@@ -532,7 +554,11 @@ class CleanupSession {
   int get skippedCount => items.where((i) => i.skipped && !i.isDecided).length;
 
   int get pendingDiscardBytes => pendingDiscards
-      .where((item) => item.executionStatus != ExecutionStatus.unavailable)
+      .where(
+        (item) =>
+            item.executionStatus != ExecutionStatus.unavailable &&
+            item.executionStatus != ExecutionStatus.changed,
+      )
       .fold(
         0,
         (sum, item) =>
@@ -544,6 +570,7 @@ class CleanupSession {
         !i.applied &&
         (i.executionStatus == ExecutionStatus.failed ||
             i.executionStatus == ExecutionStatus.unavailable ||
+            i.executionStatus == ExecutionStatus.changed ||
             i.executionStatus == ExecutionStatus.conflict ||
             i.executionStatus == ExecutionStatus.needsInspection ||
             i.executionStatus == ExecutionStatus.trashUnavailable),

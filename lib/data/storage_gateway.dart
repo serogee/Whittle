@@ -34,7 +34,17 @@ class TextExcerptPage {
   final int totalBytes;
 }
 
-enum IdentityState { verified, relocated, unavailable, accessLost }
+enum IdentityState {
+  verified,
+  relocated,
+
+  /// Still there, but edited: the size or the date is not the same.
+  changed,
+
+  /// Not found. Only [StorageGateway.missingFiles] says it is gone for sure.
+  unavailable,
+  accessLost,
+}
 
 class IdentityCheckResult {
   const IdentityCheckResult({

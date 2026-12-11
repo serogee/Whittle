@@ -245,11 +245,13 @@ class DuplicateScanner {
   /// Checks every duplicate group with selected deletions and returns groups
   /// where deleting [selectedIds] would leave zero surviving copies on disk
   /// (either because every copy is selected, or because all unselected copies
-  /// were externally deleted since the scan).
+  /// were externally deleted since the scan). Files with a key in
+  /// [discardKeys] are about to be deleted elsewhere, so they do not count.
   static Future<List<DuplicateGroup>> groupsLosingLastCopy({
     required StorageGateway gateway,
     required List<DuplicateGroup> groups,
     required Set<String> selectedIds,
+    Set<String> discardKeys = const {},
   }) async {
     final atRisk = <DuplicateGroup>[];
     for (final group in groups) {
@@ -258,7 +260,11 @@ class DuplicateScanner {
           .toList();
       if (selectedInGroup.isEmpty) continue;
       final unselected = group.files
-          .where((f) => !selectedIds.contains(f.id))
+          .where(
+            (f) =>
+                !selectedIds.contains(f.id) &&
+                !f.reviewKeys.any(discardKeys.contains),
+          )
           .toList();
       if (unselected.isEmpty) {
         atRisk.add(group);

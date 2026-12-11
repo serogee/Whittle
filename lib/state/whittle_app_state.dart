@@ -1546,6 +1546,7 @@ class WhittleAppState extends ChangeNotifier {
     String? sourceLabel,
     String? sourceKey,
     String? sourceFilter,
+    Map<String, List<FileEntry>> copies = const {},
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
     final session = await db.createSession(
@@ -1560,6 +1561,7 @@ class WhittleAppState extends ChangeNotifier {
       sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
       sourceKey: sourceKey,
       sourceFilter: sourceFilter,
+      copies: copies,
     );
     await refreshSessions();
     return session;
@@ -1590,8 +1592,16 @@ class WhittleAppState extends ChangeNotifier {
       for (final i in session.items)
         if (i.applied && i.decision != DecisionType.keep) i.file,
     ];
-    final emptied = await db.removeUndecidedCopies(gone, sessionId: session.id);
-    emptied.forEach(closeWorkspaceTabsForSession);
+    final deleted = [
+      for (final i in session.items)
+        if (i.applied && i.decision == DecisionType.discard) i.file,
+    ];
+    for (final emptied in [
+      await db.removeUndecidedCopies(gone, sessionId: session.id),
+      await db.settleDiscardedCopies(deleted, sessionId: session.id),
+    ]) {
+      emptied.forEach(closeWorkspaceTabsForSession);
+    }
     await refreshSessions();
     await refreshHistorySummary();
     unawaited(libraryIndex.removeUris([for (final f in gone) f.uri]));

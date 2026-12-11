@@ -35,6 +35,10 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
   DuplicateScanToken? _token;
   List<DuplicateGroup> _groups = const [];
   final Set<String> _selected = {};
+
+  /// Keys of files marked Discard in another cleanup. Those copies are as good
+  /// as gone, so they can't be picked and never count as the one that stays.
+  Set<String> _discardKeys = const {};
   bool _sending = false;
 
   @override
@@ -67,6 +71,7 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     });
 
     List<DuplicateGroup> groups = const [];
+    var discardKeys = const <String>{};
     try {
       final files = _where == null
           ? await state.gateway.listAllAccessibleFiles(excludeProtected: true)
@@ -94,12 +99,14 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
           if (mounted && !token.isCancelled) setState(() => _progress = p);
         },
       );
+      discardKeys = await state.db.discardFileKeys();
     } catch (e) {
       debugPrint('Duplicate scan failed: $e');
     }
     if (!mounted || token.isCancelled) return;
     setState(() {
       _groups = groups;
+      _discardKeys = discardKeys;
       _phase = _Phase.results;
     });
   }
@@ -147,13 +154,15 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     if (!_selected.remove(f.id)) _selected.add(f.id);
   });
 
-  /// Everything but the oldest copy in each group.
+  bool _isTaken(FileEntry f) => f.reviewKeys.any(_discardKeys.contains);
+
+  /// Everything but the oldest copy that stays in each group.
   void _selectExtras() => setState(() {
     _selected
       ..clear()
       ..addAll([
         for (final g in _groups)
-          for (final f in g.files.skip(1)) f.id,
+          for (final f in g.files.where((f) => !_isTaken(f)).skip(1)) f.id,
       ]);
   });
 
@@ -173,12 +182,28 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
     ];
     if (files.isEmpty) return;
 
+    // Another cleanup may have marked some since the scan.
+    final discardKeys = await state.db.discardFileKeys();
+    if (!mounted) return;
+    setState(() => _discardKeys = discardKeys);
+    if (files.any(_isTaken)) {
+      setState(
+        () => _selected.removeAll(files.where(_isTaken).map((f) => f.id)),
+      );
+      showWSnackbar(
+        context,
+        'Some of these are now marked Discard in another cleanup.',
+      );
+      return;
+    }
+
     // Verify at least one unselected copy still survives on storage for each
     // group with selected deletions.
     final atRiskGroups = await DuplicateScanner.groupsLosingLastCopy(
       gateway: state.gateway,
       groups: _groups,
       selectedIds: _selected,
+      discardKeys: _discardKeys,
     );
     if (!mounted) return;
     if (atRiskGroups.isNotEmpty) {
@@ -236,6 +261,15 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
         files: files,
         sourceKind: CleanupSourceKind.duplicates,
         sourceLabel: '${_typeFilter.label} scan',
+        copies: {
+          for (final g in _groups)
+            for (final f in g.files)
+              if (_selected.contains(f.id))
+                f.uri: [
+                  for (final other in g.files)
+                    if (other.id != f.id) other,
+                ],
+        },
       );
       for (final item in session.items) {
         session = await state.sessionEngine
@@ -284,6 +318,7 @@ class _DuplicateImagesScreenState extends State<DuplicateImagesScreen> {
         groups: _groups,
         noun: _typeFilter.noun,
         selected: _selected,
+        isTaken: _isTaken,
         onToggle: _toggle,
         onSelectExtras: _selectExtras,
         onClear: () => setState(_selected.clear),
@@ -592,6 +627,7 @@ class _Results extends StatelessWidget {
     required this.groups,
     required this.noun,
     required this.selected,
+    required this.isTaken,
     required this.onToggle,
     required this.onSelectExtras,
     required this.onClear,
@@ -600,6 +636,9 @@ class _Results extends StatelessWidget {
   final List<DuplicateGroup> groups;
   final String noun;
   final Set<String> selected;
+
+  /// Marked Discard in another cleanup.
+  final bool Function(FileEntry file) isTaken;
   final ValueChanged<FileEntry> onToggle;
   final VoidCallback onSelectExtras;
   final VoidCallback onClear;
@@ -608,17 +647,16 @@ class _Results extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final gateway = WhittleScope.of(context).gateway;
-    var extras = 0;
     var extraBytes = 0;
     for (final g in groups) {
-      extras += g.files.length - 1;
       extraBytes += g.sizeBytes * (g.files.length - 1);
     }
+    final extras = {
+      for (final g in groups)
+        for (final f in g.files.where((f) => !isTaken(f)).skip(1)) f.id,
+    };
     final allExtrasSelected =
-        selected.length == extras &&
-        groups.every(
-          (g) => g.files.skip(1).every((f) => selected.contains(f.id)),
-        );
+        selected.length == extras.length && selected.containsAll(extras);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(
@@ -644,17 +682,22 @@ class _Results extends StatelessWidget {
                     'oldest copy of each is marked Original.',
           style: WType.body.copyWith(color: c.inkMuted),
         ),
-        const SizedBox(height: WSpace.sm),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: allExtrasSelected
-              ? WButton.secondary(label: 'Clear selection', onPressed: onClear)
-              : WButton.secondary(
-                  label: 'Select every extra copy',
-                  icon: Symbols.done_all_rounded,
-                  onPressed: onSelectExtras,
-                ),
-        ),
+        if (extras.isNotEmpty) ...[
+          const SizedBox(height: WSpace.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: allExtrasSelected
+                ? WButton.secondary(
+                    label: 'Clear selection',
+                    onPressed: onClear,
+                  )
+                : WButton.secondary(
+                    label: 'Select every extra copy',
+                    icon: Symbols.done_all_rounded,
+                    onPressed: onSelectExtras,
+                  ),
+          ),
+        ],
         const SizedBox(height: WSpace.lg),
         for (final g in groups) ...[
           WSectionHeader(
@@ -671,6 +714,7 @@ class _Results extends StatelessWidget {
                     file: g.files[i],
                     original: i == 0,
                     selected: selected.contains(g.files[i].id),
+                    taken: isTaken(g.files[i]),
                     gateway: gateway,
                     onTap: () => onToggle(g.files[i]),
                   ),
@@ -689,6 +733,7 @@ class _CopyRow extends StatelessWidget {
     required this.file,
     required this.original,
     required this.selected,
+    required this.taken,
     required this.gateway,
     required this.onTap,
   });
@@ -696,6 +741,9 @@ class _CopyRow extends StatelessWidget {
   final FileEntry file;
   final bool original;
   final bool selected;
+
+  /// Marked Discard in another cleanup, so it can't be picked here.
+  final bool taken;
   final StorageGateway gateway;
   final VoidCallback onTap;
 
@@ -721,14 +769,17 @@ class _CopyRow extends StatelessWidget {
             file.parentPath,
             formatShortDate(file.modifiedAt),
           ].join(', '),
+          note: taken ? 'Marked Discard in another cleanup' : null,
           trailing: Icon(
-            selected
+            taken
+                ? Symbols.lock_rounded
+                : selected
                 ? Symbols.check_circle_rounded
                 : Symbols.radio_button_unchecked_rounded,
             fill: selected ? 1 : 0,
             color: selected ? c.discard : c.inkSubtle,
           ),
-          onTap: onTap,
+          onTap: taken ? null : onTap,
         ),
       ),
     );

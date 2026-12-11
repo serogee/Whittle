@@ -41,6 +41,7 @@ class ReviewScreen extends StatefulWidget {
     this.onIndividualModeChanged,
     this.idleTimeout = const Duration(minutes: 2),
     this.setAside,
+    this.startAt,
   });
 
   final String sessionId;
@@ -55,6 +56,9 @@ class ReviewScreen extends StatefulWidget {
 
   /// Files skipped in Final Review during this visit, left out of the review.
   final Set<String>? setAside;
+
+  /// The item to open on, instead of the first file left.
+  final String? startAt;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -203,7 +207,9 @@ class _ReviewScreenState extends State<ReviewScreen>
       initialMode: widget.initialMode,
       setAside: widget.setAside,
     )..addListener(_onChange);
-    _controller!.load().then((_) => _controller?.dropMissing());
+    _controller!
+        .load(startAt: widget.startAt)
+        .then((_) => _controller?.dropMissing());
     widget.onIndividualModeChanged?.call(
       widget.initialMode == ReviewMode.cards,
     );
@@ -271,9 +277,10 @@ class _ReviewScreenState extends State<ReviewScreen>
     _idleTimer = null;
     await _flushActiveDuration();
     if (!mounted) return;
+    String? goTo;
     try {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
+      goTo = await Navigator.of(context).push(
+        MaterialPageRoute<String>(
           builder: (_) => FinalReviewScreen(
             sessionId: c.sessionId,
             openedFromReview: true,
@@ -289,7 +296,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     _lastInteraction = DateTime.now();
     _idlePaused = false;
     _syncActiveTimer();
-    await c.reload();
+    await c.reload(goTo: goTo);
   }
 
   @override

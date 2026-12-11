@@ -199,6 +199,20 @@ class FileEntry {
     return false;
   }
 
+  /// The same file with other contents. [physicalKey] ends with the size, so
+  /// it changes too.
+  FileEntry edited({required int sizeBytes, required DateTime modifiedAt}) {
+    final old = ':${this.sizeBytes}';
+    return copyWith(
+      sizeBytes: sizeBytes,
+      modifiedAt: modifiedAt,
+      physicalKey: physicalKey.endsWith(old)
+          ? '${physicalKey.substring(0, physicalKey.length - old.length)}'
+                ':$sizeBytes'
+          : physicalKey,
+    );
+  }
+
   FileEntry copyWith({
     String? id,
     String? uri,

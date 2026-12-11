@@ -309,4 +309,136 @@ void main() {
       );
     },
   );
+
+  group('a marked file that changed outside Whittle', () {
+    /// Marks the first file Discard, then [change]s it on disk.
+    Future<CleanupSession> discardThen(
+      Future<void> Function(File file) change,
+    ) async {
+      final session = await sessionWithDiscards();
+      await change(File(files[0].uri));
+      return session;
+    }
+
+    Future<void> edit(File file) =>
+        file.writeAsString('other contents', mode: FileMode.append);
+
+    SessionItem first(CleanupSession s) => s.items.first;
+
+    test('is flagged when it was edited, and never counts as done', () async {
+      var session = await discardThen(edit);
+      final id = first(session).itemId;
+
+      session = await engine.reconcileOnResume(session);
+      expect(first(session).executionStatus, ExecutionStatus.changed);
+      expect(first(session).applied, isFalse);
+
+      session = await engine.recheckItems(session, [id]);
+      expect(first(session).executionStatus, ExecutionStatus.changed);
+      expect(first(session).applied, isFalse);
+
+      final res = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+        itemIds: {id},
+      );
+      expect(first(res.session).applied, isFalse);
+      expect(res.summary.succeededCount, 0);
+      expect(gateway.calls, isEmpty);
+      expect(await File(files[0].uri).exists(), isTrue);
+    });
+
+    test('is flagged when its discard was interrupted', () async {
+      var session = await discardThen(edit);
+      await db.updateItemExecution(
+        itemId: first(session).itemId,
+        status: ExecutionStatus.inProgress,
+      );
+      session = (await db.loadSession(session.id))!;
+      session = await engine.reconcileOnResume(session);
+      expect(first(session).executionStatus, ExecutionStatus.changed);
+      expect(first(session).applied, isFalse);
+    });
+
+    test('can be reviewed again as it is now', () async {
+      var session = await discardThen(edit);
+      session = await engine.reconcileOnResume(session);
+      final undo = session.activeUndoCount;
+      session = await engine.reviewAgain(session, first(session).itemId);
+      expect(first(session).decision, DecisionType.unmarked);
+      expect(first(session).executionStatus, ExecutionStatus.pending);
+      expect(first(session).file.sizeBytes, await File(files[0].uri).length());
+      expect(session.activeUndoCount, undo - 1);
+
+      // Marked again, it is an ordinary file.
+      session = await engine.updatePendingDecisionFromFinalReview(
+        session: session,
+        itemId: first(session).itemId,
+        newDecision: DecisionType.discard,
+      );
+      session = await engine.reconcileOnResume(session);
+      expect(first(session).executionStatus, ExecutionStatus.pending);
+    });
+
+    test('counts as done when it was deleted, without freed space', () async {
+      var session = await discardThen((f) => f.delete());
+      session = await engine.reconcileOnResume(session);
+      expect(first(session).wasAlreadyDeleted, isTrue);
+      expect(session.items.where((i) => i.applied), hasLength(1));
+      expect((await db.loadLifetimeStats()).filesSorted, 0);
+    });
+
+    test('counts as done when it goes right before applying', () async {
+      final session = await discardThen((f) => f.delete());
+      final res = await engine.applyChanges(
+        session: session,
+        deletionPreference: DeletionPreference.permanentlyDelete,
+        confirmedPermanentFallbackIds: const {},
+        itemIds: {first(session).itemId},
+      );
+      expect(first(res.session).wasAlreadyDeleted, isTrue);
+      expect(res.summary.outcomes, isEmpty);
+      expect(res.summary.reclaimedBytes, 0);
+    });
+
+    test('is not settled while Android can not tell', () async {
+      var session = await discardThen((f) => f.delete());
+      gateway.noAccess = true;
+      session = await engine.reconcileOnResume(session);
+      session = await engine.recheckItem(session, first(session).itemId);
+      expect(first(session).executionStatus, ExecutionStatus.unavailable);
+      expect(first(session).applied, isFalse);
+    });
+
+    test('stays kept when a kept file was edited', () async {
+      var session = await sessionWithDiscards();
+      session = await engine.updatePendingDecisionFromFinalReview(
+        session: session,
+        itemId: first(session).itemId,
+        newDecision: DecisionType.keep,
+      );
+      await edit(File(files[0].uri));
+      session = await engine.reconcileOnResume(session);
+      expect(first(session).executionStatus, ExecutionStatus.pending);
+      expect(first(session).file.sizeBytes, await File(files[0].uri).length());
+    });
+  });
+
+  test('a new size is part of what identifies an edited file', () {
+    final file = FileEntry.fromJson({
+      'id': '1',
+      'uri': 'content://media/external/images/media/1',
+      'physicalKey': 'primary/dcim/a.jpg:100',
+      'name': 'a.jpg',
+      'sizeBytes': 100,
+      'modifiedAt': 1000,
+    });
+    final edited = file.edited(
+      sizeBytes: 250,
+      modifiedAt: DateTime.fromMillisecondsSinceEpoch(5000),
+    );
+    expect(edited.physicalKey, 'primary/dcim/a.jpg:250');
+    expect(edited.uri, file.uri);
+  });
 }

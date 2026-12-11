@@ -197,7 +197,9 @@ class SessionEngine {
       if (item.executionStatus == ExecutionStatus.inProgress) {
         final identity = await _gateway.verifyFileIdentity(item.file);
         final isMove = item.decision == DecisionType.move;
-        if (!isMove && identity.state == IdentityState.unavailable) {
+        if (!isMove &&
+            identity.state == IdentityState.unavailable &&
+            await _isGone(item.file)) {
           // An interrupted discard whose file is gone did go through.
           await _db.updateItemExecution(
             itemId: item.itemId,
@@ -222,6 +224,8 @@ class SessionEngine {
             status: ExecutionStatus.pending,
             lastError: 'Interrupted before completion; safe to retry.',
           );
+        } else if (!isMove && identity.state == IdentityState.changed) {
+          await _flagChanged(item);
         } else {
           // Outcome uncertain after interruption: flag for manual inspection.
           await _db.updateItemExecution(
@@ -241,12 +245,26 @@ class SessionEngine {
             refreshedFile: identity.refreshedFile,
           );
           changed = true;
-        } else if (identity.state == IdentityState.unavailable) {
+        } else if (identity.state == IdentityState.changed &&
+            item.decision == DecisionType.keep) {
+          // Nothing happens to a kept file, whatever is in it now.
           await _db.updateItemExecution(
             itemId: item.itemId,
-            status: ExecutionStatus.unavailable,
-            lastError: identity.reason ?? 'File unavailable.',
+            status: ExecutionStatus.pending,
+            refreshedFile: identity.refreshedFile,
           );
+          changed = true;
+        } else if (identity.state == IdentityState.changed) {
+          await _flagChanged(item);
+          changed = true;
+        } else if (identity.state == IdentityState.unavailable) {
+          if (!await _settleIfGone(item)) {
+            await _db.updateItemExecution(
+              itemId: item.itemId,
+              status: ExecutionStatus.unavailable,
+              lastError: identity.reason ?? 'File unavailable.',
+            );
+          }
           changed = true;
         } else if (item.decision == DecisionType.move) {
           final destUri = item.destinationUri;
@@ -264,6 +282,69 @@ class SessionEngine {
     }
     if (!changed) return session;
     return (await _db.loadSession(session.id)) ?? session;
+  }
+
+  /// Whether a file is certainly deleted. When there is any doubt, such as
+  /// lost access or a card that was taken out, it is not.
+  Future<bool> _isGone(FileEntry file) async {
+    try {
+      return (await _gateway.missingFiles([file])).contains(file.uri);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// A Discard has nothing left to do once its file is deleted. It frees no
+  /// space here, so it is not in the history either.
+  Future<bool> _settleIfGone(SessionItem item) async {
+    if (item.decision != DecisionType.discard || !await _isGone(item.file)) {
+      return false;
+    }
+    await _db.updateItemExecution(
+      itemId: item.itemId,
+      status: ExecutionStatus.succeeded,
+      lastError: SessionItem.alreadyDeleted,
+      applied: true,
+      retireUndo: true,
+    );
+    return true;
+  }
+
+  static String _changedReason(SessionItem item) =>
+      'Edited after you marked it. Look at it again before '
+      '${item.decision == DecisionType.move ? 'moving' : 'discarding'}.';
+
+  Future<void> _flagChanged(SessionItem item) => _db.updateItemExecution(
+    itemId: item.itemId,
+    status: ExecutionStatus.changed,
+    lastError: _changedReason(item),
+  );
+
+  /// Clears the mark of a file that was edited, and takes over its new size
+  /// and date, so it can be reviewed as it is now.
+  Future<CleanupSession> reviewAgain(
+    CleanupSession session,
+    String itemId,
+  ) async {
+    final item = session.items.where((i) => i.itemId == itemId).firstOrNull;
+    if (item == null || item.applied) return session;
+    final check = await _gateway.verifyFileIdentity(item.file);
+    if (check.state == IdentityState.unavailable && await _settleIfGone(item)) {
+      return (await _db.loadSession(session.id)) ?? session;
+    }
+    await _db.updateItemExecution(
+      itemId: itemId,
+      status: ExecutionStatus.pending,
+      refreshedFile: check.refreshedFile,
+      // Undo would bring back a mark made for the old contents.
+      retireUndo: true,
+    );
+    return updatePendingDecisionFromFinalReview(
+      session: session,
+      itemId: itemId,
+      newDecision: DecisionType.unmarked,
+      recordUndo: false,
+    );
   }
 
   Future<CleanupSession> removeItem(
@@ -400,8 +481,8 @@ class SessionEngine {
   }
 
   /// Looks at a file whose last action was uncertain or failed and settles
-  /// it: still in place → ready to retry; a discarded file that is gone →
-  /// done; anything else stays flagged with an up-to-date reason.
+  /// it: still in place → ready to retry; a discarded file that is gone for
+  /// sure → done; anything else stays flagged with an up-to-date reason.
   Future<CleanupSession> recheckItem(
     CleanupSession session,
     String itemId,
@@ -418,13 +499,16 @@ class SessionEngine {
           lastError: null,
           refreshedFile: check.refreshedFile,
         );
+      case IdentityState.changed:
+        await _flagChanged(item);
       case IdentityState.unavailable:
-        if (item.decision == DecisionType.discard) {
+        if (await _settleIfGone(item)) break;
+        if (item.decision != DecisionType.move ||
+            item.executionStatus == ExecutionStatus.unavailable) {
           await _db.updateItemExecution(
             itemId: itemId,
-            status: ExecutionStatus.succeeded,
-            applied: true,
-            retireUndo: true,
+            status: ExecutionStatus.unavailable,
+            lastError: check.reason ?? 'File unavailable.',
           );
         } else {
           await _db.updateItemExecution(
@@ -882,7 +966,8 @@ class SessionEngine {
   }
 
   /// Applies one item. Returns null when the item was deferred to a consent
-  /// batch and will be settled after the loop.
+  /// batch and will be settled after the loop, or when its file was deleted
+  /// before, so there was nothing to do.
   Future<ItemApplyOutcome?> _applyOne({
     required SessionItem item,
     required DeletionPreference deletionPreference,
@@ -922,7 +1007,16 @@ class SessionEngine {
         reason: reason,
         nextStepHint: 'Reconnect',
       );
+    } else if (idCheck.state == IdentityState.changed) {
+      await _flagChanged(item);
+      return _outcome(
+        item,
+        ExecutionStatus.changed,
+        reason: _changedReason(item),
+        nextStepHint: 'Review again',
+      );
     } else if (idCheck.state == IdentityState.unavailable) {
+      if (await _settleIfGone(item)) return null;
       await _db.updateItemExecution(
         itemId: item.itemId,
         status: ExecutionStatus.unavailable,

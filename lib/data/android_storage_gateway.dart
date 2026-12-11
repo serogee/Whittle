@@ -520,6 +520,19 @@ class AndroidStorageGateway extends StorageGateway {
             parentName: newParentName,
           ),
         );
+      case 'changed':
+        return IdentityCheckResult(
+          state: IdentityState.changed,
+          refreshedFile: file.edited(
+            sizeBytes: (map?['sizeBytes'] as num?)?.toInt() ?? file.sizeBytes,
+            modifiedAt: switch ((map?['modifiedAt'] as num?)?.toInt()) {
+              final int at when at > 0 => DateTime.fromMillisecondsSinceEpoch(
+                at,
+              ),
+              _ => file.modifiedAt,
+            },
+          ),
+        );
       case 'accessLost':
         return IdentityCheckResult(
           state: IdentityState.accessLost,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../design/design.dart';
+import '../../domain/duplicate_scanner.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/session_engine.dart';
@@ -12,6 +13,9 @@ import 'review_screen.dart';
 
 enum _Phase { review, applying, done }
 
+/// A file in a question, and what the user should know about it.
+typedef _NotedFile = ({SessionItem item, String note});
+
 /// What a session still holds, which decides the buttons offered.
 class _Left {
   _Left.of(CleanupSession s, Set<String> setAside)
@@ -20,6 +24,7 @@ class _Left {
           .toList(),
       issues = s.items.where(_isIssue).toList(),
       applied = s.items.where((i) => i.applied).length,
+      alreadyDeleted = s.items.where((i) => i.wasAlreadyDeleted).length,
       undecided = s.items
           .where((i) => !i.isDecided && !_isSkipped(i, setAside))
           .length,
@@ -33,6 +38,10 @@ class _Left {
   /// Marked, but the last try did not go through. Never retried on its own.
   final List<SessionItem> issues;
   final int applied;
+
+  /// Files marked Discard that were deleted somewhere else first. They count
+  /// as applied.
+  final int alreadyDeleted;
 
   /// Files with no choice that were not skipped either.
   final int undecided;
@@ -160,16 +169,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     if (keptElsewhere.isNotEmpty) {
       final n = keptElsewhere.length;
       final onlyDiscards = keptElsewhere.every(
-        (i) => i.decision == DecisionType.discard,
+        (k) => k.item.decision == DecisionType.discard,
       );
       final leaveOut = await _confirm(
-        title:
-            '$n of these ${n == 1 ? 'is' : 'are'} marked Keep in another '
-            'cleanup',
-        body: [
-          ...keptElsewhere.take(4).map((i) => '- ${i.file.name}'),
-          if (n > 4) '- and ${n - 4} more',
-        ].join('\n'),
+        title: '$n of these ${n == 1 ? 'is' : 'are'} kept elsewhere',
+        body: n > 4 ? 'And ${n - 4} more' : null,
+        files: keptElsewhere.take(4).toList(),
         confirm: 'Leave ${n == 1 ? 'it' : 'them'} out',
         cancel:
             '${onlyDiscards ? 'Discard' : 'Change'} '
@@ -177,8 +182,31 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       );
       if (leaveOut == null || !mounted) return;
       if (leaveOut) {
-        await _skip(keptElsewhere);
-        final left = keptElsewhere.map((i) => i.itemId).toSet();
+        await _skip([for (final k in keptElsewhere) k.item]);
+        final left = {for (final k in keptElsewhere) k.item.itemId};
+        ready.removeWhere((i) => left.contains(i.itemId));
+        if (ready.isEmpty || !mounted) return;
+      }
+    }
+    final lastCopies = await _lastCopies(ready);
+    if (!mounted) return;
+    if (lastCopies.isNotEmpty) {
+      final n = lastCopies.length;
+      final keep = await _confirm(
+        title: 'No copy would be left',
+        body: n == 1
+            ? '${lastCopies.single.first.file.name} has no other copy on this '
+                  'phone. If you discard it, the file is gone.'
+            : '$n files have no other copy on this phone. If you discard '
+                  'them, the files are gone.',
+        confirm: n == 1 ? 'Keep this copy' : 'Keep one of each',
+        cancel: n == 1 ? 'Discard it anyway' : 'Discard them all',
+      );
+      if (keep == null || !mounted) return;
+      if (keep) {
+        final kept = [for (final copies in lastCopies) copies.first];
+        await _skip(kept);
+        final left = {for (final i in kept) i.itemId};
         ready.removeWhere((i) => left.contains(i.itemId));
         if (ready.isEmpty || !mounted) return;
       }
@@ -261,34 +289,104 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
-  /// Files about to be deleted or moved that another cleanup wants to keep.
-  Future<List<SessionItem>> _keptElsewhere(List<SessionItem> ready) async {
+  /// Files about to be deleted or moved that are kept in another cleanup, with
+  /// what is known about that. A file marked after it was kept is left alone:
+  /// the mark is the latest choice.
+  Future<List<_NotedFile>> _keptElsewhere(List<SessionItem> ready) async {
     final changes = [
       for (final i in ready)
         if (i.decision != DecisionType.keep) i,
     ];
     if (changes.isEmpty) return const [];
-    final kept = await _state.db.keptFileKeysOutside(widget.sessionId);
+    final db = _state.db;
+    final waiting = await db.waitingKeepsOutside(widget.sessionId);
+    final kept = await db.keptTimes([for (final i in changes) i.file]);
+
+    String? noteFor(SessionItem i) {
+      for (final key in i.file.reviewKeys) {
+        final title = waiting[key];
+        if (title != null) return 'Marked Keep in $title, not applied yet';
+      }
+      final at = kept[i.file.uri];
+      final decided = i.decidedAt;
+      if (at == null || (decided != null && decided.isAfter(at))) return null;
+      final date = formatShortDate(at);
+      return date.startsWith('Today')
+          ? 'Kept t${date.substring(1)}'
+          : 'Kept on $date';
+    }
+
     return [
       for (final i in changes)
-        if (i.file.reviewKeys.any(kept.contains)) i,
+        if (noteFor(i) case final note?) (item: i, note: note),
     ];
+  }
+
+  /// Duplicates about to be deleted with no copy left afterwards: the others
+  /// went meanwhile, or are marked Discard too. One list for each file, with
+  /// the copy to keep first.
+  Future<List<List<SessionItem>>> _lastCopies(List<SessionItem> ready) async {
+    final groups = <String, List<SessionItem>>{};
+    for (final i in ready) {
+      if (i.decision != DecisionType.discard || i.copies.isEmpty) continue;
+      final ids = [i.file.id, for (final f in i.copies) f.id]..sort();
+      groups.putIfAbsent(ids.join('\n'), () => []).add(i);
+    }
+    if (groups.isEmpty) return const [];
+    final state = _state;
+    final atRisk = await DuplicateScanner.groupsLosingLastCopy(
+      gateway: state.gateway,
+      groups: [
+        for (final MapEntry(:key, value: items) in groups.entries)
+          DuplicateGroup(
+            hash: key,
+            sizeBytes: items.first.file.sizeBytes,
+            files: [items.first.file, ...items.first.copies],
+          ),
+      ],
+      selectedIds: {
+        for (final items in groups.values) ...items.map((i) => i.file.id),
+      },
+      discardKeys: await state.db.discardFileKeys(),
+    );
+    return [for (final g in atRisk) groups[g.hash]!];
   }
 
   Future<bool?> _confirm({
     required String title,
-    required String body,
     required String confirm,
+    String? body,
+    List<_NotedFile> files = const [],
     String cancel = 'Go back',
     bool destructive = false,
   }) {
     return showWBottomSheet<bool>(
       context: context,
       title: title,
-      scrollable: false,
-      builder: (ctx) => Text(
-        body,
-        style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+      scrollable: files.isNotEmpty,
+      builder: (ctx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final f in files)
+            WListRow(
+              leading: WRowThumbnail(
+                child: FileThumbnail(
+                  entry: f.item.file,
+                  gateway: _state.gateway,
+                  size: WSize.leading,
+                  borderRadius: 0,
+                ),
+              ),
+              title: f.item.file.name,
+              subtitle: f.note,
+            ),
+          if (body != null)
+            Text(
+              body,
+              style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
+            ),
+        ],
       ),
       footer: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -360,17 +458,34 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   /// Back to where the cleanup started.
   void _leave() => Navigator.of(context).popUntil((r) => r.isFirst);
 
-  Future<void> _keepReviewing() async {
+  /// An edited file needs a new choice, so its mark goes and the review opens
+  /// on it.
+  Future<void> _reviewAgain(SessionItem item) async {
+    await _change((s) => _state.sessionEngine.reviewAgain(s, item.itemId));
+    final now = _session?.items
+        .where((i) => i.itemId == item.itemId)
+        .firstOrNull;
+    // It can be gone by now, which settles it.
+    if (!mounted || now == null || now.isDecided) return;
+    _setAside.remove(item.itemId);
+    await _keepReviewing(startAt: item.itemId);
+  }
+
+  /// Back to the review, at the file [startAt] when given.
+  Future<void> _keepReviewing({String? startAt}) async {
     final nav = Navigator.of(context);
     if (widget.openedFromReview) {
-      nav.pop();
+      nav.pop(startAt);
       return;
     }
     final state = _state;
     await nav.pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            ReviewScreen(sessionId: widget.sessionId, setAside: _setAside),
+        builder: (_) => ReviewScreen(
+          sessionId: widget.sessionId,
+          setAside: _setAside,
+          startAt: startAt,
+        ),
       ),
     );
     await state.refreshSessions();
@@ -562,6 +677,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           discards: discards.length,
           moves: moves.length,
           keeps: keeps.length,
+          alreadyDeleted: left.alreadyDeleted,
           toTrash: toTrash,
         ),
       ),
@@ -744,6 +860,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         );
       case _Fix.skip:
         await _skip([item]);
+      case _Fix.reviewAgain:
+        await _reviewAgain(item);
+      case _Fix.locate:
+        await _locateUnavailableFolder([item]);
       case _Fix.remove:
         await _change((s) => engine.removeItem(s, item.itemId));
       case _Fix.checkAgain:
@@ -802,7 +922,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       showWSnackbar(
         context,
         result.foundCount > 0
-            ? 'Found ${result.foundCount} of ${items.length} files in ${picked.label}.'
+            ? items.length == 1
+                  ? 'Found it in ${picked.label}.'
+                  : 'Found ${result.foundCount} of ${items.length} files in '
+                        '${picked.label}.'
+            : items.length == 1
+            ? 'That file was not found in ${picked.label}.'
             : 'None of those files were found in ${picked.label}.',
       );
     } catch (_) {
@@ -914,6 +1039,7 @@ class _TotalHero extends StatelessWidget {
     required this.discards,
     required this.moves,
     required this.keeps,
+    required this.alreadyDeleted,
     required this.toTrash,
   });
 
@@ -921,6 +1047,7 @@ class _TotalHero extends StatelessWidget {
   final int discards;
   final int moves;
   final int keeps;
+  final int alreadyDeleted;
   final bool toTrash;
 
   @override
@@ -946,7 +1073,11 @@ class _TotalHero extends StatelessWidget {
             ),
           ] else
             Text(
-              parts.isEmpty ? 'No changes yet' : 'Nothing will be deleted',
+              parts.isNotEmpty
+                  ? 'Nothing will be deleted'
+                  : alreadyDeleted > 0
+                  ? 'Nothing left to apply'
+                  : 'No changes yet',
               style: WType.title.copyWith(color: c.ink),
             ),
           if (parts.isNotEmpty) ...[
@@ -954,6 +1085,16 @@ class _TotalHero extends StatelessWidget {
             Text(
               parts.join(', '),
               style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ],
+          if (alreadyDeleted > 0) ...[
+            const SizedBox(height: WSpace.xxs),
+            Text(
+              alreadyDeleted == 1
+                  ? '1 file was already deleted, so it counts as done'
+                  : '$alreadyDeleted files were already deleted, so they '
+                        'count as done',
+              style: WType.caption.copyWith(color: c.inkMuted),
             ),
           ],
           if (discards > 0) ...[
@@ -1278,6 +1419,8 @@ enum _Fix {
   retry('Retry'),
   keepBoth('Keep both'),
   skip('Skip'),
+  reviewAgain('Review again'),
+  locate('Locate folder'),
   remove('Remove'),
   checkAgain('Check again'),
   markDone('Mark done'),
@@ -1294,7 +1437,8 @@ List<_Fix> _fixesFor(SessionItem item) {
   final err = (item.lastError ?? '').toLowerCase();
   return switch (item.executionStatus) {
     ExecutionStatus.conflict => [_Fix.keepBoth, _Fix.skip],
-    ExecutionStatus.unavailable => [_Fix.checkAgain, _Fix.remove],
+    ExecutionStatus.changed => [_Fix.reviewAgain, _Fix.skip],
+    ExecutionStatus.unavailable => [_Fix.checkAgain, _Fix.locate, _Fix.remove],
     ExecutionStatus.trashUnavailable => [_Fix.deleteForGood, _Fix.keepInstead],
     ExecutionStatus.needsInspection => [_Fix.checkAgain, _Fix.markDone],
     _ when err.contains('destination') => [_Fix.chooseFolder, _Fix.skip],
