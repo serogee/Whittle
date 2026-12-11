@@ -1769,7 +1769,7 @@ class WhittleDatabase implements FileHashCache {
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'move' THEN 1 ELSE 0 END) AS moves,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'keep' THEN 1 ELSE 0 END) AS keeps,
         SUM(CASE WHEN i.applied = 0 AND i.execution_status IN
-              ('failed','unavailable','conflict','needsInspection','trashUnavailable')
+              ('failed','unavailable','changed','conflict','needsInspection','trashUnavailable')
             THEN 1 ELSE 0 END) AS issues
       FROM sessions s
       LEFT JOIN session_items i ON i.session_id = s.id
@@ -2151,31 +2151,64 @@ class WhittleDatabase implements FileHashCache {
     required String sessionId,
   }) async {
     if (files.isEmpty) return const [];
+    final copies = await _itemsOutside(sessionId, files, DecisionType.unmarked);
+    if (copies.isEmpty) return const [];
+    final db = await database;
+    await db.transaction(
+      (txn) => _deleteItems(txn, [for (final c in copies) c.itemId]),
+    );
+    return deleteFinishedSessions(only: {for (final c in copies) c.sessionId});
+  }
+
+  /// [files] were deleted in [sessionId], so a Discard of the same file in any
+  /// other session has nothing left to do. Returns the sessions this
+  /// completed, which are deleted.
+  Future<List<String>> settleDiscardedCopies(
+    List<FileEntry> files, {
+    required String sessionId,
+  }) async {
+    if (files.isEmpty) return const [];
+    final copies = await _itemsOutside(sessionId, files, DecisionType.discard);
+    for (final c in copies) {
+      await updateItemExecution(
+        itemId: c.itemId,
+        status: ExecutionStatus.succeeded,
+        lastError: SessionItem.alreadyDeleted,
+        applied: true,
+        retireUndo: true,
+      );
+    }
+    if (copies.isEmpty) return const [];
+    return deleteFinishedSessions(only: {for (final c in copies) c.sessionId});
+  }
+
+  /// Items of every session except [sessionId] that are one of [files] and
+  /// have this [decision], not applied yet.
+  Future<List<({String itemId, String sessionId})>> _itemsOutside(
+    String sessionId,
+    List<FileEntry> files,
+    DecisionType decision,
+  ) async {
     final db = await database;
     final rows = await db.query(
       'session_items',
       columns: ['item_id', 'session_id', 'file_json'],
-      where: "applied = 0 AND decision = 'unmarked' AND session_id != ?",
-      whereArgs: [sessionId],
+      where: 'applied = 0 AND decision = ? AND session_id != ?',
+      whereArgs: [decision.name, sessionId],
     );
-    final gone = {for (final f in files) ...f.reviewKeys};
-    final copies = await _offUiThread(
+    final keys = {for (final f in files) ...f.reviewKeys};
+    return _offUiThread(
       rows,
       (rows) => [
         for (final r in rows)
           if (_decodeFiles([r['file_json']! as String])
-              .any((f) => f.reviewKeys.any(gone.contains)))
+              .any((f) => f.reviewKeys.any(keys.contains)))
             (
               itemId: r['item_id']! as String,
               sessionId: r['session_id']! as String,
             ),
       ],
     );
-    if (copies.isEmpty) return const [];
-    await db.transaction(
-      (txn) => _deleteItems(txn, [for (final c in copies) c.itemId]),
-    );
-    return deleteFinishedSessions(only: {for (final c in copies) c.sessionId});
   }
 
   Future<void> removeItemFromSession(String sessionId, String itemId) =>

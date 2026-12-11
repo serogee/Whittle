@@ -24,6 +24,7 @@ class _Left {
           .toList(),
       issues = s.items.where(_isIssue).toList(),
       applied = s.items.where((i) => i.applied).length,
+      alreadyDeleted = s.items.where((i) => i.wasAlreadyDeleted).length,
       undecided = s.items
           .where((i) => !i.isDecided && !_isSkipped(i, setAside))
           .length,
@@ -37,6 +38,10 @@ class _Left {
   /// Marked, but the last try did not go through. Never retried on its own.
   final List<SessionItem> issues;
   final int applied;
+
+  /// Files marked Discard that were deleted somewhere else first. They count
+  /// as applied.
+  final int alreadyDeleted;
 
   /// Files with no choice that were not skipped either.
   final int undecided;
@@ -450,17 +455,34 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   /// Back to where the cleanup started.
   void _leave() => Navigator.of(context).popUntil((r) => r.isFirst);
 
-  Future<void> _keepReviewing() async {
+  /// An edited file needs a new choice, so its mark goes and the review opens
+  /// on it.
+  Future<void> _reviewAgain(SessionItem item) async {
+    await _change((s) => _state.sessionEngine.reviewAgain(s, item.itemId));
+    final now = _session?.items
+        .where((i) => i.itemId == item.itemId)
+        .firstOrNull;
+    // It can be gone by now, which settles it.
+    if (!mounted || now == null || now.isDecided) return;
+    _setAside.remove(item.itemId);
+    await _keepReviewing(startAt: item.itemId);
+  }
+
+  /// Back to the review, at the file [startAt] when given.
+  Future<void> _keepReviewing({String? startAt}) async {
     final nav = Navigator.of(context);
     if (widget.openedFromReview) {
-      nav.pop();
+      nav.pop(startAt);
       return;
     }
     final state = _state;
     await nav.pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            ReviewScreen(sessionId: widget.sessionId, setAside: _setAside),
+        builder: (_) => ReviewScreen(
+          sessionId: widget.sessionId,
+          setAside: _setAside,
+          startAt: startAt,
+        ),
       ),
     );
     await state.refreshSessions();
@@ -652,6 +674,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
           discards: discards.length,
           moves: moves.length,
           keeps: keeps.length,
+          alreadyDeleted: left.alreadyDeleted,
           toTrash: toTrash,
         ),
       ),
@@ -834,6 +857,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         );
       case _Fix.skip:
         await _skip([item]);
+      case _Fix.reviewAgain:
+        await _reviewAgain(item);
+      case _Fix.locate:
+        await _locateUnavailableFolder([item]);
       case _Fix.remove:
         await _change((s) => engine.removeItem(s, item.itemId));
       case _Fix.checkAgain:
@@ -892,7 +919,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       showWSnackbar(
         context,
         result.foundCount > 0
-            ? 'Found ${result.foundCount} of ${items.length} files in ${picked.label}.'
+            ? items.length == 1
+                  ? 'Found it in ${picked.label}.'
+                  : 'Found ${result.foundCount} of ${items.length} files in '
+                        '${picked.label}.'
+            : items.length == 1
+            ? 'That file was not found in ${picked.label}.'
             : 'None of those files were found in ${picked.label}.',
       );
     } catch (_) {
@@ -1004,6 +1036,7 @@ class _TotalHero extends StatelessWidget {
     required this.discards,
     required this.moves,
     required this.keeps,
+    required this.alreadyDeleted,
     required this.toTrash,
   });
 
@@ -1011,6 +1044,7 @@ class _TotalHero extends StatelessWidget {
   final int discards;
   final int moves;
   final int keeps;
+  final int alreadyDeleted;
   final bool toTrash;
 
   @override
@@ -1036,7 +1070,11 @@ class _TotalHero extends StatelessWidget {
             ),
           ] else
             Text(
-              parts.isEmpty ? 'No changes yet' : 'Nothing will be deleted',
+              parts.isNotEmpty
+                  ? 'Nothing will be deleted'
+                  : alreadyDeleted > 0
+                  ? 'Nothing left to apply'
+                  : 'No changes yet',
               style: WType.title.copyWith(color: c.ink),
             ),
           if (parts.isNotEmpty) ...[
@@ -1044,6 +1082,16 @@ class _TotalHero extends StatelessWidget {
             Text(
               parts.join(', '),
               style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            ),
+          ],
+          if (alreadyDeleted > 0) ...[
+            const SizedBox(height: WSpace.xxs),
+            Text(
+              alreadyDeleted == 1
+                  ? '1 file was already deleted, so it counts as done'
+                  : '$alreadyDeleted files were already deleted, so they '
+                        'count as done',
+              style: WType.caption.copyWith(color: c.inkMuted),
             ),
           ],
           if (discards > 0) ...[
@@ -1368,6 +1416,8 @@ enum _Fix {
   retry('Retry'),
   keepBoth('Keep both'),
   skip('Skip'),
+  reviewAgain('Review again'),
+  locate('Locate folder'),
   remove('Remove'),
   checkAgain('Check again'),
   markDone('Mark done'),
@@ -1384,7 +1434,8 @@ List<_Fix> _fixesFor(SessionItem item) {
   final err = (item.lastError ?? '').toLowerCase();
   return switch (item.executionStatus) {
     ExecutionStatus.conflict => [_Fix.keepBoth, _Fix.skip],
-    ExecutionStatus.unavailable => [_Fix.checkAgain, _Fix.remove],
+    ExecutionStatus.changed => [_Fix.reviewAgain, _Fix.skip],
+    ExecutionStatus.unavailable => [_Fix.checkAgain, _Fix.locate, _Fix.remove],
     ExecutionStatus.trashUnavailable => [_Fix.deleteForGood, _Fix.keepInstead],
     ExecutionStatus.needsInspection => [_Fix.checkAgain, _Fix.markDone],
     _ when err.contains('destination') => [_Fix.chooseFolder, _Fix.skip],

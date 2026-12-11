@@ -23,6 +23,9 @@ enum ExecutionStatus {
   succeeded,
   failed,
   unavailable,
+
+  /// Edited since it was listed, so the mark may not be right any more.
+  changed,
   conflict,
   needsInspection,
   trashUnavailable;
@@ -411,6 +414,12 @@ class SessionItem {
   /// The other copies a duplicate scan found of this file.
   final List<FileEntry> copies;
 
+  /// [lastError] of a Discard that counts as done because the file was already
+  /// deleted.
+  static const String alreadyDeleted = 'Already deleted.';
+
+  bool get wasAlreadyDeleted => applied && lastError == alreadyDeleted;
+
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
 
   /// Applied or marked, so nothing is left to choose.
@@ -545,7 +554,11 @@ class CleanupSession {
   int get skippedCount => items.where((i) => i.skipped && !i.isDecided).length;
 
   int get pendingDiscardBytes => pendingDiscards
-      .where((item) => item.executionStatus != ExecutionStatus.unavailable)
+      .where(
+        (item) =>
+            item.executionStatus != ExecutionStatus.unavailable &&
+            item.executionStatus != ExecutionStatus.changed,
+      )
       .fold(
         0,
         (sum, item) =>
@@ -557,6 +570,7 @@ class CleanupSession {
         !i.applied &&
         (i.executionStatus == ExecutionStatus.failed ||
             i.executionStatus == ExecutionStatus.unavailable ||
+            i.executionStatus == ExecutionStatus.changed ||
             i.executionStatus == ExecutionStatus.conflict ||
             i.executionStatus == ExecutionStatus.needsInspection ||
             i.executionStatus == ExecutionStatus.trashUnavailable),

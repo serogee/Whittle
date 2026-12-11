@@ -116,7 +116,8 @@ class ReviewController extends ChangeNotifier {
 
   int get unavailableCount => unavailableItems.length;
 
-  Future<void> load() => _run(() async {
+  /// Opens on the file [startAt] when it is there.
+  Future<void> load({String? startAt}) => _run(() async {
     var loaded = await db.loadSession(sessionId);
     if (loaded != null) {
       loaded = await engine.reconcileOnResume(loaded);
@@ -126,9 +127,19 @@ class ReviewController extends ChangeNotifier {
       ]);
       _show(loaded);
       currentIndex = _firstToReview;
+      _goTo(startAt);
     }
     loading = false;
   });
+
+  /// Shows one file in the cards, if the review has it.
+  void _goTo(String? itemId) {
+    final index = session!.items.indexWhere((i) => i.itemId == itemId);
+    if (index < 0) return;
+    currentIndex = index;
+    focusIndex = index;
+    mode = ReviewMode.cards;
+  }
 
   /// The first file not seen yet, then the first skipped one.
   int get _firstToReview {
@@ -152,8 +163,9 @@ class ReviewController extends ChangeNotifier {
   });
 
   /// Re-reads the session (after Final Review changed it). When files were
-  /// applied or removed there, review continues at the first file left.
-  Future<void> reload() => _run(() async {
+  /// applied or removed there, review continues at the first file left, or at
+  /// [goTo].
+  Future<void> reload({String? goTo}) => _run(() async {
     final before = length;
     final loaded = await db.loadSession(sessionId);
     if (loaded == null) return;
@@ -167,6 +179,7 @@ class ReviewController extends ChangeNotifier {
     } else {
       currentIndex = currentIndex.clamp(0, length - 1);
     }
+    _goTo(goTo);
   });
 
   void setMode(ReviewMode next) {

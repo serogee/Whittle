@@ -1745,13 +1745,8 @@ class WhittleStorageBridge(
                 if (!file.canRead()) {
                     return mapOf("state" to "accessLost", "reason" to "Storage access was lost.")
                 }
-                if (expectedSize >= 0 && file.length() != expectedSize) {
-                    return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
-                }
-                if (expectedModified > 0 && kotlin.math.abs(file.lastModified() - expectedModified) > 2000L) {
-                    return mapOf("state" to "unavailable", "reason" to "File was modified externally.")
-                }
-                return mapOf("state" to "verified")
+                return changedSince(expectedSize, expectedModified, file.length(), file.lastModified())
+                    ?: mapOf("state" to "verified")
             }
             val uri = Uri.parse(uriStr)
             if (uriStr.startsWith("content://media/")) {
@@ -1773,12 +1768,7 @@ class WhittleStorageBridge(
                     val relPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && c.columnCount > 3) {
                         c.getString(3)?.trimEnd('/')
                     } else null
-                    if (expectedSize >= 0 && size != expectedSize) {
-                        return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
-                    }
-                    if (expectedModified > 0 && kotlin.math.abs(mod - expectedModified) > 2000L) {
-                        return mapOf("state" to "unavailable", "reason" to "File was modified externally.")
-                    }
+                    changedSince(expectedSize, expectedModified, size, mod)?.let { return it }
                     val nameChanged = !expectedName.isNullOrEmpty() &&
                         !actualName.isNullOrEmpty() &&
                         actualName != expectedName
@@ -1797,7 +1787,7 @@ class WhittleStorageBridge(
                     }
                     return mapOf("state" to "verified")
                 }
-                mapOf("state" to "unavailable", "reason" to "File could not be queried.")
+                noAnswer
             } else {
                 val doc = DocumentFile.fromSingleUri(activity, uri)
                 if (doc == null || !doc.exists()) {
@@ -1806,16 +1796,34 @@ class WhittleStorageBridge(
                 if (!doc.canRead()) {
                     return mapOf("state" to "accessLost", "reason" to "Folder permission was lost.")
                 }
-                if (expectedSize >= 0 && doc.length() != expectedSize) {
-                    return mapOf("state" to "unavailable", "reason" to "File size changed since review.")
-                }
-                mapOf("state" to "verified")
+                changedSince(expectedSize, expectedModified, doc.length(), doc.lastModified())
+                    ?: mapOf("state" to "verified")
             }
         } catch (_: SecurityException) {
             mapOf("state" to "accessLost", "reason" to "Permission to access this file was revoked.")
-        } catch (e: Exception) {
-            mapOf("state" to "unavailable", "reason" to (e.message ?: "File unavailable."))
+        } catch (_: Exception) {
+            noAnswer
         }
+    }
+
+    /** Not knowing is never reported as a file that is gone. */
+    private val noAnswer = mapOf(
+        "state" to "accessLost",
+        "reason" to "Android did not answer about this file. Try again."
+    )
+
+    /** The "changed" state with the new values, or null when the file is as expected. */
+    private fun changedSince(
+        expectedSize: Long,
+        expectedModified: Long,
+        size: Long,
+        modified: Long
+    ): Map<String, Any?>? {
+        val sameSize = expectedSize < 0 || size == expectedSize
+        val sameDate = expectedModified <= 0 || modified <= 0 ||
+            kotlin.math.abs(modified - expectedModified) <= 2000L
+        return if (sameSize && sameDate) null
+        else mapOf("state" to "changed", "sizeBytes" to size, "modifiedAt" to modified)
     }
 
     private fun isDestinationWritable(uriStr: String): Boolean {

@@ -405,4 +405,81 @@ void main() {
     expect(kept, isEmpty);
     await close(tester);
   });
+
+  testWidgets('an edited file is reviewed again, a deleted one is done', (
+    tester,
+  ) async {
+    await open(tester, total: 4, discards: 2, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final files = (await stored(tester))!.items;
+    await tester.runAsync(() async {
+      await File(files[0].file.uri).delete();
+      await File(files[1].file.uri)
+          .writeAsString('more', mode: FileMode.append);
+    });
+    await show(tester);
+    await waitFor(
+      tester,
+      find.text('1 file was already deleted, so it counts as done'),
+    );
+    expect(
+      find.text(
+        'Edited after you marked it. Look at it again before discarding.',
+      ),
+      findsOneWidget,
+    );
+    await press(tester, 'Review again');
+    await waitFor(tester, find.text('start'));
+    final after = (await stored(tester))!.items;
+    expect(after[0].applied, isTrue);
+    expect(after[1].applied, isFalse);
+    expect(after[1].decision, DecisionType.unmarked);
+    await close(tester);
+  });
+
+  testWidgets('one missing file offers its folder too', (tester) async {
+    await open(tester, total: 3, discards: 1, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final first = (await stored(tester))!.items.first;
+    gateway.identityOverride[first.file.name] = IdentityState.unavailable;
+    await show(tester);
+    await waitFor(tester, button('Locate folder'));
+    expect(button('Check again'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('files deleted here are done in another cleanup too', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    late String waiting;
+    late String finished;
+    await tester.runAsync(() async {
+      final files = (await db.loadSession(sessionId))!.items;
+      Future<String> other(List<FileEntry> files) async {
+        final session = await appState.createSession(
+          title: 'Other',
+          subtitle: '',
+          files: files,
+        );
+        await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+          session: session,
+          itemId: session.items.first.itemId,
+          newDecision: DecisionType.discard,
+        );
+        return session.id;
+      }
+
+      waiting = await other([files[0].file, files[2].file]);
+      finished = await other([files[1].file]);
+    });
+    await apply(tester);
+    await tester.runAsync(() async {
+      final items = (await db.loadSession(waiting))!.items;
+      expect([for (final i in items) i.wasAlreadyDeleted], [true, false]);
+      // Nothing was left to do there.
+      expect(await db.loadSession(finished), isNull);
+    });
+    await close(tester);
+  });
 }

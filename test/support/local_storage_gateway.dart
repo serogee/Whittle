@@ -807,20 +807,14 @@ class LocalTestStorageGateway extends StorageGateway {
       );
     }
     final stat = await f.stat();
-    if (stat.size != file.sizeBytes) {
-      return const IdentityCheckResult(
-        state: IdentityState.unavailable,
-        reason: 'File size changed since it was queued.',
-      );
-    }
-    final diffMs =
-        (stat.modified.millisecondsSinceEpoch -
-                file.modifiedAt.millisecondsSinceEpoch)
-            .abs();
-    if (diffMs > 2000) {
-      return const IdentityCheckResult(
-        state: IdentityState.unavailable,
-        reason: 'File was modified externally.',
+    final diff = stat.modified.difference(file.modifiedAt).abs();
+    if (stat.size != file.sizeBytes || diff.inMilliseconds > 2000) {
+      return IdentityCheckResult(
+        state: IdentityState.changed,
+        refreshedFile: file.edited(
+          sizeBytes: stat.size,
+          modifiedAt: stat.modified,
+        ),
       );
     }
     return const IdentityCheckResult(state: IdentityState.verified);
