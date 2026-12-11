@@ -259,7 +259,7 @@ void main() {
     expect(find.text('40%, 4 of 10 reviewed, 1 skipped'), findsOneWidget);
 
     await open(tester, const SessionsScreen());
-    expect(find.textContaining('4 of 10, '), findsOneWidget);
+    expect(find.textContaining('4 of 10, 1 skipped, '), findsOneWidget);
     expect(find.textContaining('to free'), findsNothing);
     await close(tester);
   });
@@ -270,6 +270,42 @@ void main() {
     expect(find.text('Ready to check'), findsOneWidget);
     await open(tester, const SessionsScreen());
     expect(find.textContaining('Ready to check, '), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('files that were skipped or failed show in every status', (
+    tester,
+  ) async {
+    await start(tester, marked: 9);
+    SessionSummary summary() => appState.sessions.single;
+    Future<void> fail(int count) async {
+      final items = (await db.loadSession(summary().id))!.items;
+      for (final i in items.take(count)) {
+        await db.updateItemExecution(
+          itemId: i.itemId,
+          status: ExecutionStatus.failed,
+          lastError: 'No',
+        );
+      }
+      await appState.refreshSessions();
+    }
+
+    expect(summary().statusLabel, '90%, 1 skipped');
+    expect(SessionSummary.statusOf([summary()]), '9 of 10, 1 skipped');
+    await tester.runAsync(() => fail(1));
+    expect(summary().statusLabel, '90%, 1 skipped, 1 needs a look');
+
+    await tester.runAsync(() async {
+      final last = (await db.loadSession(summary().id))!;
+      await appState.sessionEngine.cycleGalleryItem(last, 9);
+      await fail(3);
+    });
+    expect(summary().statusLabel, '3 need a look');
+    await open(tester, const HomeScreen());
+    expect(find.textContaining('3 need a look'), findsOneWidget);
+    expect(find.text('Ready to check'), findsNothing);
+    await open(tester, const SessionsScreen());
+    expect(find.textContaining('3 need a look, '), findsOneWidget);
     await close(tester);
   });
 }

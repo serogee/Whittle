@@ -722,16 +722,32 @@ class SessionSummary {
   int get percent => percentOf(reviewedCount, totalCount);
   bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
 
-  /// "In progress, 40%"
-  String get statusLabel =>
-      isComplete ? 'Ready to check' : 'In progress, $percent%';
+  /// "Ready to check" once every file is marked, unless changes did not go
+  /// through.
+  String get completeLabel => _problems ?? 'Ready to check';
 
-  /// "In progress, 49 of 50", so a cleanup of some files is not taken for one
+  String? get _problems => issueCount == 0
+      ? null
+      : '${formatCount(issueCount)} ${issueCount == 1 ? 'needs' : 'need'} '
+            'a look';
+
+  /// What still needs attention: "2 skipped", "3 need a look".
+  List<String> get remarks => [
+    if (skippedCount > 0) '${formatCount(skippedCount)} skipped',
+    ?_problems,
+  ];
+
+  /// "In progress, 40%", or "95%, 2 skipped"
+  String get statusLabel => _status('$percent%');
+
+  /// The same with "49 of 50", so a cleanup of some files is not taken for one
   /// of the whole group.
-  String get _coverage => isComplete
-      ? 'Ready to check'
-      : 'In progress, ${formatCount(reviewedCount)} of '
-            '${formatCount(totalCount)}';
+  String get _coverage =>
+      _status('${formatCount(reviewedCount)} of ${formatCount(totalCount)}');
+
+  String _status(String soFar) => isComplete
+      ? completeLabel
+      : [if (remarks.isEmpty) 'In progress', soFar, ...remarks].join(', ');
 
   /// One line for all unfinished cleanups of a group or suggestion.
   static String? statusOf(List<SessionSummary> sessions) =>
