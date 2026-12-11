@@ -19,6 +19,9 @@ class CleanupSource {
     required this.key,
     this.filter,
     this.filterKey,
+    this.label,
+    this.originTabId,
+    this.recursive = false,
   });
 
   final CleanupSourceKind kind;
@@ -31,6 +34,13 @@ class CleanupSource {
 
   /// The filters in use, exactly. See [SessionSummary.filterKey].
   final String? filterKey;
+
+  /// Says where it started in History, when [kind] alone does not.
+  final String? label;
+
+  /// The tab in Files it was started from, and whether subfolders count.
+  final String? originTabId;
+  final bool recursive;
 }
 
 /// Starts a cleanup of [files], which are all files of a group or suggestion.
@@ -39,20 +49,25 @@ class CleanupSource {
 /// Asks first when there is a choice: an unfinished cleanup of the same
 /// [source] can be resumed, with new files added when its filters are the
 /// same, and kept files can be reviewed again. [limit] takes only the first
-/// files.
+/// files. With [asPage] the review opens over this screen instead of in a tab.
 Future<void> chooseCleanup(
   BuildContext context, {
   required String title,
   required List<FileEntry> files,
   required CleanupSource source,
   int? limit,
+  bool asPage = false,
 }) async {
   final state = WhittleScope.read(context);
   await state.refreshSessions();
   final unfinished = state.sessionsFrom(source.key);
   final split = CleanupFiles.split(
     files,
-    await state.db.loadLibraryReviews(),
+    // Not the index: Files lists files by path, and the index may not.
+    LibraryReviews(
+      keptAt: await state.db.keptTimes(files),
+      markedKeys: await state.db.markedFileKeys(),
+    ),
     inThisCleanup: unfinished.isEmpty
         ? const {}
         : await state.db.fileKeysInSessions([for (final s in unfinished) s.id]),
@@ -64,13 +79,19 @@ Future<void> chooseCleanup(
   final left = capped(split.left);
   final all = capped(split.all);
 
-  Future<void> start(List<FileEntry> chosen) =>
-      _startCleanup(context, title: title, files: chosen, source: source);
+  Future<void> start(List<FileEntry> chosen) => _startCleanup(
+    context,
+    title: title,
+    files: chosen,
+    source: source,
+    asPage: asPage,
+  );
   Future<void> resume(SessionSummary s) => resumeCleanupSession(
     context,
     s.id,
     reviewDone: s.isComplete,
     title: s.title,
+    asPage: asPage,
   );
 
   if (unfinished.isEmpty) {
@@ -119,6 +140,7 @@ Future<void> chooseCleanup(
     session.id,
     reviewDone: false,
     title: session.title,
+    asPage: asPage,
   );
 }
 
@@ -291,6 +313,7 @@ Future<void> _startCleanup(
   required String title,
   required List<FileEntry> files,
   required CleanupSource source,
+  required bool asPage,
 }) async {
   final state = WhittleScope.read(context);
   final bytes = files.fold<int>(
@@ -299,15 +322,20 @@ Future<void> _startCleanup(
   );
   final session = await state.createSession(
     title: title,
-    subtitle: '${files.length} files, ${formatBytes(bytes)}',
+    subtitle:
+        '${files.length} files, ${formatBytes(bytes)}'
+        '${source.recursive ? ', with subfolders' : ''}',
     files: files,
+    originTabId: source.originTabId,
+    recursive: source.recursive,
     sourceKind: source.kind,
+    sourceLabel: source.label,
     sourceKey: source.key,
     sourceFilter: source.filter,
     filterKey: source.filterKey,
   );
   if (!context.mounted) return;
-  final shell = AppShellScope.maybeOf(context);
+  final shell = asPage ? null : AppShellScope.maybeOf(context);
   if (shell != null) {
     shell.openReview(session.id, session.title);
     await state.refreshSessions();
@@ -329,9 +357,10 @@ Future<void> resumeCleanupSession(
   String sessionId, {
   required bool reviewDone,
   String? title,
+  bool asPage = false,
 }) async {
   final state = WhittleScope.read(context);
-  final shell = AppShellScope.maybeOf(context);
+  final shell = asPage ? null : AppShellScope.maybeOf(context);
   if (shell != null && !reviewDone) {
     final label =
         title ??
