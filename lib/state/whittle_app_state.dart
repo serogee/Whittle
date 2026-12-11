@@ -1546,6 +1546,7 @@ class WhittleAppState extends ChangeNotifier {
     String? sourceLabel,
     String? sourceKey,
     String? sourceFilter,
+    String? filterKey,
     Map<String, List<FileEntry>> copies = const {},
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
@@ -1561,6 +1562,7 @@ class WhittleAppState extends ChangeNotifier {
       sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
       sourceKey: sourceKey,
       sourceFilter: sourceFilter,
+      filterKey: filterKey,
       copies: copies,
     );
     await refreshSessions();

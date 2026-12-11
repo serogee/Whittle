@@ -25,6 +25,7 @@ void main() {
     kind: CleanupSourceKind.groupCleanup,
     key: 'folder:DCIM/Camera',
     filter: 'Videos, over 50 MB',
+    filterKey: 'types=videos:mp4;size=mb50',
   );
 
   Future<void> settle(WidgetTester tester) async {
@@ -108,6 +109,7 @@ void main() {
     required int marked,
     String? key,
     String? filter,
+    String? filterKey,
   }) async {
     final s = await appState.createSession(
       title: 'Earlier',
@@ -115,6 +117,7 @@ void main() {
       files: some,
       sourceKey: key,
       sourceFilter: filter,
+      filterKey: filterKey,
     );
     for (final item in s.items.take(marked)) {
       await db.recordDecisionAtomic(
@@ -141,6 +144,7 @@ void main() {
     expect(await started(tester), uris(files.take(4)));
     expect(appState.sessions.single.sourceKey, source.key);
     expect(appState.sessions.single.sourceFilter, source.filter);
+    expect(appState.sessions.single.hasFilter(source.filterKey), isTrue);
     await close(tester);
   });
 
@@ -191,7 +195,8 @@ void main() {
 
     // A new one takes only files the unfinished one does not have.
     await start(tester, before: before);
-    await press(tester, 'Start new');
+    expect(find.textContaining('Add '), findsNothing);
+    await press(tester, 'Start new with 5 files');
     expect(await started(tester), uris(files.skip(5)));
     expect(appState.sessions, hasLength(2));
     await close(tester);
@@ -202,7 +207,13 @@ void main() {
   ) async {
     await start(
       tester,
-      before: () => session(files, marked: 2, key: source.key),
+      before: () => session(
+        files,
+        marked: 2,
+        key: source.key,
+        filter: source.filter,
+        filterKey: source.filterKey,
+      ),
     );
     expect(await started(tester), uris(files));
     expect(appState.sessions, hasLength(1));
@@ -219,8 +230,92 @@ void main() {
     );
     expect(find.text('In progress, 50%'), findsOneWidget);
     expect(find.text('In progress, 25%'), findsOneWidget);
-    await press(tester, 'Start new');
+    await press(tester, 'Start new with 4 files');
     expect(await started(tester), uris(files.skip(6)));
+    await close(tester);
+  });
+
+  /// An unfinished cleanup with the same filter as now.
+  Future<void> sameFilter(List<FileEntry> some, {required int marked}) =>
+      session(
+        some,
+        marked: marked,
+        key: source.key,
+        filter: source.filter,
+        filterKey: source.filterKey,
+      );
+
+  testWidgets('new files can join the cleanup with the same filter', (
+    tester,
+  ) async {
+    Future<void> before() => sameFilter(files.take(5).toList(), marked: 5);
+    await start(tester, before: before);
+    expect(find.text('5 new files since you started'), findsOneWidget);
+    await press(tester, 'Add 5 new files and resume');
+    expect(await started(tester), uris(files));
+    expect(appState.sessions.single.totalCount, 10);
+    expect(appState.sessions.single.reviewedCount, 5);
+    await close(tester);
+
+    // With a limit, the next files are older ones.
+    await start(tester, before: before, limit: 3);
+    expect(find.textContaining('Add '), findsNothing);
+    await press(tester, 'Start new with 3 files');
+    expect(await started(tester), uris(files.sublist(5, 8)));
+    await close(tester);
+  });
+
+  testWidgets('of several cleanups, it names the one new files join', (
+    tester,
+  ) async {
+    await start(
+      tester,
+      before: () async {
+        await sameFilter(files.sublist(0, 2), marked: 1);
+        await session(
+          files.sublist(2, 6),
+          marked: 1,
+          key: source.key,
+          filter: 'Images',
+          filterKey: 'types=images:jpg',
+        );
+      },
+    );
+    expect(
+      find.text(
+        '4 new files. They join the Videos, over 50 MB cleanup, '
+        'the same filter as now.',
+      ),
+      findsOneWidget,
+    );
+    await press(tester, 'Add 4 new files and resume');
+    expect(await started(tester), uris([...files.take(2), ...files.skip(6)]));
+    await close(tester);
+  });
+
+  testWidgets('a cleanup with another filter never opens unasked', (
+    tester,
+  ) async {
+    Future<void> before() async {
+      await session(
+        files.take(2).toList(),
+        marked: 1,
+        key: source.key,
+        filter: 'Images',
+        filterKey: 'types=images:jpg',
+      );
+      files = files.sublist(2);
+      await db.markFilesAppliedReviewed(files);
+    }
+
+    await start(tester, before: before);
+    expect(find.byType(ReviewScreen), findsNothing);
+    expect(
+      find.text('You already kept everything that matches your filter now'),
+      findsOneWidget,
+    );
+    await press(tester, 'Review 8 again');
+    expect(await started(tester), uris(files));
     await close(tester);
   });
 

@@ -257,7 +257,11 @@ class ReviewController extends ChangeNotifier {
   /// background.
   Future<void> refresh() => _run(() async {
     final loaded = await db.loadSession(sessionId);
-    if (loaded != null) _showInPlace(await _withoutKept(loaded));
+    if (loaded == null) return;
+    final wasDone = decidedCount == totalCount;
+    _showInPlace(await _withoutKept(loaded));
+    // Files were added to a cleanup that had every file marked.
+    if (wasDone && decidedCount < totalCount) currentIndex = _firstToReview;
   });
 
   List<SessionItem> _leftOut = const [];

@@ -1668,6 +1668,7 @@ class WhittleDatabase implements FileHashCache {
     String? sourceLabel,
     String? sourceKey,
     String? sourceFilter,
+    String? filterKey,
     Map<String, List<FileEntry>> copies = const {},
   }) async {
     final db = await database;
@@ -1689,6 +1690,7 @@ class WhittleDatabase implements FileHashCache {
         'source_label': sourceLabel,
         'source_key': sourceKey,
         'source_filter': sourceFilter,
+        'filter_key': filterKey,
         'active_review_ms': 0,
       });
 
@@ -1747,7 +1749,7 @@ class WhittleDatabase implements FileHashCache {
         : 'WHERE COALESCE(s.kind, \'real\') = ?';
     final rows = await db.rawQuery('''
       SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
-        s.source_key, s.source_filter,
+        s.source_key, s.source_filter, s.filter_key,
         COUNT(i.item_id) AS total,
         SUM(CASE WHEN i.applied = 1 OR i.decision != 'unmarked' THEN 1 ELSE 0 END) AS reviewed,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'unmarked' AND i.skipped = 1 THEN 1 ELSE 0 END) AS skipped,
@@ -1782,6 +1784,7 @@ class WhittleDatabase implements FileHashCache {
           kind: r['kind'] as String?,
           sourceKey: r['source_key'] as String?,
           sourceFilter: r['source_filter'] as String?,
+          filterKey: r['filter_key'] as String?,
           totalCount: n(r['total']),
           reviewedCount: n(r['reviewed']),
           skippedCount: n(r['skipped']),
@@ -2230,6 +2233,48 @@ class WhittleDatabase implements FileHashCache {
         where: 'id = ?',
         whereArgs: [sessionId],
       );
+    });
+  }
+
+  /// Adds [files] at the end of a session, except ones it already has.
+  Future<void> addFilesToSession(
+    String sessionId,
+    List<FileEntry> files,
+  ) async {
+    final db = await database;
+    final has = await fileKeysInSessions([sessionId]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      final rows = await txn.rawQuery(
+        'SELECT MAX(order_index) AS last FROM session_items '
+        'WHERE session_id = ?',
+        [sessionId],
+      );
+      var next = ((rows.first['last'] as num?)?.toInt() ?? -1) + 1;
+      final batch = txn.batch();
+      for (final file in files) {
+        if (file.reviewKeys.any(has.contains)) continue;
+        batch.insert('session_items', {
+          ..._newItemRow(
+            SessionItem(
+              // Not the same as a removed file, which can still come back.
+              itemId: '${sessionId}_item_${now.microsecondsSinceEpoch}_$next',
+              sessionId: sessionId,
+              orderIndex: next,
+              file: file,
+            ),
+          ),
+          'added_at': now.millisecondsSinceEpoch,
+        });
+        next++;
+      }
+      batch.update(
+        'sessions',
+        {'updated_at': now.millisecondsSinceEpoch},
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+      await batch.commit(noResult: true);
     });
   }
 

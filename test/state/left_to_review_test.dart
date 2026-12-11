@@ -120,6 +120,42 @@ void main() {
     expect((await db.loadSession('applied'))!.items, hasLength(1));
   });
 
+  test('files added to a session go last, and never twice', () async {
+    await mark([shots[0], shots[1]], 's');
+    await db.addFilesToSession('s', [shots[1], shots[3], shots[2]]);
+    await db.addFilesToSession('s', [shots[2]]);
+    final items = (await db.loadSession('s'))!.items;
+    expect(
+      [for (final i in items) i.file.name],
+      ['a.jpg', 'b.jpg', 'd.jpg', 'c.jpg'],
+    );
+    expect([for (final i in items) i.isDecided], [true, true, false, false]);
+    expect(
+      [for (final i in items) i.addedAt == null],
+      [true, true, false, false],
+    );
+  });
+
+  test('a session from before filters were saved exactly', () async {
+    var n = 0;
+    Future<SessionSummary> old(String? filter) async {
+      await db.createSession(
+        id: 'old ${++n}',
+        title: '',
+        subtitle: '',
+        files: [shots[0]],
+        sourceFilter: filter,
+      );
+      return (await db.loadSessionSummaries()).firstWhere(
+        (s) => s.id == 'old $n',
+      );
+    }
+
+    expect((await old(null)).hasFilter(null), isTrue);
+    expect((await old(null)).hasFilter('size=mb50'), isFalse);
+    expect((await old('Videos')).hasFilter(null), isFalse);
+  });
+
   test('a session remembers where it came from', () async {
     await db.createSession(
       id: 's',

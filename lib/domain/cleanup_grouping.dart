@@ -140,6 +140,26 @@ String? describeCleanupFilters({
   return line[0].toUpperCase() + line.substring(1);
 }
 
+/// The filters in use, exactly, or null when nothing is filtered. The line of
+/// [describeCleanupFilters] can be the same for different filters, so it
+/// can't tell whether two cleanups cover the same files.
+String? cleanupFilterKey({
+  required FilterSelection filterSelection,
+  required CleanupAgeFilter ageFilter,
+  required CleanupMinSizeFilter minSizeFilter,
+  required CleanupItemLimit itemLimit,
+}) {
+  final formats = filterSelection.selectedFormats.toList()..sort();
+  final parts = [
+    if (!filterSelection.allTypesSelected)
+      'types=${[...formats, if (filterSelection.includeOtherCategory) 'other'].join(',')}',
+    if (ageFilter.olderThan != null) 'age=${ageFilter.name}',
+    if (minSizeFilter.minBytes > 0) 'size=${minSizeFilter.name}',
+    if (itemLimit.maxCount != null) 'limit=${itemLimit.name}',
+  ];
+  return parts.isEmpty ? null : parts.join(';');
+}
+
 /// Groups, filters, searches, and sorts indexed files for Group Cleanup.
 List<CleanupGroup> buildCleanupGroups({
   required List<FileEntry> files,

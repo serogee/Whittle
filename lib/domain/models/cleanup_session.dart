@@ -652,6 +652,7 @@ class SessionSummary {
     this.kind,
     this.sourceKey,
     this.sourceFilter,
+    this.filterKey,
     this.previewFiles = const [],
   });
 
@@ -668,6 +669,10 @@ class SessionSummary {
 
   /// The filters it was started with, ready to show.
   final String? sourceFilter;
+
+  /// The same filters in an exact form, to compare. Missing without filters,
+  /// and for sessions from before this was saved.
+  final String? filterKey;
   final int totalCount;
   final int reviewedCount;
 
@@ -679,6 +684,10 @@ class SessionSummary {
   final int keepCount;
   final int issueCount;
   final List<FileEntry> previewFiles;
+
+  /// Whether it was started with exactly these filters.
+  bool hasFilter(String? key) =>
+      key == filterKey && (key != null || sourceFilter == null);
 
   int get pendingCount => discardCount + moveCount + keepCount;
   double get progress => totalCount == 0 ? 0 : reviewedCount / totalCount;
