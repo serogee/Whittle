@@ -384,6 +384,7 @@ class SessionItem {
     this.applied = false,
     this.skipped = false,
     this.decidedAt,
+    this.copies = const [],
   });
 
   final String itemId;
@@ -407,6 +408,9 @@ class SessionItem {
   /// an older version, or one that Undo brought back.
   final DateTime? decidedAt;
 
+  /// The other copies a duplicate scan found of this file.
+  final List<FileEntry> copies;
+
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
 
   /// Applied or marked, so nothing is left to choose.
@@ -429,6 +433,7 @@ class SessionItem {
     bool? applied,
     bool? skipped,
     DateTime? decidedAt,
+    List<FileEntry>? copies,
   }) {
     return SessionItem(
       itemId: itemId ?? this.itemId,
@@ -451,6 +456,7 @@ class SessionItem {
       applied: applied ?? this.applied,
       skipped: skipped ?? this.skipped,
       decidedAt: decidedAt ?? this.decidedAt,
+      copies: copies ?? this.copies,
     );
   }
 }

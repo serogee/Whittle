@@ -910,6 +910,11 @@ class WhittleDatabase implements FileHashCache {
   Future<Set<String>> markedFileKeys() =>
       _sessionFileKeys("i.applied = 0 AND i.decision != 'unmarked'");
 
+  /// [FileEntry.reviewKeys] of every file marked Discard but not applied yet.
+  /// Such a file is not a copy to rely on.
+  Future<Set<String>> discardFileKeys() =>
+      _sessionFileKeys("i.applied = 0 AND i.decision = 'discard'");
+
   /// [FileEntry.reviewKeys] of every file in [sessionIds].
   Future<Set<String>> fileKeysInSessions(List<String> sessionIds) =>
       _sessionFileKeys(
@@ -1649,6 +1654,8 @@ class WhittleDatabase implements FileHashCache {
 
   // ---------------- Sessions ----------------
 
+  /// [copies] are the other copies of a file, by its uri, when a duplicate
+  /// scan found some.
   Future<CleanupSession> createSession({
     required String id,
     required String title,
@@ -1661,6 +1668,7 @@ class WhittleDatabase implements FileHashCache {
     String? sourceLabel,
     String? sourceKey,
     String? sourceFilter,
+    Map<String, List<FileEntry>> copies = const {},
   }) async {
     final db = await database;
     final now = DateTime.now();
@@ -1692,6 +1700,7 @@ class WhittleDatabase implements FileHashCache {
           sessionId: id,
           orderIndex: i,
           file: files[i],
+          copies: copies[files[i].uri] ?? const [],
         );
         items.add(item);
         batch.insert('session_items', {
@@ -1703,6 +1712,10 @@ class WhittleDatabase implements FileHashCache {
           'decision': DecisionType.unmarked.name,
           'execution_status': ExecutionStatus.pending.name,
           'applied': 0,
+          if (item.copies.isNotEmpty)
+            'copies_json': jsonEncode([
+              for (final f in item.copies) f.toJson(),
+            ]),
         });
       }
       await batch.commit(noResult: true);
@@ -1887,6 +1900,13 @@ class WhittleDatabase implements FileHashCache {
       decidedAt: switch (row['decided_at']) {
         final int at => DateTime.fromMillisecondsSinceEpoch(at),
         _ => null,
+      },
+      copies: switch (row['copies_json']) {
+        final String json => [
+          for (final f in jsonDecode(json) as List<dynamic>)
+            FileEntry.fromJson(f as Map<String, dynamic>),
+        ],
+        _ => const [],
       },
     );
   }

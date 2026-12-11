@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../design/design.dart';
+import '../../domain/duplicate_scanner.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/session_engine.dart';
@@ -182,6 +183,29 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         if (ready.isEmpty || !mounted) return;
       }
     }
+    final lastCopies = await _lastCopies(ready);
+    if (!mounted) return;
+    if (lastCopies.isNotEmpty) {
+      final n = lastCopies.length;
+      final keep = await _confirm(
+        title: 'No copy would be left',
+        body: n == 1
+            ? '${lastCopies.single.first.file.name} has no other copy on this '
+                  'phone. If you discard it, the file is gone.'
+            : '$n files have no other copy on this phone. If you discard '
+                  'them, the files are gone.',
+        confirm: n == 1 ? 'Keep this copy' : 'Keep one of each',
+        cancel: n == 1 ? 'Discard it anyway' : 'Discard them all',
+      );
+      if (keep == null || !mounted) return;
+      if (keep) {
+        final kept = [for (final copies in lastCopies) copies.first];
+        await _skip(kept);
+        final left = {for (final i in kept) i.itemId};
+        ready.removeWhere((i) => left.contains(i.itemId));
+        if (ready.isEmpty || !mounted) return;
+      }
+    }
     final discards = ready
         .where((i) => i.decision == DecisionType.discard)
         .toList();
@@ -288,6 +312,36 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       for (final i in changes)
         if (noteFor(i) case final note?) (item: i, note: note),
     ];
+  }
+
+  /// Duplicates about to be deleted with no copy left afterwards: the others
+  /// went meanwhile, or are marked Discard too. One list for each file, with
+  /// the copy to keep first.
+  Future<List<List<SessionItem>>> _lastCopies(List<SessionItem> ready) async {
+    final groups = <String, List<SessionItem>>{};
+    for (final i in ready) {
+      if (i.decision != DecisionType.discard || i.copies.isEmpty) continue;
+      final ids = [i.file.id, for (final f in i.copies) f.id]..sort();
+      groups.putIfAbsent(ids.join('\n'), () => []).add(i);
+    }
+    if (groups.isEmpty) return const [];
+    final state = _state;
+    final atRisk = await DuplicateScanner.groupsLosingLastCopy(
+      gateway: state.gateway,
+      groups: [
+        for (final MapEntry(:key, value: items) in groups.entries)
+          DuplicateGroup(
+            hash: key,
+            sizeBytes: items.first.file.sizeBytes,
+            files: [items.first.file, ...items.first.copies],
+          ),
+      ],
+      selectedIds: {
+        for (final items in groups.values) ...items.map((i) => i.file.id),
+      },
+      discardKeys: await state.db.discardFileKeys(),
+    );
+    return [for (final g in atRisk) groups[g.hash]!];
   }
 
   Future<bool?> _confirm({
