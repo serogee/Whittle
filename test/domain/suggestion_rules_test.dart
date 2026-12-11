@@ -196,7 +196,7 @@ void main() {
         (s) => s.rule.id == SuggestionRules.screenshots.id,
       );
       final files = await index.filesFor(shots.rule);
-      await index.removeUris([files.first.uri]);
+      await index.removeFiles([files.first]);
       final after = index.suggestions.where(
         (s) => s.rule.id == SuggestionRules.screenshots.id,
       );

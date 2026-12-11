@@ -11,6 +11,7 @@ import 'package:whittle/features/files/files_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/temp_dir.dart';
 
 class _GatedStorageGateway extends LocalTestStorageGateway {
   _GatedStorageGateway({
@@ -221,6 +222,72 @@ void main() {
       });
     },
   );
+
+  testWidgets('a folder is read again when files in it were removed', (
+    tester,
+  ) async {
+    late Directory tempDir;
+    late WhittleDatabase db;
+    late WhittleAppState appState;
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('whittle_reload_');
+      await tempDir.delete(recursive: true);
+      db = WhittleDatabase(inMemory: true);
+      appState = WhittleAppState(
+        database: db,
+        gatewayOverride: LocalTestStorageGateway(customRoot: tempDir),
+      );
+      await appState.initialize();
+      await appState.libraryIndex.settled;
+    });
+    Future<void> settle() async {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      WhittleScope(
+        state: appState,
+        child: MaterialApp(
+          navigatorKey: navigator,
+          theme: WTheme.light(),
+          home: const FilesScreen(),
+        ),
+      ),
+    );
+    await settle();
+    final tab = appState.activeTab!;
+    final loads = tab.loadGeneration;
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+    );
+    await settle();
+    await settle();
+
+    // Not while another screen covers it.
+    tab.needsReload = true;
+    await tester.runAsync(appState.refreshSessions);
+    await settle();
+    expect(tab.loadGeneration, loads);
+
+    navigator.currentState!.pop();
+    await settle();
+    await settle();
+    expect(tab.needsReload, isFalse);
+    expect(tab.loadGeneration, loads + 1);
+    expect(tab.entries, isNotEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await appState.libraryIndex.settled;
+      await db.close();
+      await deleteTempDir(tempDir);
+    });
+  });
 
   testWidgets(
     'FilesScreen shows folder child counts, interactive breadcrumbs, 4-col grid, and 6-icon toolbar',

@@ -138,6 +138,17 @@ class _FilesScreenState extends State<FilesScreen>
       });
     }
 
+    // Changed while another screen was open.
+    if (tab != null &&
+        tab.needsReload &&
+        (ModalRoute.of(context)?.isCurrent ?? true)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !tab.needsReload) return;
+        unawaited(state.loadTabEntries(tabIdx));
+        _scheduleIndexedSearch(state, tab, immediate: true);
+      });
+    }
+
     final matcher = tab == null
         ? SearchMatcher.empty
         : _activeMatcher(tab.searchQuery);
@@ -830,10 +841,6 @@ class _FilesScreenState extends State<FilesScreen>
     );
     state.restoreTabById(tab.id);
     await state.refreshSessions();
-    await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
-    if (mounted && _isIndexedSearch) {
-      _scheduleIndexedSearch(state, tab, immediate: true);
-    }
   }
 
   List<FileEntry> _selectedEntriesFor(FolderTabState tab) {
@@ -1080,7 +1087,6 @@ class _FilesScreenState extends State<FilesScreen>
   Future<void> _returnTo(WhittleAppState state, FolderTabState tab) async {
     state.restoreTabById(tab.id);
     await state.refreshSessions();
-    await state.loadTabEntries(state.activeTabIndex);
   }
 
   Future<void> _cleanSelected(

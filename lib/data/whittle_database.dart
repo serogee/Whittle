@@ -1434,7 +1434,7 @@ class WhittleDatabase implements FileHashCache {
     List<FileEntry> files, {
     required int scanId,
     String storageRoot = '/storage/emulated/0',
-    bool Function(String uri)? isRemoved,
+    bool Function(FileEntry file)? isRemoved,
   }) async {
     for (var i = 0; i < files.length; i += _maxIn) {
       final page = files.sublist(i, min(i + _maxIn, files.length));
@@ -1443,7 +1443,11 @@ class WhittleDatabase implements FileHashCache {
         (page) => _libraryRows(page, scanId, storageRoot),
       );
       if (isRemoved != null) {
-        rows.removeWhere((r) => isRemoved(r['uri']! as String));
+        final removed = {
+          for (final f in page)
+            if (isRemoved(f)) f.uri,
+        };
+        rows.removeWhere((r) => removed.contains(r['uri']));
       }
       if (rows.isEmpty) continue;
       final db = await database;
@@ -1610,13 +1614,19 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
-  Future<void> removeLibraryUris(Iterable<String> uris) async {
-    final list = uris.toList();
+  /// The library can know a file by another uri than the cleanup it was in,
+  /// so it is also found by its place.
+  Future<void> removeLibraryFiles(Iterable<FileEntry> files) async {
+    final list = files.toList();
     if (list.isEmpty) return;
     final db = await database;
     final batch = db.batch();
-    for (final u in list) {
-      batch.delete('library_files', where: 'uri = ?', whereArgs: [u]);
+    for (final f in list) {
+      batch.delete(
+        'library_files',
+        where: 'uri = ? OR physical_key = ?',
+        whereArgs: [f.uri, _physicalKey(f)],
+      );
     }
     await batch.commit(noResult: true);
   }
