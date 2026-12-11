@@ -327,6 +327,35 @@ void main() {
     expect(all, hasLength(5));
   });
 
+  test('a search also tells which files of a group it found', () {
+    final files = [
+      for (final (i, name) in ['beach_1.jpg', 'beach_2.jpg', 'dog.jpg'].indexed)
+        makeFile(
+          id: name,
+          name: name,
+          parentPath: 'DCIM/Camera',
+          sizeBytes: 10,
+          modifiedAt: DateTime(2026, 11, 1 + i),
+        ),
+    ];
+    List<CleanupGroup> search(String query) => buildCleanupGroups(
+      files: files,
+      groupBy: CleanupGroupBy.folder,
+      filterSelection: FilterSelection.all(),
+      sort: CleanupGroupSort.alphaAsc,
+      searchQuery: query,
+    );
+    List<String>? found(String query) =>
+        search(query).single.matching?.map((f) => f.name).toList();
+
+    expect(found('beach'), ['beach_2.jpg', 'beach_1.jpg']);
+    expect(search('beach').single.files, hasLength(3));
+    expect(found(''), isNull);
+    expect(found('camera'), isNull, reason: 'it found the folder');
+    expect(found('jpg'), isNull, reason: 'it found every file');
+    expect(search('cat'), isEmpty);
+  });
+
   test('filters are described in one short line', () {
     String? describe({
       FilterSelection? types,
