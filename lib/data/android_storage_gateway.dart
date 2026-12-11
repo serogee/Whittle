@@ -518,6 +518,11 @@ class AndroidStorageGateway extends StorageGateway {
             name: newName,
             parentPath: newParentPath,
             parentName: newParentName,
+            physicalKey: file.physicalKey.isEmpty
+                ? null
+                : '${file.physicalKey.split('/').first}/'
+                          '$newParentPath/$newName:${file.sizeBytes}'
+                      .toLowerCase(),
           ),
         );
       case 'changed':

@@ -292,6 +292,41 @@ void main() {
     });
   });
 
+  test('filters are the same only when they cover the same files', () {
+    String? key({
+      FilterSelection? types,
+      CleanupAgeFilter age = CleanupAgeFilter.any,
+      CleanupMinSizeFilter size = CleanupMinSizeFilter.any,
+      CleanupItemLimit limit = CleanupItemLimit.all,
+    }) => cleanupFilterKey(
+      filterSelection: types ?? FilterSelection.all(),
+      ageFilter: age,
+      minSizeFilter: size,
+      itemLimit: limit,
+    );
+    final images = FilterSelection.none().toggleCategory(FileCategory.images);
+    final onlyJpg = FilterSelection(
+      selectedFormats: {FilterSelection.formatKey(FileCategory.images, 'jpg')},
+      includeOtherCategory: false,
+      allTypesSelected: false,
+    );
+    expect(key(), isNull);
+    // Both are shown as "Images".
+    expect(key(types: onlyJpg), isNot(key(types: images)));
+    expect(
+      key(types: images),
+      key(types: FilterSelection.none().toggleCategory(FileCategory.images)),
+    );
+    final all = {
+      key(types: images),
+      key(types: images, age: CleanupAgeFilter.year1),
+      key(types: images, size: CleanupMinSizeFilter.mb50),
+      key(types: images, limit: CleanupItemLimit.newest50),
+      key(age: CleanupAgeFilter.year1),
+    };
+    expect(all, hasLength(5));
+  });
+
   test('filters are described in one short line', () {
     String? describe({
       FilterSelection? types,

@@ -97,6 +97,20 @@ class _ReviewScreenState extends State<ReviewScreen>
     }());
   }
 
+  void _closeIfNothingToDo() {
+    final state = _state;
+    final controller = _controller;
+    if (state == null || controller == null) return;
+    unawaited(() async {
+      await controller.saved;
+      try {
+        await state.leftCleanup(widget.sessionId, fromReview: true);
+      } catch (_) {
+        // The app is closing. The next start does this.
+      }
+    }());
+  }
+
   bool get _isRouteVisible {
     if (_routeCovered) return false;
     if (!mounted) return false;
@@ -180,6 +194,8 @@ class _ReviewScreenState extends State<ReviewScreen>
     if (_appResumed && _isRouteVisible && _tabActive) {
       _lastInteraction = DateTime.now();
       _idlePaused = false;
+      // Files can be deleted in another app meanwhile.
+      _controller?.dropMissing();
     }
     _syncActiveTimer();
   }
@@ -192,7 +208,11 @@ class _ReviewScreenState extends State<ReviewScreen>
     _inShell = AppShellScope.maybeOf(context) != null;
     if (_controller != null) {
       if (wasActive && !_tabActive) _refreshCounts();
-      if (!wasActive && _tabActive) _controller!.refresh();
+      if (!wasActive && _tabActive) {
+        _controller!.refresh().then((_) {
+          if (mounted) _controller?.dropMissing();
+        });
+      }
       if (_tabActive && _isRouteVisible && _appResumed) {
         _lastInteraction ??= DateTime.now();
       }
@@ -225,6 +245,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     _flushActiveDuration();
     // Its tab closed. A pushed review is followed up by whoever pushed it.
     if (_inShell && _tabActive) _refreshCounts();
+    _closeIfNothingToDo();
     widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
     _controller?.dispose();
@@ -238,6 +259,17 @@ class _ReviewScreenState extends State<ReviewScreen>
     final c = _controller!;
     final err = c.takeError();
     if (err != null && mounted) showWSnackbar(context, err);
+    final leftOut = c.takeLeftOut();
+    if (leftOut.isNotEmpty && mounted) {
+      final n = leftOut.length;
+      showWSnackbar(
+        context,
+        '$n ${n == 1 ? 'file' : 'files'} you already kept elsewhere '
+        '${n == 1 ? 'was' : 'were'} left out',
+        undoLabel: 'Put back',
+        onUndo: () => c.putBack(leftOut),
+      );
+    }
     if (_lastMode != c.mode) {
       widget.onIndividualModeChanged?.call(c.mode == ReviewMode.cards);
     }
@@ -440,16 +472,17 @@ class _TopBar extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: WType.title.copyWith(color: c.ink),
                 ),
-                if (!inIndividual)
-                  Text(
-                    '${controller.decidedCount} of ${controller.totalCount} '
-                    '(${percentOf(controller.decidedCount, controller.totalCount)}%)',
-                    semanticsLabel:
-                        '${controller.decidedCount} of '
-                        '${controller.totalCount} reviewed',
-                    style: WType.figures(WType.caption)
-                        .copyWith(color: c.inkMuted),
-                  ),
+                Text(
+                  '${controller.decidedCount} of ${controller.totalCount} '
+                  '(${percentOf(controller.decidedCount, controller.totalCount)}%)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  semanticsLabel:
+                      '${controller.decidedCount} of '
+                      '${controller.totalCount} reviewed',
+                  style: WType.figures(WType.caption)
+                      .copyWith(color: c.inkMuted),
+                ),
               ],
             ),
           ),
@@ -649,7 +682,7 @@ class _GridView extends StatelessWidget {
     final items = controller.session!.items;
     final cols = state.settings.galleryDensity.columns;
     if (items.isEmpty) {
-      return _NothingLeft(setAside: controller.setAside.length);
+      return _NothingLeft(controller: controller);
     }
     return GridView.builder(
       controller: scroll,
@@ -679,19 +712,24 @@ class _GridView extends StatelessWidget {
   }
 }
 
-/// Every file is applied or skipped, so the review has nothing to show.
+/// Every file is applied, skipped or left out, so there is nothing to show.
 class _NothingLeft extends StatelessWidget {
-  const _NothingLeft({required this.setAside});
+  const _NothingLeft({required this.controller});
 
-  final int setAside;
+  final ReviewController controller;
 
   @override
-  Widget build(BuildContext context) => WEmptyState(
-    message: setAside == 0
-        ? 'Everything here is already applied.'
-        : 'Nothing else to review. $setAside skipped '
-              '${setAside == 1 ? 'file' : 'files'} will be here next time.',
-  );
+  Widget build(BuildContext context) {
+    final setAside = controller.setAside.length;
+    return WEmptyState(
+      message: controller.totalCount == 0
+          ? 'Nothing left to review here.'
+          : setAside == 0
+          ? 'Everything here is already applied.'
+          : 'Nothing else to review. $setAside skipped '
+                '${setAside == 1 ? 'file' : 'files'} will be here next time.',
+    );
+  }
 }
 
 bool _isVisual(FileEntry f) =>
@@ -994,7 +1032,7 @@ class _IndividualViewState extends State<_IndividualView>
   bool _showCoach = false;
   bool _quickMoveExpanded = false;
   bool _fullscreenOpen = false;
-  int _lastScrolledIndex = -1;
+  double _lastScrolledTo = -1;
   int _lastPrefetchedIndex = -1;
 
   ReviewController get c => widget.controller;
@@ -1066,13 +1104,16 @@ class _IndividualViewState extends State<_IndividualView>
   }
 
   void _syncFilmstrip(int index) {
-    if (index == _lastScrolledIndex) return;
-    _lastScrolledIndex = index;
+    const itemExtent = 48.0 + _Filmstrip.gap;
+    final start =
+        index * itemExtent +
+        (c.earlierCount > 0 ? _Filmstrip.earlierWidth + _Filmstrip.gap : 0);
+    if (start == _lastScrolledTo) return;
+    _lastScrolledTo = start;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_filmstripScroll.hasClients) return;
-      const itemExtent = 54.0;
       final viewport = _filmstripScroll.position.viewportDimension;
-      final target = (index * itemExtent - (viewport - itemExtent) / 2).clamp(
+      final target = (start - (viewport - itemExtent) / 2).clamp(
         0.0,
         _filmstripScroll.position.maxScrollExtent,
       );
@@ -1290,7 +1331,7 @@ class _IndividualViewState extends State<_IndividualView>
     final state = WhittleScope.of(context);
     final item = c.currentItem;
     if (item == null) {
-      return _NothingLeft(setAside: c.setAside.length);
+      return _NothingLeft(controller: c);
     }
     _syncFilmstrip(c.currentIndex);
     _prefetchNeighbors(c.currentIndex, state.gateway);
@@ -1419,6 +1460,8 @@ class _IndividualViewState extends State<_IndividualView>
                 gateway: state.gateway,
                 scrollController: _filmstripScroll,
                 onSelect: c.jumpToIndex,
+                earlierCount: c.earlierCount,
+                onShowEarlier: c.showEarlier,
               ),
             ),
 
@@ -1659,7 +1702,14 @@ class _Filmstrip extends StatelessWidget {
     required this.gateway,
     required this.scrollController,
     required this.onSelect,
+    required this.earlierCount,
+    required this.onShowEarlier,
   });
+
+  static const double gap = 6;
+
+  /// The same for any count, so the strip knows where each file is.
+  static const double earlierWidth = 72;
 
   final List<SessionItem> items;
   final int currentIndex;
@@ -1667,9 +1717,14 @@ class _Filmstrip extends StatelessWidget {
   final ScrollController scrollController;
   final ValueChanged<int> onSelect;
 
+  /// Files marked before this visit. The strip starts with the way to them.
+  final int earlierCount;
+  final VoidCallback onShowEarlier;
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final lead = earlierCount > 0 ? 1 : 0;
     return SizedBox(
       height: 52,
       child: ListView.separated(
@@ -1679,9 +1734,13 @@ class _Filmstrip extends StatelessWidget {
           horizontal: WSpace.gutter,
           vertical: 2,
         ),
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (context, i) {
+        itemCount: items.length + lead,
+        separatorBuilder: (_, _) => const SizedBox(width: gap),
+        itemBuilder: (context, position) {
+          final i = position - lead;
+          if (i < 0) {
+            return _EarlierButton(count: earlierCount, onTap: onShowEarlier);
+          }
           final item = items[i];
           final active = i == currentIndex;
           final decision = wDecisionOf(item.decision);
@@ -1749,6 +1808,57 @@ class _Filmstrip extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _EarlierButton extends StatelessWidget {
+  const _EarlierButton({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Semantics(
+      button: true,
+      label: 'Show $count marked',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: WPressable(
+        borderRadius: WRadius.smAll,
+        onTap: onTap,
+        child: Container(
+          width: _Filmstrip.earlierWidth,
+          height: 48,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: WRadius.smAll,
+            border: Border.all(color: c.hairline),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Symbols.visibility_rounded,
+                  size: WSize.iconSmall,
+                  color: c.ink,
+                ),
+                const SizedBox(width: WSpace.xxs),
+                Text(
+                  formatCount(count),
+                  style: WType.figures(WType.label).copyWith(color: c.ink),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

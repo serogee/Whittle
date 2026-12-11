@@ -1,0 +1,281 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:whittle/data/storage_gateway.dart';
+import 'package:whittle/data/whittle_database.dart';
+import 'package:whittle/domain/models/cleanup_session.dart';
+import 'package:whittle/domain/models/file_entry.dart';
+import 'package:whittle/state/whittle_app_state.dart';
+
+import '../support/scripted_gateway.dart';
+import '../support/temp_dir.dart';
+
+/// Files that Whittle renames or moves keep their marks, Keeps and place in
+/// the library.
+void main() {
+  late Directory tempDir;
+  late WhittleDatabase db;
+  late WhittleAppState appState;
+  late ScriptedGateway gateway;
+  late List<FileEntry> files;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('whittle_follow_');
+    await tempDir.delete(recursive: true);
+    gateway = ScriptedGateway(customRoot: tempDir);
+    db = WhittleDatabase(inMemory: true);
+    appState = WhittleAppState(database: db, gatewayOverride: gateway);
+    await appState.initialize();
+    await appState.libraryIndex.settled;
+    files = (await db.libraryFiles())
+        .where((f) => p.dirname(f.uri) != tempDir.path)
+        .toList();
+  });
+
+  tearDown(() async {
+    await appState.libraryIndex.settled;
+    await db.close();
+    await deleteTempDir(tempDir);
+  });
+
+  Future<CleanupSession> discarded(
+    List<FileEntry> files, {
+    Map<String, List<FileEntry>> copies = const {},
+  }) async {
+    var s = await appState.createSession(
+      title: 'Camera',
+      subtitle: '',
+      files: files,
+      copies: copies,
+    );
+    for (final i in s.items) {
+      s = await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+        session: s,
+        itemId: i.itemId,
+        newDecision: DecisionType.discard,
+      );
+    }
+    return s;
+  }
+
+  /// Renames or moves [file] the way Files does.
+  Future<String> rename(FileEntry file, String name) async {
+    final res = await gateway.renameEntry(file, name);
+    await appState.followMoves({
+      file: (uri: res.resultUri, name: res.resultName),
+    }, folder: p.dirname(file.uri));
+    return res.resultUri!;
+  }
+
+  Future<String> move(FileEntry file) async {
+    final dest = await Directory(p.join(tempDir.path, 'Sorted')).create();
+    final res = await gateway.moveEntry(file, dest.path);
+    await appState.followMoves({
+      file: (uri: res.resultUri, name: res.resultName),
+    }, folder: dest.path);
+    return res.resultUri!;
+  }
+
+  /// A cleanup that moves [file] to [dest] when it is applied.
+  Future<CleanupSession> moving(FileEntry file, Directory dest) async {
+    final s = await appState.createSession(
+      title: 'Mover',
+      subtitle: '',
+      files: [file],
+    );
+    return appState.sessionEngine.updatePendingDecisionFromFinalReview(
+      session: s,
+      itemId: s.items.single.itemId,
+      newDecision: DecisionType.move,
+      movePreset: QuickMoveFolder(
+        id: 'f',
+        label: 'Sorted',
+        uri: dest.path,
+        displayPath: 'Sorted',
+      ),
+    );
+  }
+
+  test('a mark follows a renamed and a moved file', () async {
+    final s = await discarded([files[0], files[1]]);
+    final renamed = await rename(files[0], 'new_${files[0].name}');
+    final moved = await move(files[1]);
+
+    final items = (await db.loadSession(s.id))!.items;
+    expect([for (final i in items) i.file.uri], [renamed, moved]);
+    expect(items[0].file.name, 'new_${files[0].name}');
+    expect(items.every((i) => i.decision == DecisionType.discard), isTrue);
+
+    // Nothing needs a look: the files are where the cleanup says they are.
+    final checked = await appState.sessionEngine.reconcileOnResume(
+      (await db.loadSession(s.id))!,
+    );
+    expect(
+      checked.items.every((i) => i.executionStatus == ExecutionStatus.pending),
+      isTrue,
+    );
+  });
+
+  test('a Keep follows, and the file does not count as new', () async {
+    await db.markFilesAppliedReviewed([files[0], files[1]]);
+    final renamed = await rename(files[0], 'kept_${files[0].name}');
+    final moved = await move(files[1]);
+    await appState.libraryIndex.settled;
+
+    final indexed = await db.libraryFilesByUri([
+      files[0].uri,
+      files[1].uri,
+      renamed,
+      moved,
+    ]);
+    expect(indexed.keys.toSet(), {renamed, moved});
+    final reviews = await db.loadLibraryReviews();
+    expect(indexed.values.every(reviews.isKept), isTrue);
+  });
+
+  test('a mark follows in a large cleanup', () async {
+    final s = await appState.createSession(
+      title: 'Large',
+      subtitle: '',
+      files: [
+        files[0],
+        for (var i = 0; i < 300; i++)
+          files[1].copyWith(
+            id: 'x$i',
+            uri: '${files[1].uri}.$i',
+            physicalKey: 'primary/x/$i.jpg:1',
+          ),
+      ],
+    );
+    final renamed = await rename(files[0], 'new_${files[0].name}');
+    final items = (await db.loadSession(s.id))!.items;
+    expect(items.first.file.uri, renamed);
+    expect(items, hasLength(301));
+  });
+
+  test('the saved copy of a duplicate follows', () async {
+    final s = await discarded(
+      [files[0]],
+      copies: {
+        files[0].uri: [files[1]],
+      },
+    );
+    final moved = await move(files[1]);
+    final item = (await db.loadSession(s.id))!.items.single;
+    expect(item.file.uri, files[0].uri);
+    expect(item.copies.single.uri, moved);
+  });
+
+  test('files in a renamed folder follow', () async {
+    final s = await discarded([files[0]]);
+    final old = Directory(p.dirname(files[0].uri));
+    final folder = (await gateway.listDirectory(
+      p.dirname(old.path),
+      recursive: false,
+      excludeProtected: false,
+    )).firstWhere((e) => e.isDirectory && e.name == p.basename(old.path));
+    final renamed = await rename(folder, 'Renamed');
+    final item = (await db.loadSession(s.id))!.items.single;
+    expect(item.file.uri, p.join(renamed, files[0].name));
+    expect(await File(item.file.uri).exists(), isTrue);
+  });
+
+  test('an edited file still asks for a look after a rename', () async {
+    final s = await discarded([files[0]]);
+    final onDisk = File(files[0].uri);
+    await onDisk.writeAsString('edited in another app');
+    await onDisk.setLastModified(DateTime.now().add(const Duration(hours: 1)));
+    final listed = (await gateway.listDirectory(
+      p.dirname(files[0].uri),
+      recursive: false,
+      excludeProtected: false,
+    )).firstWhere((f) => f.uri == files[0].uri);
+    final renamed = await rename(listed, 'new_${files[0].name}');
+
+    final checked = await appState.sessionEngine.reconcileOnResume(
+      (await db.loadSession(s.id))!,
+    );
+    expect(checked.items.single.file.uri, renamed);
+    expect(checked.items.single.executionStatus, ExecutionStatus.changed);
+  });
+
+  test('a mark never follows to another file', () async {
+    final s = await discarded([files[0]]);
+    final other = File(
+      p.join(p.dirname(files[0].uri), 'other${p.extension(files[0].name)}'),
+    );
+    await other.writeAsString('not the same file');
+    for (final (uri, name) in [
+      (other.path, p.basename(other.path)),
+      (null, p.basename(other.path)),
+      ('content://elsewhere', null),
+    ]) {
+      await appState.followMoves({
+        files[0]: (uri: uri, name: name),
+      }, folder: p.dirname(files[0].uri));
+      final item = (await db.loadSession(s.id))!.items.single;
+      expect(item.file.uri, files[0].uri);
+    }
+  });
+
+  test('a file that Android still knows keeps its own record', () async {
+    final inLibrary = files[0].copyWith(
+      id: 'content://media/external/images/media/7',
+      uri: 'content://media/external/images/media/7',
+      sourceType: FileSourceType.mediaStore,
+    );
+    final s = await discarded([inLibrary]);
+    gateway.identityOverride[inLibrary.name] = IdentityState.verified;
+    await rename(files[0], 'new_${files[0].name}');
+    final item = (await db.loadSession(s.id))!.items.single;
+    expect(item.file.uri, inLibrary.uri);
+    expect(item.file.name, 'new_${files[0].name}');
+    expect(item.file.isTrashSupported, isTrue);
+  });
+
+  test('a skipped move tells nobody to follow', () async {
+    final dest = await Directory(p.join(tempDir.path, 'Sorted')).create();
+    await File(p.join(dest.path, files[0].name)).writeAsString('in the way');
+    final mover = await moving(files[0], dest);
+    await db.updateItemExecution(
+      itemId: mover.items.single.itemId,
+      status: ExecutionStatus.pending,
+      conflictResolution: 'skip',
+    );
+    final result = await appState.sessionEngine.applyChanges(
+      session: (await db.loadSession(mover.id))!,
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+    );
+    expect(result.summary.outcomes.single.status, ExecutionStatus.succeeded);
+    expect(result.summary.outcomes.single.movedTo, isNull);
+  });
+
+  test('a move that a cleanup applies is followed by the others', () async {
+    final dest = await Directory(p.join(tempDir.path, 'Sorted')).create();
+    final marked = await discarded([files[0]]);
+    final undecided = await appState.createSession(
+      title: 'Other',
+      subtitle: '',
+      files: [files[0], files[1]],
+    );
+    final mover = await moving(files[0], dest);
+    final result = await appState.sessionEngine.applyChanges(
+      session: mover,
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+    );
+    expect(result.summary.succeededCount, 1);
+    await appState.afterApply(
+      result.session,
+      outcomes: result.summary.outcomes,
+    );
+
+    final item = (await db.loadSession(marked.id))!.items.single;
+    expect(item.file.uri, p.join(dest.path, files[0].name));
+    expect(item.decision, DecisionType.discard);
+    // No choice was made there, and the file has its place now.
+    expect((await db.loadSession(undecided.id))!.items, hasLength(1));
+  });
+}

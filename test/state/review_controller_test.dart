@@ -214,6 +214,15 @@ void main() {
       expect((await db.loadSession('s'))!.items, hasLength(4));
     });
 
+    test('asking again while a check runs waits for that one', () async {
+      final first = controller.dropMissing();
+      expect(controller.dropMissing(), same(first));
+      await first;
+      gateway.missing.add(controller.session!.items[1].file.name);
+      await controller.dropMissing();
+      expect(controller.totalCount, 5);
+    });
+
     test('the next file takes the place of a missing current one', () async {
       final items = controller.session!.items;
       await controller.openCardsAt(2);
@@ -232,6 +241,55 @@ void main() {
       await db.removeItemFromSession('s', items[2].itemId);
       await controller.refresh();
       expect(controller.length, 4);
+    });
+  });
+
+  group('files another cleanup kept', () {
+    List<String> shown() =>
+        controller.session!.items.map((i) => i.itemId).toList();
+
+    test('are left out, and can be put back for good', () async {
+      final items = controller.session!.items;
+      final ids = shown();
+      final kept = [items[0], items[2]];
+      await db.markFilesAppliedReviewed([for (final i in kept) i.file]);
+
+      await controller.refresh();
+      expect(shown(), [ids[1], ids[3], ids[4], ids[5]]);
+      expect(controller.totalCount, 4);
+      final leftOut = controller.takeLeftOut();
+      expect([for (final i in leftOut) i.itemId], [ids[0], ids[2]]);
+      expect(controller.takeLeftOut(), isEmpty, reason: 'it tells once');
+
+      await controller.putBack(leftOut);
+      expect(shown(), ids);
+      await controller.refresh();
+      expect(shown(), ids);
+      expect(controller.takeLeftOut(), isEmpty);
+    });
+
+    test('stay when they are marked here', () async {
+      await controller.cycle(0);
+      await db.markFilesAppliedReviewed([controller.session!.items[0].file]);
+      await controller.refresh();
+      expect(controller.totalCount, 6);
+      expect(controller.takeLeftOut(), isEmpty);
+    });
+
+    test('stay when they were kept before this cleanup', () async {
+      final files = [for (final i in controller.session!.items) i.file];
+      await db.markFilesAppliedReviewed(files);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await db.createSession(id: 'r', title: '', subtitle: '', files: files);
+      final again = ReviewController(
+        sessionId: 'r',
+        db: db,
+        engine: controller.engine,
+      );
+      addTearDown(again.dispose);
+      await again.load();
+      expect(again.totalCount, 6);
+      expect(again.takeLeftOut(), isEmpty);
     });
   });
 

@@ -14,7 +14,12 @@ import '../shell/app_shell.dart';
 
 /// Where a cleanup comes from, so an unfinished one can be found again.
 class CleanupSource {
-  const CleanupSource({required this.kind, required this.key, this.filter});
+  const CleanupSource({
+    required this.kind,
+    required this.key,
+    this.filter,
+    this.filterKey,
+  });
 
   final CleanupSourceKind kind;
 
@@ -23,14 +28,18 @@ class CleanupSource {
 
   /// The filters in use, ready to show.
   final String? filter;
+
+  /// The filters in use, exactly. See [SessionSummary.filterKey].
+  final String? filterKey;
 }
 
 /// Starts a cleanup of [files], which are all files of a group or suggestion.
 /// Kept files and files marked in another cleanup are left out.
 ///
 /// Asks first when there is a choice: an unfinished cleanup of the same
-/// [source] can be resumed, and kept files can be reviewed again. [limit]
-/// takes only the first files.
+/// [source] can be resumed, with new files added when its filters are the
+/// same, and kept files can be reviewed again. [limit] takes only the first
+/// files.
 Future<void> chooseCleanup(
   BuildContext context, {
   required String title,
@@ -76,7 +85,9 @@ Future<void> chooseCleanup(
       );
       return;
     }
-  } else if (unfinished.length == 1 && left.isEmpty) {
+  } else if (unfinished.length == 1 &&
+      left.isEmpty &&
+      unfinished.single.hasFilter(source.filterKey)) {
     return resume(unfinished.single);
   }
 
@@ -85,29 +96,58 @@ Future<void> chooseCleanup(
     title: title,
     builder: (ctx) => _StartSheet(
       unfinished: unfinished,
+      // With a limit the next files are older ones, not new ones.
+      joins: limit != null || left.isEmpty
+          ? null
+          : unfinished.where((s) => s.hasFilter(source.filterKey)).firstOrNull,
+      filtered: source.filter != null,
       waiting: split.waiting,
+      included: split.included,
       left: left,
       all: all,
     ),
   );
   if (choice == null || !context.mounted) return;
   final session = choice.session;
-  await (session == null ? start(choice.files) : resume(session));
+  if (session == null) return start(choice.files);
+  if (choice.files.isEmpty) return resume(session);
+  await state.db.addFilesToSession(session.id, choice.files);
+  await state.refreshSessions();
+  if (!context.mounted) return;
+  await resumeCleanupSession(
+    context,
+    session.id,
+    reviewDone: false,
+    title: session.title,
+  );
 }
 
-/// A cleanup to resume, or the files to start one with.
+/// A cleanup to resume and the files to add to it, or the files to start a
+/// new one with.
 typedef _Choice = ({SessionSummary? session, List<FileEntry> files});
 
 class _StartSheet extends StatelessWidget {
   const _StartSheet({
     required this.unfinished,
+    required this.joins,
+    required this.filtered,
     required this.waiting,
+    required this.included,
     required this.left,
     required this.all,
   });
 
   final List<SessionSummary> unfinished;
+
+  /// The one of [unfinished] that new files can join, if any.
+  final SessionSummary? joins;
+
+  /// Filters are in use now.
+  final bool filtered;
   final int waiting;
+
+  /// Files that [unfinished] already has.
+  final int included;
   final List<FileEntry> left;
   final List<FileEntry> all;
 
@@ -115,15 +155,92 @@ class _StartSheet extends StatelessWidget {
       ? s.statusLabel
       : '${s.statusLabel} (${s.sourceFilter})';
 
+  static String _count(List<FileEntry> files, [String kind = '']) =>
+      '${formatCount(files.length)} $kind'
+      '${files.length == 1 ? 'file' : 'files'}';
+
+  /// Why there is nothing to start, or what is new.
+  String? get _note {
+    if (unfinished.isEmpty) return null;
+    if (left.isEmpty) {
+      final here = filtered ? 'that matches your filter now' : 'here';
+      if (all.isNotEmpty && included == 0) {
+        return 'You already kept everything $here';
+      }
+      return 'Nothing new $here';
+    }
+    final joins = this.joins;
+    if (joins == null) return null;
+    if (unfinished.length == 1) {
+      return '${_count(left, 'new ')} since you started';
+    }
+    final they = left.length == 1 ? 'It joins' : 'They join';
+    final filter = joins.sourceFilter;
+    return '${_count(left, 'new ')}. $they the '
+        '${filter == null ? 'cleanup without filters, the same as now' : '$filter cleanup, the same filter as now'}.';
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     void pick({SessionSummary? session, List<FileEntry> files = const []}) =>
         Navigator.of(context).pop((session: session, files: files));
-    String count(List<FileEntry> files) =>
-        '${formatCount(files.length)} ${files.length == 1 ? 'file' : 'files'}';
 
     final one = unfinished.length == 1 ? unfinished.single : null;
+    final joins = this.joins;
+    final note = _note;
+    final buttons = [
+      if (joins != null)
+        WButton.primary(
+          label: 'Add ${_count(left, 'new ')} and resume',
+          expand: true,
+          onPressed: () => pick(session: joins, files: left),
+        ),
+      if (one != null)
+        WButton(
+          variant: joins == null
+              ? WButtonVariant.primary
+              : WButtonVariant.secondary,
+          label: one.isComplete
+              ? 'Check and apply'
+              : 'Resume (${one.percent}% done)',
+          expand: true,
+          onPressed: () => pick(session: one),
+        ),
+      if (unfinished.isNotEmpty) ...[
+        if (left.isNotEmpty)
+          WButton(
+            variant: joins == null
+                ? WButtonVariant.secondary
+                : WButtonVariant.text,
+            label: 'Start new with ${_count(left)}',
+            expand: true,
+            onPressed: () => pick(files: left),
+          )
+        else if (all.isNotEmpty)
+          WButton.secondary(
+            label: 'Review ${formatCount(all.length)} again',
+            expand: true,
+            onPressed: () => pick(files: all),
+          ),
+      ] else if (left.isNotEmpty) ...[
+        WButton.primary(
+          label: 'Review ${_count(left, 'new ')}',
+          expand: true,
+          onPressed: () => pick(files: left),
+        ),
+        WButton.secondary(
+          label: 'Review all ${formatCount(all.length)} again',
+          expand: true,
+          onPressed: () => pick(files: all),
+        ),
+      ] else
+        WButton.primary(
+          label: 'Review again',
+          expand: true,
+          onPressed: () => pick(files: all),
+        ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -147,49 +264,20 @@ class _StartSheet extends StatelessWidget {
               chevron: true,
               onTap: () => pick(session: s),
             ),
-        if (waiting > 0)
-          Text(
+        for (final line in [
+          ?note,
+          if (waiting > 0)
             '${formatCount(waiting)} ${waiting == 1 ? 'is' : 'are'} '
-            'waiting in another cleanup',
+                'waiting in another cleanup',
+        ])
+          Text(
+            line,
             style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
           ),
         const SizedBox(height: WSpace.md),
-        if (one != null) ...[
-          WButton.primary(
-            label: one.isComplete
-                ? 'Check and apply'
-                : 'Resume (${one.percent}% done)',
-            expand: true,
-            onPressed: () => pick(session: one),
-          ),
-          const SizedBox(height: WSpace.xs),
-        ],
-        if (unfinished.isNotEmpty) ...[
-          if (left.isNotEmpty)
-            WButton.secondary(
-              label: 'Start new',
-              expand: true,
-              onPressed: () => pick(files: left),
-            ),
-        ] else ...[
-          if (left.isNotEmpty) ...[
-            WButton.primary(
-              label: 'Review ${count(left).replaceFirst(' ', ' new ')}',
-              expand: true,
-              onPressed: () => pick(files: left),
-            ),
-            const SizedBox(height: WSpace.xs),
-            WButton.secondary(
-              label: 'Review all ${formatCount(all.length)} again',
-              expand: true,
-              onPressed: () => pick(files: all),
-            ),
-          ] else
-            WButton.primary(
-              label: 'Review again',
-              expand: true,
-              onPressed: () => pick(files: all),
-            ),
+        for (final (i, button) in buttons.indexed) ...[
+          if (i > 0) const SizedBox(height: WSpace.xs),
+          button,
         ],
       ],
     );
@@ -216,6 +304,7 @@ Future<void> _startCleanup(
     sourceKind: source.kind,
     sourceKey: source.key,
     sourceFilter: source.filter,
+    filterKey: source.filterKey,
   );
   if (!context.mounted) return;
   final shell = AppShellScope.maybeOf(context);

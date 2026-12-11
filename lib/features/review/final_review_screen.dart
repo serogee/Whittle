@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -9,6 +11,7 @@ import '../../domain/session_engine.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
+import 'finish_cleanup.dart';
 import 'review_screen.dart';
 
 enum _Phase { review, applying, done }
@@ -110,7 +113,20 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
   late final Set<String> _setAside = widget.setAside ?? {};
 
-  WhittleAppState get _state => WhittleScope.read(context);
+  late final WhittleAppState _state = WhittleScope.read(context);
+
+  @override
+  void dispose() {
+    // Under it the review is still open, and that one closes the cleanup.
+    if (!widget.openedFromReview && !_loading) {
+      unawaited(
+        _state
+            .leftCleanup(widget.sessionId, fromReview: false)
+            .catchError((_) {}), // The next start does this.
+      );
+    }
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -280,7 +296,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         });
       },
     );
-    await state.afterApply(result.session);
+    await state.afterApply(result.session, outcomes: result.summary.outcomes);
     if (!mounted) return;
     setState(() {
       _session = result.session;
@@ -416,34 +432,18 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   /// Ends the session for good. Asks first when choices would be dropped,
   /// when skipped files are waiting, or when nothing was applied at all.
   Future<void> _finish() async {
-    final s = _session;
-    if (s == null) return;
-    final left = _Left.of(s, _setAside);
-    final pending = s.pendingCount;
-    if (left.applied == 0 || pending > 0 || left.skipped > 0) {
-      final ok = await _confirm(
-        title: left.applied == 0
-            ? 'Finish without applying?'
-            : 'Finish session?',
-        body: left.applied == 0
-            ? 'Your marks are cleared and no files change.'
-            : [
-                'What you already applied stays.',
-                if (pending > 0)
-                  '$pending ${pending == 1 ? 'choice' : 'choices'} not applied '
-                      'yet will be dropped.',
-                if (left.skipped > 0)
-                  '${left.skipped} skipped '
-                      "${left.skipped == 1 ? 'file' : 'files'} won't come back "
-                      'here.',
-                'No other files change.',
-              ].join(' '),
-        confirm: 'Finish session',
-      );
-      if (ok != true || !mounted) return;
+    if (_starting) return;
+    _starting = true;
+    try {
+      final closed = await finishCleanup(context, widget.sessionId);
+      if (!mounted) return;
+      if (closed) return _leave();
+      // Some Keeps may be saved by now.
+      final now = await _state.db.loadSession(widget.sessionId);
+      if (mounted && now != null) setState(() => _session = now);
+    } finally {
+      _starting = false;
     }
-    await _state.finishSession(s.id);
-    if (mounted) _leave();
   }
 
   /// Saves the session for another day. Its review closes too, so opening it

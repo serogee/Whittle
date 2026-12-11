@@ -474,6 +474,12 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
             minSizeFilter: _minSizeFilter,
             itemLimit: _itemLimit,
           ),
+          filterKey: cleanupFilterKey(
+            filterSelection: _filterSelection,
+            ageFilter: _ageFilter,
+            minSizeFilter: _minSizeFilter,
+            itemLimit: _itemLimit,
+          ),
         ),
       );
       if (mounted) await _loadData();

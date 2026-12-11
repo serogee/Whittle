@@ -392,6 +392,9 @@ String formatBytes(int bytes) {
       : '${value.toStringAsFixed(1)} ${units[unitIndex]}';
 }
 
+/// A file that was renamed or moved: how it was, and how it is now.
+typedef MovedFile = ({FileEntry from, FileEntry to});
+
 /// "12,400"
 String formatCount(int n) =>
     n.toString().replaceAllMapped(RegExp(r'(?<=\d)(?=(\d{3})+$)'), (_) => ',');

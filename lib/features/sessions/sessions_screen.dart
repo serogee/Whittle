@@ -9,6 +9,7 @@ import '../../widgets/cleanup_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../home/start_session.dart';
 import '../review/final_review_screen.dart';
+import '../review/finish_cleanup.dart';
 import '../shell/app_shell.dart';
 
 /// Every unfinished cleanup, newest first. Tap to pick up where you left
@@ -201,35 +202,7 @@ class _SessionRow extends StatelessWidget {
         );
         await state.refreshSessions();
       case 'finish':
-        if (pending > 0) {
-          final sure = await showWBottomSheet<bool>(
-            context: context,
-            title: 'Finish without applying?',
-            builder: (ctx) => Text(
-              '$pending ${pending == 1 ? 'choice' : 'choices'} will be '
-              'dropped. No files change.',
-              style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
-            ),
-            footer: (ctx) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                WButton.primary(
-                  label: 'Finish',
-                  expand: true,
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                ),
-                WButton.text(
-                  label: 'Keep it',
-                  expand: true,
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                ),
-              ],
-            ),
-          );
-          if (sure != true) return;
-        }
-        await state.finishSession(s.id);
+        await finishCleanup(context, s.id);
     }
   }
 }

@@ -13,6 +13,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
 import '../../support/temp_dir.dart';
+import '../../support/unmount.dart';
 
 /// How an unfinished cleanup shows what is done and what is left.
 void main() {
@@ -65,7 +66,7 @@ void main() {
   }
 
   Future<void> close(WidgetTester tester) async {
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       await deleteTempDir(tempDir);
@@ -91,6 +92,57 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('Show 4 marked'), findsNothing);
+    expect(find.text('4 of 10 (40%)'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('one at a time says how far it is and brings back marks', (
+    tester,
+  ) async {
+    await start(tester, marked: 4);
+    await open(tester, ReviewScreen(sessionId: appState.sessions.single.id));
+    expect(find.text('4 of 10 (40%)'), findsOneWidget);
+
+    // It starts the strip, before the files on screen.
+    final button = find.bySemanticsLabel('Show 4 marked');
+    expect(
+      tester.getTopRight(button).dx,
+      lessThan(
+        tester.getTopLeft(find.bySemanticsLabel(RegExp('^Item 1 of 6,'))).dx,
+      ),
+    );
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(button, findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Item [0-9]+ of 10,')), findsWidgets);
+    expect(find.text('4 of 10 (40%)'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('files kept elsewhere are left out, or put back', (tester) async {
+    await start(tester, marked: 4);
+    final id = appState.sessions.single.id;
+    await tester.runAsync(() async {
+      final items = (await db.loadSession(id))!.items;
+      await db.markFilesAppliedReviewed([items[5].file, items[6].file]);
+    });
+    await open(
+      tester,
+      ReviewScreen(sessionId: id, initialMode: ReviewMode.grid),
+    );
+    expect(
+      find.text('2 files you already kept elsewhere were left out'),
+      findsOneWidget,
+    );
+    expect(find.text('4 of 8 (50%)'), findsOneWidget);
+    await tester.tap(find.text('Put back'));
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(find.text('4 of 10 (40%)'), findsOneWidget);
     await close(tester);
   });

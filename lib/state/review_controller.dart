@@ -82,6 +82,9 @@ class ReviewController extends ChangeNotifier {
   String? error;
 
   Future<void> _queue = Future.value();
+
+  /// Completes when every change so far is saved.
+  Future<void> get saved => _queue;
   bool _disposed = false;
 
   int get length => session?.items.length ?? 0;
@@ -120,7 +123,7 @@ class ReviewController extends ChangeNotifier {
   Future<void> load({String? startAt}) => _run(() async {
     var loaded = await db.loadSession(sessionId);
     if (loaded != null) {
-      loaded = await engine.reconcileOnResume(loaded);
+      loaded = await engine.reconcileOnResume(await _withoutKept(loaded));
       _earlier.addAll([
         for (final i in loaded.items)
           if (i.hasPendingDecision) i.itemId,
@@ -257,14 +260,64 @@ class ReviewController extends ChangeNotifier {
   /// background.
   Future<void> refresh() => _run(() async {
     final loaded = await db.loadSession(sessionId);
-    if (loaded != null) _showInPlace(loaded);
+    if (loaded == null) return;
+    final wasDone = decidedCount == totalCount;
+    _showInPlace(await _withoutKept(loaded));
+    // Files were added to a cleanup that had every file marked.
+    if (wasDone && decidedCount < totalCount) currentIndex = _firstToReview;
   });
+
+  List<SessionItem> _leftOut = const [];
+
+  /// Returns and clears the files that were just left out because another
+  /// cleanup kept them.
+  List<SessionItem> takeLeftOut() {
+    final items = _leftOut;
+    _leftOut = const [];
+    return items;
+  }
+
+  /// Takes out files with no choice that another cleanup kept since they were
+  /// listed here. A Keep from before that does not count: the user chose to
+  /// look at those again.
+  Future<CleanupSession> _withoutKept(CleanupSession all) async {
+    final open = [
+      for (final i in all.items)
+        if (!i.isDecided) i,
+    ];
+    final kept = await db.keptTimes([for (final i in open) i.file]);
+    final elsewhere = [
+      for (final i in open)
+        if (kept[i.file.uri]?.isAfter(i.addedAt ?? all.createdAt) ?? false) i,
+    ];
+    if (elsewhere.isEmpty) return all;
+    _leftOut = elsewhere;
+    changed = true;
+    return engine.removeItems(all, [for (final i in elsewhere) i.itemId]);
+  }
+
+  /// Brings back files from [takeLeftOut], for good. They are saved even when
+  /// the review closed meanwhile.
+  Future<void> putBack(List<SessionItem> items) async {
+    await db.restoreItems(sessionId, items);
+    await _run(() async {
+      changed = true;
+      final loaded = await db.loadSession(sessionId);
+      if (loaded != null) _showInPlace(loaded);
+    });
+  }
 
   static const int _missingBatch = 50;
 
+  Future<void>? _checking;
+
   /// Drops files that were deleted outside Whittle, a few at a time while the
-  /// review is in use. Marked files stay and say what happened.
-  Future<void> dropMissing() async {
+  /// review is in use. Marked files stay and say what happened. Asking again
+  /// while a check runs does nothing.
+  Future<void> dropMissing() =>
+      _checking ??= _dropMissing().whenComplete(() => _checking = null);
+
+  Future<void> _dropMissing() async {
     final files = [
       for (final i in _all?.items ?? const <SessionItem>[])
         if (!i.isDecided) i.file,

@@ -357,6 +357,8 @@ class WhittleAppState extends ChangeNotifier {
 
     await db.deleteFinishedSessions();
     await refreshAccessAndData();
+    final untouched = await db.deleteUntouchedSessions(except: _sessionsInTabs);
+    if (untouched.isNotEmpty) sessions = await db.loadSessionSummaries();
     lifetimeStats = await db.loadLifetimeStats();
     historyBatchCount = await db.countHistoryBatches();
     libraryIndex.addListener(_onLibraryIndexChanged);
@@ -959,6 +961,15 @@ class WhittleAppState extends ChangeNotifier {
     (t) => t.kind == WorkspaceTabKind.review && t.sessionId == sessionId,
   );
 
+  /// Sessions shown in a tab, or one Back away in it.
+  Set<String> get _sessionsInTabs => {
+    for (final t in workspaceTabs) ...[
+      if (t.kind == WorkspaceTabKind.review) ?t.sessionId,
+      for (final p in t.backStack)
+        if (p.kind == WorkspaceTabKind.review) ?p.sessionId,
+    ],
+  };
+
   void closeWorkspaceTabsForSession(String sessionId) {
     // Strip any finished session from back stacks first so Back never returns
     // to a session that was already deleted.
@@ -1546,6 +1557,7 @@ class WhittleAppState extends ChangeNotifier {
     String? sourceLabel,
     String? sourceKey,
     String? sourceFilter,
+    String? filterKey,
     Map<String, List<FileEntry>> copies = const {},
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
@@ -1561,6 +1573,7 @@ class WhittleAppState extends ChangeNotifier {
       sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
       sourceKey: sourceKey,
       sourceFilter: sourceFilter,
+      filterKey: filterKey,
       copies: copies,
     );
     await refreshSessions();
@@ -1585,8 +1598,11 @@ class WhittleAppState extends ChangeNotifier {
 
   /// After an apply: refresh session cards, history totals, and drop removed
   /// or moved files from the index and from other cleanups, so nothing offers
-  /// them again.
-  Future<void> afterApply(CleanupSession session) async {
+  /// them again. Where another cleanup marked a moved file, the mark follows.
+  Future<void> afterApply(
+    CleanupSession session, {
+    List<ItemApplyOutcome> outcomes = const [],
+  }) async {
     invalidateFolderMetrics();
     final gone = [
       for (final i in session.items)
@@ -1599,12 +1615,124 @@ class WhittleAppState extends ChangeNotifier {
     for (final emptied in [
       await db.removeUndecidedCopies(gone, sessionId: session.id),
       await db.settleDiscardedCopies(deleted, sessionId: session.id),
+      // This one still shows its result.
+      await db.deleteFinishedSessions(except: {session.id}),
     ]) {
       emptied.forEach(closeWorkspaceTabsForSession);
     }
     await refreshSessions();
     await refreshHistorySummary();
     unawaited(libraryIndex.removeUris([for (final f in gone) f.uri]));
+
+    final itemsById = {for (final i in session.items) i.itemId: i};
+    final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
+    for (final o in outcomes) {
+      final item = itemsById[o.itemId];
+      if (o.movedTo case final to? when item?.destinationUri != null) {
+        (moved[item!.destinationUri!] ??= {})[item.file] = to;
+      }
+    }
+    for (final MapEntry(key: folder, value: files) in moved.entries) {
+      await followMoves(files, folder: folder);
+    }
+  }
+
+  /// Whittle renamed or moved these files, and [folder] is where they are now.
+  /// Cleanups, Keeps and the library index follow them.
+  Future<void> followMoves(
+    Map<FileEntry, ({String? uri, String? name})> files, {
+    required String folder,
+  }) async {
+    if (files.isEmpty) return;
+    try {
+      final there = await _gateway.listDirectory(
+        folder,
+        recursive: false,
+        excludeProtected: false,
+      );
+      final byUri = {for (final f in there) f.uri: f};
+      final byName = {for (final f in there) f.name: f};
+      final moves = <MovedFile>[];
+      for (final MapEntry(key: from, value: result) in files.entries) {
+        final to = byUri[result.uri] ?? byName[result.name];
+        if (to == null || to.isDirectory != from.isDirectory) continue;
+        if (from.isDirectory) {
+          moves.addAll(await _filesInside(from, to));
+        } else if (to.sizeBytes == from.sizeBytes) {
+          moves.add((from: from, to: to));
+        }
+      }
+      if (moves.isEmpty) return;
+      await db.followFiles(moves, resolve: _nowAt);
+      unawaited(libraryIndex.followFiles(moves));
+      await refreshSessions();
+    } catch (e) {
+      // The files did move. What still points at the old place says so later.
+      debugPrint('followMoves: $e');
+    }
+  }
+
+  static bool _sameDate(FileEntry a, FileEntry b) =>
+      a.modifiedAt.difference(b.modifiedAt).abs() <= const Duration(seconds: 2);
+
+  /// What a [saved] file is now. Android keeps its own record of most media
+  /// through a rename, and Trash needs that one.
+  Future<FileEntry> _nowAt(FileEntry saved, MovedFile move) async {
+    final from = move.from;
+    final renamed = from.parentPath == move.to.parentPath;
+    // Edited since it was saved. With its old size and date, it still asks for
+    // a look before anything happens to it.
+    final edited =
+        saved.sizeBytes != from.sizeBytes ||
+        !_sameDate(saved, from) ||
+        (renamed && !_sameDate(from, move.to));
+    final to = edited
+        ? move.to.copyWith(
+            sizeBytes: saved.sizeBytes,
+            modifiedAt: saved.modifiedAt,
+          )
+        : move.to;
+    if (saved.uri == from.uri) return to;
+    final check = await _gateway.verifyFileIdentity(saved);
+    return switch (check.state) {
+      IdentityState.relocated => check.refreshedFile ?? to,
+      // Renamed, but not read again by Android yet.
+      IdentityState.verified when renamed => saved.copyWith(
+        name: to.name,
+        extension: to.extension,
+        physicalKey: to.physicalKey,
+      ),
+      _ => to,
+    };
+  }
+
+  /// The files in a folder that was renamed from [from] to [to].
+  Future<List<MovedFile>> _filesInside(FileEntry from, FileEntry to) async {
+    // Folders the user added have ids that can't be compared.
+    if (to.uri.startsWith('content://')) return const [];
+    final files = await _gateway.listDirectory(
+      to.uri,
+      recursive: true,
+      excludeProtected: false,
+    );
+    return [
+      for (final file in files)
+        if (!file.isDirectory && file.uri.startsWith(to.uri))
+          (from: _beforeRename(file, from, to), to: file),
+    ];
+  }
+
+  static FileEntry _beforeRename(FileEntry file, FileEntry from, FileEntry to) {
+    final inside = file.uri.substring(to.uri.length);
+    final key = file.physicalKey.toLowerCase();
+    final folder = to.name.toLowerCase();
+    final at = key.lastIndexOf('$folder${inside.toLowerCase()}');
+    return file.copyWith(
+      uri: '${from.uri}$inside',
+      physicalKey: at < 0
+          ? key
+          : key.replaceRange(at, at + folder.length, from.name.toLowerCase()),
+    );
   }
 
   Future<void> refreshSessions() async {
@@ -1618,6 +1746,19 @@ class WhittleAppState extends ChangeNotifier {
     for (final s in sessions)
       if (s.sourceKey == sourceKey) s,
   ];
+
+  /// Its screen was left. Removes the cleanup when there is nothing in it to
+  /// come back to: every file is applied or gone or, when the review was left,
+  /// not one was marked or skipped.
+  Future<void> leftCleanup(String sessionId, {required bool fromReview}) async {
+    if (_sessionsInTabs.contains(sessionId)) return;
+    final only = {sessionId};
+    final removed = [
+      ...await db.deleteFinishedSessions(only: only),
+      if (fromReview) ...await db.deleteUntouchedSessions(only: only),
+    ];
+    if (removed.isNotEmpty) await refreshSessions();
+  }
 
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);

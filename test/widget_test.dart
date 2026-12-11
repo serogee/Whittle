@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/app.dart';
 
 import 'support/local_storage_gateway.dart';
+import 'support/unmount.dart';
 
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/features/review/final_review_screen.dart';
@@ -69,7 +70,7 @@ void main() {
     );
     expect(find.text('Browse files'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {
@@ -135,7 +136,7 @@ void main() {
       expect(find.text('Filters'), findsOneWidget);
       expect(find.text('Largest size'), findsOneWidget);
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         try {
@@ -186,10 +187,16 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 80)),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
+    for (
+      var i = 0;
+      i < 20 && find.text('Demo Review').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 20));
@@ -236,7 +243,7 @@ void main() {
 
     semantics.dispose();
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {
@@ -342,7 +349,7 @@ void main() {
       await settle();
     }
     expect(indexSettled, isTrue);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {

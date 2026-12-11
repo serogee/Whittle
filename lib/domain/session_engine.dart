@@ -15,6 +15,7 @@ class ItemApplyOutcome {
     this.nextStepHint,
     this.destinationLabel,
     this.actualDeletionMode,
+    this.movedTo,
   });
 
   final String itemId;
@@ -26,6 +27,9 @@ class ItemApplyOutcome {
   final String? nextStepHint;
   final String? destinationLabel;
   final DeletionMode? actualDeletionMode;
+
+  /// The new uri and name of a moved file.
+  final ({String? uri, String? name})? movedTo;
 }
 
 class ApplyBatchSummary {
@@ -848,7 +852,13 @@ class SessionEngine {
             applied: true,
             retireUndo: true,
           );
-          outcomes.add(_outcome(m.item, ExecutionStatus.succeeded));
+          outcomes.add(
+            _outcome(
+              m.item,
+              ExecutionStatus.succeeded,
+              movedTo: (uri: m.copyUri, name: m.copyName),
+            ),
+          );
         } else {
           outcomes.add(await _undoCopy(m));
         }
@@ -1162,6 +1172,7 @@ class SessionEngine {
     ExecutionStatus status, {
     String? reason,
     String? nextStepHint,
+    ({String? uri, String? name})? movedTo,
   }) {
     return ItemApplyOutcome(
       itemId: item.itemId,
@@ -1172,6 +1183,7 @@ class SessionEngine {
       status: status,
       reason: reason,
       nextStepHint: nextStepHint,
+      movedTo: movedTo,
     );
   }
 
@@ -1197,6 +1209,12 @@ class SessionEngine {
           destinationLabel: item.destinationLabel,
           status: ExecutionStatus.succeeded,
           actualDeletionMode: deletionMode,
+          // A skipped move also succeeds, and names the file in its way.
+          movedTo:
+              item.decision == DecisionType.move &&
+                  item.conflictResolution != 'skip'
+              ? (uri: op.resultUri, name: op.resultName)
+              : null,
         );
       case FileOpOutcome.accessLost:
         await _db.updateItemExecution(

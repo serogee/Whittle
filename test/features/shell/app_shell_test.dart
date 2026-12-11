@@ -10,6 +10,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 import 'package:whittle/widgets/tab_visibility.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/unmount.dart';
 
 void main() {
   testWidgets(
@@ -114,8 +115,9 @@ void main() {
         sessionId: session!.id,
         title: 'Quick Check',
       );
-      await settle();
-      await settle();
+      for (var i = 0; i < 20 && find.text('Grid').evaluate().isEmpty; i++) {
+        await settle();
+      }
 
       // Still 1 working tab (Home + overwritten tab), with Group cleanup on backStack.
       expect(appState.workspaceTabs.length, 2);
@@ -345,7 +347,7 @@ void main() {
       expect(find.text('Whittle'), findsOneWidget);
 
       semantics.dispose();
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         try {

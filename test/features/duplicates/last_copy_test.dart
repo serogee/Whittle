@@ -13,6 +13,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/scripted_gateway.dart';
 import '../../support/temp_dir.dart';
+import '../../support/unmount.dart';
 
 /// Two duplicate cleanups must never delete both copies of a file unasked.
 void main() {
@@ -120,7 +121,7 @@ void main() {
     for (var i = 0; i < 40 && !settled; i++) {
       await settle(tester);
     }
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       await deleteTempDir(tempDir);

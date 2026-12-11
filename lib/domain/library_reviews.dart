@@ -34,6 +34,7 @@ class CleanupFiles {
     for (final file in files) {
       if (inThisCleanup.isNotEmpty &&
           file.reviewKeys.any(inThisCleanup.contains)) {
+        included++;
         continue;
       }
       if (reviews.isMarked(file)) {
@@ -50,6 +51,9 @@ class CleanupFiles {
 
   /// [left] and the kept files, in their original order.
   final List<FileEntry> all = [];
+
+  /// Files the cleanup already has. They are in neither list.
+  int included = 0;
 
   /// Files marked in another cleanup. They are in neither list.
   int waiting = 0;
