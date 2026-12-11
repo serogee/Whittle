@@ -146,7 +146,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       unawaited(
         _state
             .leftCleanup(widget.sessionId, fromReview: false)
-            .catchError((_) {}), // The next start does this.
+            .catchError((_) => false), // The next start does this.
       );
     }
     super.dispose();

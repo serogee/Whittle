@@ -547,6 +547,7 @@ class CleanupSession {
     this.recursive = false,
     this.sourceKind,
     this.sourceLabel,
+    this.sourceKey,
     this.activeReviewMs = 0,
     this.appliedReviewMs = 0,
     this.completedCounted = false,
@@ -564,6 +565,9 @@ class CleanupSession {
   final bool recursive;
   final String? sourceKind;
   final String? sourceLabel;
+
+  /// See [SessionSummary.sourceKey].
+  final String? sourceKey;
   final int activeReviewMs;
   final int appliedReviewMs;
   final bool completedCounted;
@@ -582,6 +586,9 @@ class CleanupSession {
 
   int get pendingCount =>
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
+
+  /// Files that were not marked, skipped or applied.
+  int get unseenCount => items.where((i) => !i.isDecided && !i.skipped).length;
 
   int get decidedCount => items.where((i) => i.isDecided).length;
 
@@ -640,6 +647,7 @@ class CleanupSession {
       recursive: recursive ?? this.recursive,
       sourceKind: sourceKind ?? this.sourceKind,
       sourceLabel: sourceLabel ?? this.sourceLabel,
+      sourceKey: sourceKey,
       activeReviewMs: activeReviewMs ?? this.activeReviewMs,
       appliedReviewMs: appliedReviewMs ?? this.appliedReviewMs,
       completedCounted: completedCounted ?? this.completedCounted,

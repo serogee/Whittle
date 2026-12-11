@@ -1507,6 +1507,14 @@ class WhittleAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Selects [uris] in a tab that still shows [folder].
+  void selectInTab(String tabId, String folder, Iterable<String> uris) {
+    final tab = folderTabs.where((t) => t.id == tabId).firstOrNull;
+    if (tab == null || tab.currentUri != folder) return;
+    tab.selectedUris.addAll(uris);
+    notifyListeners();
+  }
+
   void clearTabSelection(int tabIndex) {
     folderTabs[tabIndex].selectedUris.clear();
     notifyListeners();
@@ -1776,15 +1784,22 @@ class WhittleAppState extends ChangeNotifier {
 
   /// Its screen was left. Removes the cleanup when there is nothing in it to
   /// come back to: every file is applied or gone or, when the review was left,
-  /// not one was marked or skipped.
-  Future<void> leftCleanup(String sessionId, {required bool fromReview}) async {
-    if (_sessionsInTabs.contains(sessionId)) return;
+  /// not one was marked or skipped. Files picked by hand are only let go when
+  /// the caller still has them, with [picked]. Returns whether it was untouched
+  /// and is gone.
+  Future<bool> leftCleanup(
+    String sessionId, {
+    required bool fromReview,
+    bool picked = false,
+  }) async {
+    if (_sessionsInTabs.contains(sessionId)) return false;
     final only = {sessionId};
-    final removed = [
-      ...await db.deleteFinishedSessions(only: only),
-      if (fromReview) ...await db.deleteUntouchedSessions(only: only),
-    ];
-    if (removed.isNotEmpty) await refreshSessions();
+    final finished = await db.deleteFinishedSessions(only: only);
+    final untouched = fromReview
+        ? await db.deleteUntouchedSessions(only: only, picked: picked)
+        : const <String>[];
+    if (finished.isNotEmpty || untouched.isNotEmpty) await refreshSessions();
+    return untouched.isNotEmpty;
   }
 
   Future<void> finishSession(String sessionId) async {

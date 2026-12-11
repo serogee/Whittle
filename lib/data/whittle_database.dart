@@ -2223,6 +2223,7 @@ class WhittleDatabase implements FileHashCache {
       recursive: (s['recursive'] as int? ?? 0) == 1,
       sourceKind: s['source_kind'] as String?,
       sourceLabel: s['source_label'] as String?,
+      sourceKey: s['source_key'] as String?,
       activeReviewMs: (s['active_review_ms'] as num?)?.toInt() ?? 0,
       appliedReviewMs: (s['applied_review_ms'] as num?)?.toInt() ?? 0,
       completedCounted: (s['completed_counted'] as int? ?? 0) == 1,
@@ -2923,14 +2924,15 @@ class WhittleDatabase implements FileHashCache {
 
   /// Removes sessions in which no file was marked, skipped or applied, so they
   /// start again from their group or suggestion. What other cleanups did does
-  /// not count, as it is saved there. Files picked by hand are not in a group,
-  /// so those sessions stay.
+  /// not count, as it is saved there. Files [picked] by hand are not in a group,
+  /// so those sessions only go when the caller still has the files.
   Future<List<String>> deleteUntouchedSessions({
+    bool picked = false,
     Set<String>? only,
     Set<String> except = const {},
   }) => _deleteSessionsWhere(
     '''
-    source_key IS NOT NULL AND NOT EXISTS (
+    ${picked ? '' : 'source_key IS NOT NULL AND'} NOT EXISTS (
       SELECT 1 FROM session_items
       WHERE session_items.session_id = sessions.id
         AND (skipped = 1 OR (

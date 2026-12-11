@@ -42,6 +42,7 @@ class ReviewScreen extends StatefulWidget {
     this.idleTimeout = const Duration(minutes: 2),
     this.setAside,
     this.startAt,
+    this.onUntouched,
   });
 
   final String sessionId;
@@ -59,6 +60,10 @@ class ReviewScreen extends StatefulWidget {
 
   /// The item to open on, instead of the first file left.
   final String? startAt;
+
+  /// The review was left without doing anything, and its cleanup is removed.
+  /// Only for files picked by hand, which can be given back here.
+  final VoidCallback? onUntouched;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -101,10 +106,16 @@ class _ReviewScreenState extends State<ReviewScreen>
     final state = _state;
     final controller = _controller;
     if (state == null || controller == null) return;
+    final onUntouched = widget.onUntouched;
     unawaited(() async {
       await controller.saved;
       try {
-        await state.leftCleanup(widget.sessionId, fromReview: true);
+        final untouched = await state.leftCleanup(
+          widget.sessionId,
+          fromReview: true,
+          picked: onUntouched != null,
+        );
+        if (untouched) onUntouched?.call();
       } catch (_) {
         // The app is closing. The next start does this.
       }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
+import 'package:whittle/domain/models/cleanup_history.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/domain/models/file_entry.dart';
 import 'package:whittle/features/sessions/sessions_screen.dart';
@@ -51,6 +52,7 @@ void main() {
     List<DecisionType> marks, {
     int? uncertain,
     bool inOther = false,
+    bool picked = false,
   }) async {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_end_');
@@ -62,8 +64,12 @@ void main() {
       files = (await gateway.listAllAccessibleFiles())
           .take(marks.length + 1)
           .toList();
-      Future<CleanupSession> create(String title) =>
-          appState.createSession(title: title, subtitle: '', files: files);
+      Future<CleanupSession> create(String title) => appState.createSession(
+        title: title,
+        subtitle: '',
+        files: files,
+        sourceKind: picked ? CleanupSourceKind.files : null,
+      );
       var s = await create('Camera');
       if (inOther) s = await create('Other');
       for (final (i, mark) in marks.indexed) {
@@ -132,6 +138,32 @@ void main() {
     final left = appState.sessions.single;
     expect(left.title, 'Other');
     expect(left.pendingCount, 2);
+    await close(tester);
+  });
+
+  testWidgets('it says when picked files were not reviewed', (tester) async {
+    await finish(tester, [], picked: true);
+    expect(find.text('1 file you picked was not reviewed'), findsOneWidget);
+    expect(find.text('It stays where it is.'), findsOneWidget);
+    await press(tester, 'Keep reviewing');
+    expect(appState.sessions, hasLength(1));
+    await close(tester);
+
+    await finish(tester, [discard], picked: true);
+    expect(
+      find.text(
+        'It stays where it is. Your marks are cleared and no files change.',
+      ),
+      findsOneWidget,
+    );
+    await press(tester, 'Finish anyway');
+    expect(appState.sessions, isEmpty);
+    await close(tester);
+
+    await finish(tester, [keep], picked: true);
+    await press(tester, 'Save 1 keep and finish');
+    expect(appState.sessions, isEmpty);
+    expect(await kept(tester), {files.first.uri});
     await close(tester);
   });
 

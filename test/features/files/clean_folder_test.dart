@@ -183,4 +183,42 @@ void main() {
     expect(all.items, hasLength(3), reason: 'one is marked in the other');
     await close(tester);
   });
+
+  testWidgets('picked files are selected again when nothing was done', (
+    tester,
+  ) async {
+    await start(tester);
+    final index = appState.activeTabIndex;
+    final tab = appState.folderTabs[index];
+    final picked = {for (final f in files.take(2)) f.uri};
+    Future<void> cleanPicked() async {
+      for (final uri in picked.difference(tab.selectedUris)) {
+        appState.toggleTabSelection(index, uri);
+      }
+      await settle(tester);
+      await tester.tap(find.text('Clean 2'));
+      for (var i = 0; i < 4; i++) {
+        await settle(tester);
+      }
+    }
+
+    await cleanPicked();
+    final untouched = await shown(tester);
+    expect(tab.selectedUris, isEmpty);
+    await leave(tester);
+    expect(tab.selectedUris, picked);
+    expect(await tester.runAsync(() => db.loadSession(untouched.id)), isNull);
+
+    // With a mark there is something to come back to.
+    await cleanPicked();
+    final marked = await shown(tester);
+    expect(marked.items, hasLength(2));
+    await tester.runAsync(
+      () => appState.sessionEngine.cycleGalleryItem(marked, 0),
+    );
+    await leave(tester);
+    expect(tab.selectedUris, isEmpty);
+    expect(appState.sessions.single.id, marked.id);
+    await close(tester);
+  });
 }
