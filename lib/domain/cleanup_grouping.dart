@@ -75,6 +75,7 @@ class CleanupGroup {
     required this.newestAt,
     required this.oldestAt,
     required this.isCompleted,
+    this.matching,
     this.category,
   });
 
@@ -84,6 +85,10 @@ class CleanupGroup {
 
   /// Every file of the group, newest first.
   final List<FileEntry> files;
+
+  /// The files with a name that the search found, when those are only some of
+  /// [files]. Null without a search, and when it found the group by its name.
+  final List<FileEntry>? matching;
 
   /// The files to review: not kept, and not marked in another cleanup.
   final List<FileEntry> left;
@@ -223,17 +228,17 @@ List<CleanupGroup> buildCleanupGroups({
   // total size, files left, or completion state.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
-    if (!matcher.isEmpty) {
-      final matchesHeader = matcher.matchesAny([acc.title, acc.subtitle]);
-      final matchesAnyFile =
-          matchesHeader ||
-          acc.files.any(
-            (f) => matcher.matchesAny([f.name, acc.title, acc.subtitle]),
-          );
-      if (!matchesAnyFile) continue;
+    acc.files.sort((a, b) => dateOf(b).compareTo(dateOf(a)));
+    List<FileEntry>? matching;
+    if (!matcher.isEmpty && !matcher.matchesAny([acc.title, acc.subtitle])) {
+      matching = [
+        for (final f in acc.files)
+          if (matcher.matchesAny([f.name, acc.title, acc.subtitle])) f,
+      ];
+      if (matching.isEmpty) continue;
+      if (matching.length == acc.files.length) matching = null;
     }
 
-    acc.files.sort((a, b) => dateOf(b).compareTo(dateOf(a)));
     var totalBytes = 0;
     final left = <FileEntry>[];
     var keptCount = 0;
@@ -257,6 +262,7 @@ List<CleanupGroup> buildCleanupGroups({
         title: acc.title,
         subtitle: acc.subtitle,
         files: List<FileEntry>.unmodifiable(acc.files),
+        matching: matching,
         left: List<FileEntry>.unmodifiable(left),
         totalBytes: totalBytes,
         lastKeptAt: lastKeptAt,

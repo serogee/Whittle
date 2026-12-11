@@ -13,6 +13,7 @@ import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/access_resume_observer.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../home/start_session.dart';
 import '../review/review_screen.dart';
 import '../shell/app_shell.dart';
 import 'file_preview_screen.dart';
@@ -1054,16 +1055,27 @@ class _FilesScreenState extends State<FilesScreen>
       showWSnackbar(context, 'No files to clean in ${tab.title}.');
       return;
     }
-    await _review(
+    await chooseCleanup(
       context,
-      state,
-      tab,
-      files,
-      recursive
-          ? '${files.length} files, with subfolders'
-          : '${files.length} files',
-      recursive: recursive,
+      title: tab.title,
+      files: files,
+      source: CleanupSource(
+        kind: CleanupSourceKind.files,
+        key: 'files:${recursive ? 'tree' : 'folder'}:${tab.currentUri}',
+        label: 'Files browser',
+        originTabId: tab.id,
+        recursive: recursive,
+      ),
+      asPage: true,
     );
+    await _returnTo(state, tab);
+  }
+
+  /// Shows the folder again as it is after a review.
+  Future<void> _returnTo(WhittleAppState state, FolderTabState tab) async {
+    state.restoreTabById(tab.id);
+    await state.refreshSessions();
+    await state.loadTabEntries(state.activeTabIndex);
   }
 
   Future<void> _cleanSelected(
@@ -1087,15 +1099,13 @@ class _FilesScreenState extends State<FilesScreen>
     WhittleAppState state,
     FolderTabState tab,
     List<FileEntry> files,
-    String subtitle, {
-    bool recursive = false,
-  }) async {
+    String subtitle,
+  ) async {
     final session = await state.createSession(
       title: tab.title,
       subtitle: subtitle,
       files: files,
       originTabId: tab.id,
-      recursive: recursive,
       sourceKind: CleanupSourceKind.files,
       sourceLabel: 'Files browser',
     );
@@ -1105,9 +1115,7 @@ class _FilesScreenState extends State<FilesScreen>
         builder: (_) => ReviewScreen(sessionId: session.id),
       ),
     );
-    state.restoreTabById(tab.id);
-    await state.refreshSessions();
-    await state.loadTabEntries(state.activeTabIndex);
+    await _returnTo(state, tab);
   }
 
   Future<void> _rename(

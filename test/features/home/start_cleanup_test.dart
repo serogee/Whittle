@@ -42,6 +42,7 @@ void main() {
     WidgetTester tester, {
     Future<void> Function()? before,
     int? limit,
+    int? matching,
   }) async {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_start_');
@@ -82,6 +83,9 @@ void main() {
       title: 'Camera',
       files: files,
       source: source,
+      matching: matching == null
+          ? null
+          : (files: files.take(matching).toList(), query: ' Beach  day'),
       limit: limit,
     ).ignore();
     await settle(tester);
@@ -291,6 +295,49 @@ void main() {
     );
     await press(tester, 'Add 4 new files and resume');
     expect(await started(tester), uris([...files.take(2), ...files.skip(6)]));
+    await close(tester);
+  });
+
+  testWidgets('a search can narrow the cleanup, or not', (tester) async {
+    await start(tester, matching: 3);
+    expect(find.text('3 matching'), findsOneWidget);
+    expect(find.text('All 10'), findsOneWidget);
+    await press(tester, 'Review 3 files');
+    expect(await started(tester), uris(files.take(3)));
+    final session = appState.sessions.single;
+    expect(session.sourceFilter, 'Videos, over 50 MB, matching "Beach day"');
+    expect(session.hasFilter(source.filterKey), isFalse);
+    expect(
+      session.hasFilter(source.searchedFor('beach day').filterKey),
+      isTrue,
+    );
+    await close(tester);
+
+    await start(tester, matching: 3);
+    await tester.tap(find.text('All 10'));
+    await settle(tester);
+    await press(tester, 'Review 10 files');
+    expect(await started(tester), uris(files));
+    expect(appState.sessions.single.hasFilter(source.filterKey), isTrue);
+    await close(tester);
+  });
+
+  testWidgets('files a search found can all be taken already', (tester) async {
+    await start(
+      tester,
+      matching: 2,
+      before: () => session(files.take(2).toList(), marked: 2),
+    );
+    expect(
+      find.text('These files are already marked in another cleanup.'),
+      findsOneWidget,
+    );
+    expect(find.byType(WButton), findsNothing);
+    await tester.tap(find.text('All 10'));
+    await settle(tester);
+    expect(find.text('2 are waiting in another cleanup'), findsOneWidget);
+    await press(tester, 'Review 8 files');
+    expect(await started(tester), uris(files.skip(2)));
     await close(tester);
   });
 

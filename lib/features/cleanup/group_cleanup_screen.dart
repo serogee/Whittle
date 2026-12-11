@@ -464,6 +464,10 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
         context,
         title: group.title,
         files: group.files,
+        matching: switch (group.matching) {
+          final found? => (files: found, query: _searchQuery),
+          null => null,
+        },
         limit: _itemLimit.maxCount,
         source: CleanupSource(
           kind: CleanupSourceKind.groupCleanup,

@@ -698,11 +698,18 @@ class SessionSummary {
   String get statusLabel =>
       isComplete ? 'Ready to check' : 'In progress, $percent%';
 
+  /// "In progress, 49 of 50", so a cleanup of some files is not taken for one
+  /// of the whole group.
+  String get _coverage => isComplete
+      ? 'Ready to check'
+      : 'In progress, ${formatCount(reviewedCount)} of '
+            '${formatCount(totalCount)}';
+
   /// One line for all unfinished cleanups of a group or suggestion.
   static String? statusOf(List<SessionSummary> sessions) =>
       switch (sessions.length) {
         0 => null,
-        1 => sessions.single.statusLabel,
+        1 => sessions.single._coverage,
         final n => '$n in progress',
       };
 }
