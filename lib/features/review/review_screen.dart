@@ -238,6 +238,17 @@ class _ReviewScreenState extends State<ReviewScreen>
     final c = _controller!;
     final err = c.takeError();
     if (err != null && mounted) showWSnackbar(context, err);
+    final leftOut = c.takeLeftOut();
+    if (leftOut.isNotEmpty && mounted) {
+      final n = leftOut.length;
+      showWSnackbar(
+        context,
+        '$n ${n == 1 ? 'file' : 'files'} you already kept elsewhere '
+        '${n == 1 ? 'was' : 'were'} left out',
+        undoLabel: 'Put back',
+        onUndo: () => c.putBack(leftOut),
+      );
+    }
     if (_lastMode != c.mode) {
       widget.onIndividualModeChanged?.call(c.mode == ReviewMode.cards);
     }
@@ -650,7 +661,7 @@ class _GridView extends StatelessWidget {
     final items = controller.session!.items;
     final cols = state.settings.galleryDensity.columns;
     if (items.isEmpty) {
-      return _NothingLeft(setAside: controller.setAside.length);
+      return _NothingLeft(controller: controller);
     }
     return GridView.builder(
       controller: scroll,
@@ -680,19 +691,24 @@ class _GridView extends StatelessWidget {
   }
 }
 
-/// Every file is applied or skipped, so the review has nothing to show.
+/// Every file is applied, skipped or left out, so there is nothing to show.
 class _NothingLeft extends StatelessWidget {
-  const _NothingLeft({required this.setAside});
+  const _NothingLeft({required this.controller});
 
-  final int setAside;
+  final ReviewController controller;
 
   @override
-  Widget build(BuildContext context) => WEmptyState(
-    message: setAside == 0
-        ? 'Everything here is already applied.'
-        : 'Nothing else to review. $setAside skipped '
-              '${setAside == 1 ? 'file' : 'files'} will be here next time.',
-  );
+  Widget build(BuildContext context) {
+    final setAside = controller.setAside.length;
+    return WEmptyState(
+      message: controller.totalCount == 0
+          ? 'Nothing left to review here.'
+          : setAside == 0
+          ? 'Everything here is already applied.'
+          : 'Nothing else to review. $setAside skipped '
+                '${setAside == 1 ? 'file' : 'files'} will be here next time.',
+    );
+  }
 }
 
 bool _isVisual(FileEntry f) =>
@@ -1294,7 +1310,7 @@ class _IndividualViewState extends State<_IndividualView>
     final state = WhittleScope.of(context);
     final item = c.currentItem;
     if (item == null) {
-      return _NothingLeft(setAside: c.setAside.length);
+      return _NothingLeft(controller: c);
     }
     _syncFilmstrip(c.currentIndex);
     _prefetchNeighbors(c.currentIndex, state.gateway);

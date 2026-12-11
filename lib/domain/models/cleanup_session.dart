@@ -387,6 +387,7 @@ class SessionItem {
     this.applied = false,
     this.skipped = false,
     this.decidedAt,
+    this.addedAt,
     this.copies = const [],
   });
 
@@ -410,6 +411,9 @@ class SessionItem {
   /// When the current mark was made. Null when that is not known: a mark from
   /// an older version, or one that Undo brought back.
   final DateTime? decidedAt;
+
+  /// When the file joined, if that was after its cleanup started.
+  final DateTime? addedAt;
 
   /// The other copies a duplicate scan found of this file.
   final List<FileEntry> copies;
@@ -442,6 +446,7 @@ class SessionItem {
     bool? applied,
     bool? skipped,
     DateTime? decidedAt,
+    DateTime? addedAt,
     List<FileEntry>? copies,
   }) {
     return SessionItem(
@@ -465,6 +470,7 @@ class SessionItem {
       applied: applied ?? this.applied,
       skipped: skipped ?? this.skipped,
       decidedAt: decidedAt ?? this.decidedAt,
+      addedAt: addedAt ?? this.addedAt,
       copies: copies ?? this.copies,
     );
   }

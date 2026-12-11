@@ -114,8 +114,9 @@ void main() {
         sessionId: session!.id,
         title: 'Quick Check',
       );
-      await settle();
-      await settle();
+      for (var i = 0; i < 20 && find.text('Grid').evaluate().isEmpty; i++) {
+        await settle();
+      }
 
       // Still 1 working tab (Home + overwritten tab), with Group cleanup on backStack.
       expect(appState.workspaceTabs.length, 2);

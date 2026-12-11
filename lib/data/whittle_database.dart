@@ -1703,20 +1703,7 @@ class WhittleDatabase implements FileHashCache {
           copies: copies[files[i].uri] ?? const [],
         );
         items.add(item);
-        batch.insert('session_items', {
-          'item_id': itemId,
-          'session_id': id,
-          'order_index': i,
-          'file_json': jsonEncode(files[i].toJson()),
-          'size_bytes': files[i].sizeBytes < 0 ? 0 : files[i].sizeBytes,
-          'decision': DecisionType.unmarked.name,
-          'execution_status': ExecutionStatus.pending.name,
-          'applied': 0,
-          if (item.copies.isNotEmpty)
-            'copies_json': jsonEncode([
-              for (final f in item.copies) f.toJson(),
-            ]),
-        });
+        batch.insert('session_items', _newItemRow(item));
       }
       await batch.commit(noResult: true);
     });
@@ -1878,7 +1865,25 @@ class WhittleDatabase implements FileHashCache {
     );
   }
 
+  /// The row of a file without a mark.
+  static Map<String, Object?> _newItemRow(SessionItem item) => {
+    'item_id': item.itemId,
+    'session_id': item.sessionId,
+    'order_index': item.orderIndex,
+    'file_json': jsonEncode(item.file.toJson()),
+    'size_bytes': item.file.sizeBytes < 0 ? 0 : item.file.sizeBytes,
+    'decision': DecisionType.unmarked.name,
+    'execution_status': ExecutionStatus.pending.name,
+    'applied': 0,
+    if (item.copies.isNotEmpty)
+      'copies_json': jsonEncode([for (final f in item.copies) f.toJson()]),
+  };
+
   SessionItem _rowToSessionItem(Map<String, Object?> row) {
+    DateTime? time(String column) => switch (row[column]) {
+      final int at => DateTime.fromMillisecondsSinceEpoch(at),
+      _ => null,
+    };
     final fileMap =
         jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
     return SessionItem(
@@ -1897,10 +1902,8 @@ class WhittleDatabase implements FileHashCache {
       conflictResolution: row['conflict_resolution'] as String?,
       applied: (row['applied'] as int) == 1,
       skipped: (row['skipped'] as int? ?? 0) == 1,
-      decidedAt: switch (row['decided_at']) {
-        final int at => DateTime.fromMillisecondsSinceEpoch(at),
-        _ => null,
-      },
+      decidedAt: time('decided_at'),
+      addedAt: time('added_at'),
       copies: switch (row['copies_json']) {
         final String json => [
           for (final f in jsonDecode(json) as List<dynamic>)
@@ -2227,6 +2230,30 @@ class WhittleDatabase implements FileHashCache {
         where: 'id = ?',
         whereArgs: [sessionId],
       );
+    });
+  }
+
+  /// Puts [items] back where they were in the session, without a mark. They
+  /// count as added now, so a Keep from before does not take them out again.
+  Future<void> restoreItems(String sessionId, List<SessionItem> items) async {
+    final db = await database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      final open = await txn.query(
+        'sessions',
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+      if (open.isEmpty) return;
+      final batch = txn.batch();
+      for (final i in items) {
+        batch.insert('session_items', {
+          ..._newItemRow(i),
+          'skipped': i.skipped ? 1 : 0,
+          'added_at': now,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      await batch.commit(noResult: true);
     });
   }
 

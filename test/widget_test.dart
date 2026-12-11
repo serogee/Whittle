@@ -186,10 +186,16 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 80)),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
+    for (
+      var i = 0;
+      i < 20 && find.text('Demo Review').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 20));
