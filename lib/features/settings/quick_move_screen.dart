@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/ask_name.dart';
 
 /// Manage named Quick Move Presets (groups of folders) and the ordered folders
 /// inside each Preset. The first 4 visible folders are pinned to the bottom
@@ -206,7 +207,11 @@ class _QuickMoveScreenState extends State<QuickMoveScreen> {
   }
 
   Future<void> _addPreset(BuildContext context, WhittleAppState state) async {
-    final name = await _askName(context, 'New preset name', '');
+    final name = await askName(
+      context,
+      title: 'New preset name',
+      capitalization: TextCapitalization.sentences,
+    );
     if (name == null || !mounted) return;
     final created = await state.addQuickMovePreset(name);
     if (mounted) setState(() => _selectedPresetId = created.id);
@@ -244,7 +249,12 @@ class _QuickMoveScreenState extends State<QuickMoveScreen> {
     if (!context.mounted || action == null) return;
     switch (action) {
       case 'rename':
-        final name = await _askName(context, 'Rename preset', preset.name);
+        final name = await askName(
+          context,
+          title: 'Rename preset',
+          initial: preset.name,
+          capitalization: TextCapitalization.sentences,
+        );
         if (name != null) {
           await state.renameQuickMovePreset(preset.id, name);
         }
@@ -263,7 +273,12 @@ class _QuickMoveScreenState extends State<QuickMoveScreen> {
   ) async {
     final picked = await state.addLocalFolder();
     if (picked == null || !context.mounted) return;
-    final name = await _askName(context, 'Name this folder', picked.label);
+    final name = await askName(
+      context,
+      title: 'Name this folder',
+      initial: picked.label,
+      capitalization: TextCapitalization.sentences,
+    );
     if (name == null) return;
     await state.addMovePreset(
       label: name,
@@ -309,7 +324,12 @@ class _QuickMoveScreenState extends State<QuickMoveScreen> {
     if (!context.mounted) return;
     switch (action) {
       case 'rename':
-        final name = await _askName(context, 'Rename', folder.label);
+        final name = await askName(
+          context,
+          title: 'Rename',
+          initial: folder.label,
+          capitalization: TextCapitalization.sentences,
+        );
         if (name != null) {
           await state.updateMovePreset(folder.copyWith(label: name));
         }
@@ -334,30 +354,5 @@ class _QuickMoveScreenState extends State<QuickMoveScreen> {
           );
         }
     }
-  }
-
-  Future<String?> _askName(BuildContext context, String title, String initial) {
-    final controller = TextEditingController(text: initial);
-    return showWBottomSheet<String>(
-      context: context,
-      title: title,
-      scrollable: false,
-      builder: (ctx) => TextField(
-        controller: controller,
-        autofocus: true,
-        textCapitalization: TextCapitalization.sentences,
-        style: WType.body.copyWith(color: WColors.of(ctx).ink),
-        onSubmitted: (v) =>
-            Navigator.of(ctx).pop(v.trim().isEmpty ? null : v.trim()),
-      ),
-      footer: (ctx) => WButton.primary(
-        label: 'Save',
-        expand: true,
-        onPressed: () {
-          final v = controller.text.trim();
-          Navigator.of(ctx).pop(v.isEmpty ? null : v);
-        },
-      ),
-    ).whenComplete(controller.dispose);
   }
 }

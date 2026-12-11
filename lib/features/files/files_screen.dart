@@ -12,6 +12,7 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/access_resume_observer.dart';
+import '../../widgets/ask_name.dart';
 import '../../widgets/file_thumbnail.dart';
 import '../home/start_session.dart';
 import '../review/review_screen.dart';
@@ -925,7 +926,7 @@ class _FilesScreenState extends State<FilesScreen>
     if (!context.mounted || action == null) return;
     switch (action) {
       case 'folder':
-        final name = await _askName(context, 'New folder', '');
+        final name = await askName(context, title: 'New folder', hint: 'Name');
         if (name == null) return;
         final res = await state.gateway.createFolder(tab.currentUri, name);
         state.invalidateFolderMetrics(tab.currentUri);
@@ -1124,7 +1125,12 @@ class _FilesScreenState extends State<FilesScreen>
     FolderTabState tab,
   ) async {
     final entry = _selectedEntriesFor(tab).first;
-    final name = await _askName(context, 'Rename', entry.name);
+    final name = await askName(
+      context,
+      title: 'Rename',
+      initial: entry.name,
+      hint: 'Name',
+    );
     if (name == null || name == entry.name) return;
     final res = await state.gateway.renameEntry(entry, name);
     if (res.isSuccess) {
@@ -1295,31 +1301,6 @@ class _FilesScreenState extends State<FilesScreen>
         },
       ),
     );
-  }
-
-  Future<String?> _askName(BuildContext context, String title, String initial) {
-    final controller = TextEditingController(text: initial);
-    return showWBottomSheet<String>(
-      context: context,
-      title: title,
-      scrollable: false,
-      builder: (ctx) => TextField(
-        controller: controller,
-        autofocus: true,
-        style: WType.body.copyWith(color: WColors.of(ctx).ink),
-        decoration: const InputDecoration(hintText: 'Name'),
-        onSubmitted: (v) =>
-            Navigator.of(ctx).pop(v.trim().isEmpty ? null : v.trim()),
-      ),
-      footer: (ctx) => WButton.primary(
-        label: 'Save',
-        expand: true,
-        onPressed: () {
-          final v = controller.text.trim();
-          Navigator.of(ctx).pop(v.isEmpty ? null : v);
-        },
-      ),
-    ).whenComplete(controller.dispose);
   }
 }
 
