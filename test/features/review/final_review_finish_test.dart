@@ -349,10 +349,7 @@ void main() {
     await keepAndFinishElsewhere(tester, 1);
     await pressApply(tester);
     await waitFor(tester, find.text('1 of these is kept elsewhere'));
-    expect(
-      find.text('Kept on ${formatShortDate(DateTime.now())}'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Kept today, '), findsOneWidget);
     await press(tester, 'Leave it out');
     await applied(tester);
     final items = (await stored(tester))!.items;

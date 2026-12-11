@@ -310,7 +310,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       final at = kept[i.file.uri];
       final decided = i.decidedAt;
       if (at == null || (decided != null && decided.isAfter(at))) return null;
-      return 'Kept on ${formatShortDate(at)}';
+      final date = formatShortDate(at);
+      return date.startsWith('Today')
+          ? 'Kept t${date.substring(1)}'
+          : 'Kept on $date';
     }
 
     return [
