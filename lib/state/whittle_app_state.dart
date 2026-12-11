@@ -357,6 +357,8 @@ class WhittleAppState extends ChangeNotifier {
 
     await db.deleteFinishedSessions();
     await refreshAccessAndData();
+    final untouched = await db.deleteUntouchedSessions(except: _sessionsInTabs);
+    if (untouched.isNotEmpty) sessions = await db.loadSessionSummaries();
     lifetimeStats = await db.loadLifetimeStats();
     historyBatchCount = await db.countHistoryBatches();
     libraryIndex.addListener(_onLibraryIndexChanged);
@@ -958,6 +960,15 @@ class WhittleAppState extends ChangeNotifier {
   bool hasOpenReviewTab(String sessionId) => workspaceTabs.any(
     (t) => t.kind == WorkspaceTabKind.review && t.sessionId == sessionId,
   );
+
+  /// Sessions shown in a tab, or one Back away in it.
+  Set<String> get _sessionsInTabs => {
+    for (final t in workspaceTabs) ...[
+      if (t.kind == WorkspaceTabKind.review) ?t.sessionId,
+      for (final p in t.backStack)
+        if (p.kind == WorkspaceTabKind.review) ?p.sessionId,
+    ],
+  };
 
   void closeWorkspaceTabsForSession(String sessionId) {
     // Strip any finished session from back stacks first so Back never returns
@@ -1601,6 +1612,8 @@ class WhittleAppState extends ChangeNotifier {
     for (final emptied in [
       await db.removeUndecidedCopies(gone, sessionId: session.id),
       await db.settleDiscardedCopies(deleted, sessionId: session.id),
+      // This one still shows its result.
+      await db.deleteFinishedSessions(except: {session.id}),
     ]) {
       emptied.forEach(closeWorkspaceTabsForSession);
     }
@@ -1620,6 +1633,19 @@ class WhittleAppState extends ChangeNotifier {
     for (final s in sessions)
       if (s.sourceKey == sourceKey) s,
   ];
+
+  /// Its screen was left. Removes the cleanup when there is nothing in it to
+  /// come back to: every file is applied or gone or, when the review was left,
+  /// not one was marked or skipped.
+  Future<void> leftCleanup(String sessionId, {required bool fromReview}) async {
+    if (_sessionsInTabs.contains(sessionId)) return;
+    final only = {sessionId};
+    final removed = [
+      ...await db.deleteFinishedSessions(only: only),
+      if (fromReview) ...await db.deleteUntouchedSessions(only: only),
+    ];
+    if (removed.isNotEmpty) await refreshSessions();
+  }
 
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -111,7 +113,20 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
 
   late final Set<String> _setAside = widget.setAside ?? {};
 
-  WhittleAppState get _state => WhittleScope.read(context);
+  late final WhittleAppState _state = WhittleScope.read(context);
+
+  @override
+  void dispose() {
+    // Under it the review is still open, and that one closes the cleanup.
+    if (!widget.openedFromReview && !_loading) {
+      unawaited(
+        _state
+            .leftCleanup(widget.sessionId, fromReview: false)
+            .catchError((_) {}), // The next start does this.
+      );
+    }
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {

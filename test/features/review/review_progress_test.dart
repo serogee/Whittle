@@ -13,6 +13,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
 import '../../support/temp_dir.dart';
+import '../../support/unmount.dart';
 
 /// How an unfinished cleanup shows what is done and what is left.
 void main() {
@@ -65,7 +66,7 @@ void main() {
   }
 
   Future<void> close(WidgetTester tester) async {
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       await deleteTempDir(tempDir);

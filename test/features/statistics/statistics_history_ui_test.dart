@@ -13,6 +13,7 @@ import 'package:whittle/features/statistics/statistics_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/unmount.dart';
 
 void main() {
   testWidgets(
@@ -167,7 +168,7 @@ void main() {
       expect(appState.lifetimeStats.filesSorted, 3);
       expect(appState.lifetimeStats.freedBytes, greaterThan(0));
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
@@ -216,7 +217,7 @@ void main() {
 
     expect(find.textContaining('No cleanups applied yet'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
@@ -261,7 +262,7 @@ void main() {
     expect(find.text('History'), findsOneWidget);
     expect(find.textContaining('No history yet'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       if (await tempDir.exists()) await tempDir.delete(recursive: true);

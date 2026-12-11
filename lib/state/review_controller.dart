@@ -82,6 +82,9 @@ class ReviewController extends ChangeNotifier {
   String? error;
 
   Future<void> _queue = Future.value();
+
+  /// Completes when every change so far is saved.
+  Future<void> get saved => _queue;
   bool _disposed = false;
 
   int get length => session?.items.length ?? 0;

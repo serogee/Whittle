@@ -97,6 +97,20 @@ class _ReviewScreenState extends State<ReviewScreen>
     }());
   }
 
+  void _closeIfNothingToDo() {
+    final state = _state;
+    final controller = _controller;
+    if (state == null || controller == null) return;
+    unawaited(() async {
+      await controller.saved;
+      try {
+        await state.leftCleanup(widget.sessionId, fromReview: true);
+      } catch (_) {
+        // The app is closing. The next start does this.
+      }
+    }());
+  }
+
   bool get _isRouteVisible {
     if (_routeCovered) return false;
     if (!mounted) return false;
@@ -225,6 +239,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     _flushActiveDuration();
     // Its tab closed. A pushed review is followed up by whoever pushed it.
     if (_inShell && _tabActive) _refreshCounts();
+    _closeIfNothingToDo();
     widget.onIndividualModeChanged?.call(false);
     _controller?.removeListener(_onChange);
     _controller?.dispose();

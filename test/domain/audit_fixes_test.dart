@@ -21,6 +21,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 
 import '../support/local_storage_gateway.dart';
 import '../support/scripted_gateway.dart';
+import '../support/unmount.dart';
 
 FileEntry _sampleFile(String name, {int sizeBytes = 4096}) {
   final uri = '/storage/emulated/0/Downloads/$name';
@@ -404,7 +405,7 @@ void main() {
         expect(openedDisplayPath, 'Internal Storage/Receipts');
         expect(openedDisplayPath, isNot(startsWith('content://')));
 
-        await tester.pumpWidget(const SizedBox.shrink());
+        await unmountApp(tester);
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 100));
           await db.close();
@@ -511,7 +512,7 @@ void main() {
 
           // Unmount while Final Review is still on top so any wrongly-restarted
           // ReviewScreen timer would flush now.
-          await tester.pumpWidget(const SizedBox.shrink());
+          await unmountApp(tester);
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 100)),
           );
@@ -575,7 +576,7 @@ void main() {
             () => Future<void>.delayed(const Duration(milliseconds: 300)),
           );
           await tester.pump(const Duration(milliseconds: 100));
-          await tester.pumpWidget(const SizedBox.shrink());
+          await unmountApp(tester);
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 100)),
           );

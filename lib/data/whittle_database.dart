@@ -2323,20 +2323,54 @@ class WhittleDatabase implements FileHashCache {
   /// files remain. The app can be closed on the result screen, which would
   /// otherwise leave one behind. History and totals are stored separately.
   ///
-  /// Checks [only] these sessions when given, and returns the removed ones.
-  Future<List<String>> deleteFinishedSessions({Set<String>? only}) async {
+  /// Checks [only] these sessions when given, never one of [except], and
+  /// returns the removed ones.
+  Future<List<String>> deleteFinishedSessions({
+    Set<String>? only,
+    Set<String> except = const {},
+  }) => _deleteSessionsWhere(
+    '''
+    NOT EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_items.session_id = sessions.id AND applied = 0
+    )
+    ''',
+    only: only,
+    except: except,
+  );
+
+  /// Removes sessions in which no file was marked, skipped or applied, so they
+  /// start again from their group or suggestion. Files picked by hand are not
+  /// in a group, so those sessions stay.
+  Future<List<String>> deleteUntouchedSessions({
+    Set<String>? only,
+    Set<String> except = const {},
+  }) => _deleteSessionsWhere(
+    '''
+    source_key IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_items.session_id = sessions.id
+        AND (applied = 1 OR decision != 'unmarked' OR skipped = 1)
+    )
+    ''',
+    only: only,
+    except: except,
+  );
+
+  Future<List<String>> _deleteSessionsWhere(
+    String where, {
+    required Set<String>? only,
+    required Set<String> except,
+  }) async {
     final db = await database;
     final removed = <String>[];
     await db.transaction((txn) async {
-      final finished = await txn.rawQuery('''
-        SELECT id FROM sessions WHERE NOT EXISTS (
-          SELECT 1 FROM session_items
-          WHERE session_items.session_id = sessions.id AND applied = 0
-        )
-      ''');
-      for (final row in finished) {
+      final rows = await txn.query('sessions', columns: ['id'], where: where);
+      for (final row in rows) {
         final id = row['id']! as String;
-        if (only != null && !only.contains(id)) continue;
+        if (except.contains(id) || (only != null && !only.contains(id))) {
+          continue;
+        }
         removed.add(id);
         for (final (table, column) in const [
           ('undo_entries', 'session_id'),

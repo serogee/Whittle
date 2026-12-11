@@ -10,6 +10,7 @@ import 'package:whittle/state/whittle_app_state.dart';
 import 'package:whittle/widgets/tab_visibility.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/unmount.dart';
 
 void main() {
   testWidgets(
@@ -346,7 +347,7 @@ void main() {
       expect(find.text('Whittle'), findsOneWidget);
 
       semantics.dispose();
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         try {

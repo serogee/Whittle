@@ -13,6 +13,7 @@ import 'package:whittle/features/statistics/statistics_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/paged_scan_gateway.dart';
+import '../../support/unmount.dart';
 
 /// Every screen opens while a scan is still running.
 void main() {
@@ -85,7 +86,7 @@ void main() {
   }
 
   Future<void> close(WidgetTester tester) async {
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
