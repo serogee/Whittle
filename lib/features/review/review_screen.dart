@@ -364,7 +364,7 @@ class _ReviewScreenState extends State<ReviewScreen>
                     proceedInTopBar: state.settings.proceedInTopBar,
                     onProceed: _openFinalReview,
                   ),
-                  if (!inIndividual) ...[
+                  if (!inIndividual && controller.length > 0) ...[
                     _RunningTotal(controller: controller),
                     _LeftLine(controller: controller),
                   ],
@@ -406,10 +406,11 @@ class _ReviewScreenState extends State<ReviewScreen>
                               key: const ValueKey('grid'),
                               controller: controller,
                               scroll: _gridScroll,
+                              onReview: _openFinalReview,
                             ),
                     ),
                   ),
-                  if (!inIndividual)
+                  if (!inIndividual && controller.length > 0)
                     _GridFooter(
                       controller: controller,
                       onReview: _openFinalReview,
@@ -669,10 +670,16 @@ class _LeftLine extends StatelessWidget {
 // ---------------------------------------------------------------- Grid
 
 class _GridView extends StatelessWidget {
-  const _GridView({super.key, required this.controller, required this.scroll});
+  const _GridView({
+    super.key,
+    required this.controller,
+    required this.scroll,
+    required this.onReview,
+  });
 
   final ReviewController controller;
   final ScrollController scroll;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
@@ -680,7 +687,7 @@ class _GridView extends StatelessWidget {
     final items = controller.session!.items;
     final cols = state.settings.galleryDensity.columns;
     if (items.isEmpty) {
-      return _NothingLeft(controller: controller);
+      return _NothingLeft(controller: controller, onReview: onReview);
     }
     return GridView.builder(
       controller: scroll,
@@ -710,22 +717,57 @@ class _GridView extends StatelessWidget {
   }
 }
 
-/// Every file is applied, skipped or left out, so there is nothing to show.
+/// No file here needs a choice: what can be done now, and the way back to the
+/// files reviewed earlier.
 class _NothingLeft extends StatelessWidget {
-  const _NothingLeft({required this.controller});
+  const _NothingLeft({required this.controller, required this.onReview});
 
   final ReviewController controller;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
     final setAside = controller.setAside.length;
-    return WEmptyState(
-      message: controller.totalCount == 0
-          ? 'Nothing left to review here.'
-          : setAside == 0
-          ? 'Everything here is already applied.'
-          : 'Nothing else to review. $setAside skipped '
-                '${setAside == 1 ? 'file' : 'files'} will be here next time.',
+    final reviewed = controller.earlierCount;
+    final message = controller.totalCount == 0
+        ? 'Nothing left to review here.'
+        : setAside > 0
+        ? 'Nothing else to review. $setAside skipped '
+              '${setAside == 1 ? 'file' : 'files'} will be here next time.'
+        : controller.markedCount > 0
+        ? 'Everything is marked'
+        : 'Everything here is already applied.';
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.xl,
+          vertical: WSpace.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                textAlign: TextAlign.center,
+                style: WType.body.copyWith(color: WColors.of(context).ink),
+              ),
+            ),
+            if (controller.markedCount > 0) ...[
+              const SizedBox(height: WSpace.lg),
+              WButton.primary(label: 'Check and apply', onPressed: onReview),
+            ],
+            if (reviewed > 0) ...[
+              const SizedBox(height: WSpace.xs),
+              WButton.text(
+                label: 'Show $reviewed reviewed',
+                onPressed: controller.showEarlier,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1342,7 +1384,7 @@ class _IndividualViewState extends State<_IndividualView>
     final state = WhittleScope.of(context);
     final item = c.currentItem;
     if (item == null) {
-      return _NothingLeft(controller: c);
+      return _NothingLeft(controller: c, onReview: widget.onProceed);
     }
     _syncFilmstrip(c.currentIndex);
     _prefetchNeighbors(c.currentIndex, state.gateway);

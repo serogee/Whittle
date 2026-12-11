@@ -68,14 +68,22 @@ class ReviewController extends ChangeNotifier {
         canShow(i) &&
         !setAside.contains(i.itemId) &&
         !_earlier.contains(i.itemId);
-    var items = all.items.where(visible).toList();
-    if (items.isEmpty && _earlier.isNotEmpty) {
-      _earlier.clear();
-      items = all.items.where(visible).toList();
-    }
+    final items = all.items.where(visible).toList();
     _session = items.length == all.items.length
         ? all
         : all.copyWith(items: items);
+  }
+
+  /// The same for a review that opens. With nothing left to choose, the marks
+  /// are what the user came to see.
+  void _open(CleanupSession all) {
+    _show(all);
+    if (length > 0) return;
+    _earlier.removeAll([
+      for (final i in all.items)
+        if (i.hasPendingDecision) i.itemId,
+    ]);
+    _show(all);
   }
 
   bool loading = true;
@@ -137,7 +145,7 @@ class ReviewController extends ChangeNotifier {
         for (final i in loaded.items)
           if (i.isDecided) i.itemId,
       ]);
-      _show(loaded);
+      _open(loaded);
       currentIndex = _firstToReview;
       _goTo(startAt);
     }
@@ -189,7 +197,7 @@ class ReviewController extends ChangeNotifier {
       for (final i in loaded.items)
         if (i.applied && !applied.contains(i.itemId)) i.itemId,
     ]);
-    _show(loaded);
+    _open(loaded);
     if (length == 0) {
       currentIndex = 0;
       focusIndex = null;

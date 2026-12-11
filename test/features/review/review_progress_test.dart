@@ -6,10 +6,12 @@ import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/design/design.dart';
 import 'package:whittle/domain/models/cleanup_session.dart';
 import 'package:whittle/features/home/home_screen.dart';
+import 'package:whittle/features/review/final_review_screen.dart';
 import 'package:whittle/features/review/review_screen.dart';
 import 'package:whittle/features/sessions/sessions_screen.dart';
 import 'package:whittle/state/review_controller.dart';
 import 'package:whittle/state/whittle_app_state.dart';
+import 'package:whittle/widgets/tab_visibility.dart';
 
 import '../../support/local_storage_gateway.dart';
 import '../../support/temp_dir.dart';
@@ -47,21 +49,51 @@ void main() {
         await appState.refreshSessions();
       });
 
+  final active = ValueNotifier(true);
+
   Future<void> open(WidgetTester tester, Widget screen) async {
     await tester.pumpWidget(
       MediaQuery(
         data: const MediaQueryData(disableAnimations: true),
         child: WhittleScope(
           state: appState,
-          child: MaterialApp(theme: WTheme.light(), home: screen),
+          child: MaterialApp(
+            theme: WTheme.light(),
+            home: ValueListenableBuilder(
+              valueListenable: active,
+              builder: (_, value, child) =>
+                  AppTabVisibility(isActive: value, child: child!),
+              child: screen,
+            ),
+          ),
         ),
       ),
     );
-    for (var i = 0; i < 12; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
+    Future<void> settle(int times) async {
+      for (var i = 0; i < times; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    for (var i = 0; i < 50 && find.byType(Text).evaluate().isEmpty; i++) {
+      await settle(1);
+    }
+    await settle(12);
+  }
+
+  /// Switches to another tab and back.
+  Future<void> returnToReview(WidgetTester tester) async {
+    for (final value in [false, true]) {
+      active.value = value;
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
   }
 
@@ -117,6 +149,67 @@ void main() {
     expect(button, findsNothing);
     expect(find.bySemanticsLabel(RegExp('^Item [0-9]+ of 10,')), findsWidgets);
     expect(find.text('4 of 10 (40%)'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('it says when everything is marked', (tester) async {
+    await start(tester, marked: 9);
+    final id = appState.sessions.single.id;
+    for (final mode in ReviewMode.values) {
+      // The only file without a mark gets one in another cleanup.
+      late CleanupSession other;
+      await open(tester, ReviewScreen(sessionId: id, initialMode: mode));
+      expect(find.text('9 of 10 (90%)'), findsOneWidget);
+      await tester.runAsync(() async {
+        final last = (await db.loadSession(id))!.items.last.file;
+        other = await appState.createSession(
+          title: 'Other',
+          subtitle: '',
+          files: [last],
+        );
+        await appState.sessionEngine.cycleGalleryItem(other, 0);
+      });
+      await returnToReview(tester);
+      expect(find.text('Everything is marked'), findsOneWidget);
+      expect(find.text('10 of 10 (100%)'), findsOneWidget);
+      expect(find.text('1 file was marked in Other'), findsOneWidget);
+      await tester.tap(find.text('Show 10 reviewed'));
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Everything is marked'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => appState.finishSession(other.id));
+    }
+    await close(tester);
+  });
+
+  testWidgets('from there the changes can be checked', (tester) async {
+    await start(tester, marked: 9);
+    final id = appState.sessions.single.id;
+    await tester.runAsync(() async {
+      final last = (await db.loadSession(id))!.items.last.file;
+      await File(last.uri).delete();
+    });
+    await open(tester, ReviewScreen(sessionId: id));
+    await tester.tap(find.text('Check and apply'));
+    for (var i = 0; i < 8; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(FinalReviewScreen), findsOneWidget);
+    // Coming back shows the marks.
+    await tester.binding.handlePopRoute();
+    for (var i = 0; i < 12; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Everything is marked'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Item 1 of 9,')), findsOneWidget);
     await close(tester);
   });
 
