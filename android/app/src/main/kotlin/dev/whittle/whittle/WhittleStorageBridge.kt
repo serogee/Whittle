@@ -1963,6 +1963,49 @@ class WhittleStorageBridge(
         return "${stem}_${System.currentTimeMillis()}$ext"
     }
 
+    /** When a file was last changed, or 0 when nothing says so. */
+    private fun modifiedTimeOf(uriStr: String): Long = try {
+        val uri = Uri.parse(uriStr)
+        when {
+            isPlainPath(uriStr) -> toPlainFile(uriStr).lastModified()
+            uriStr.startsWith("content://media/") -> activity.contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED), null, null, null
+            )?.use { if (it.moveToFirst()) it.getLong(0) * 1000L else 0L } ?: 0L
+            else -> DocumentFile.fromSingleUri(activity, uri)?.lastModified() ?: 0L
+        }
+    } catch (_: Exception) {
+        0L
+    }
+
+    /**
+     * Gives a moved file its own date back. Photos without a date inside, such
+     * as screenshots, would count as taken today. Goes before the file gets its
+     * name, because Android reads the date then. Without access to all files it
+     * can be refused, and the file is still moved.
+     */
+    private fun keepDate(copy: File?, modified: Long) {
+        if (copy == null || modified <= 0L) return
+        try {
+            copy.setLastModified(modified)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Where a file in an added folder is on internal storage or a card. */
+    private fun plainFileOf(document: Uri): File? {
+        if (document.authority != EXTERNAL_STORAGE_DOCUMENTS) return null
+        val docId = try {
+            DocumentsContract.getDocumentId(document)
+        } catch (_: Exception) {
+            return null
+        }
+        val volume = docId.substringBefore(':', "")
+        val path = docId.substringAfter(':', "")
+        if (volume.isEmpty() || path.isEmpty()) return null
+        val root = if (volume == "primary") INTERNAL_STORAGE_ROOT else "/storage/$volume"
+        return File(root, path)
+    }
+
     private fun copyOrMoveToPlainDest(
         sourceUriStr: String,
         destDir: File,
@@ -2041,6 +2084,7 @@ class WhittleStorageBridge(
             if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
                 return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
             }
+            if (deleteSource) keepDate(tempFile, modifiedTimeOf(sourceUriStr))
 
             if (conflict == "replace" && targetFile.exists()) {
                 val parked = File(destDir, ".whittle-old-${System.currentTimeMillis()}-$targetName")
@@ -2197,6 +2241,7 @@ class WhittleStorageBridge(
             if (verifiedBytes != copiedBytes || !MessageDigest.isEqual(sourceDigest.digest(), destDigest.digest())) {
                 return mapOf("outcome" to "failed", "message" to "Destination copy verification failed; source kept intact.")
             }
+            if (deleteSource) keepDate(plainFileOf(tempFile.uri), modifiedTimeOf(sourceUriStr))
 
             // Promote the verified copy to its real name.
             if (replaceExisting != null) {
