@@ -144,8 +144,27 @@ void main() {
     await applied(tester);
   }
 
-  Future<CleanupSession?> stored(WidgetTester tester) async =>
-      tester.runAsync<CleanupSession?>(() => db.loadSession(sessionId));
+  /// Runs [action] while the app can go on. In `runAsync` it would wait for
+  /// what the app is still saving, and the app for the next frame.
+  Future<T> alongside<T>(
+    WidgetTester tester,
+    Future<T> Function() action,
+  ) async {
+    late T result;
+    var done = false;
+    action().then((value) {
+      result = value;
+      done = true;
+    }).ignore();
+    for (var i = 0; i < 40 && !done; i++) {
+      await settle(tester);
+    }
+    expect(done, isTrue);
+    return result;
+  }
+
+  Future<CleanupSession?> stored(WidgetTester tester) =>
+      alongside(tester, () => db.loadSession(sessionId));
 
   Future<void> close(WidgetTester tester) async {
     var settled = false;
@@ -203,7 +222,7 @@ void main() {
       db: db,
       engine: appState.sessionEngine,
     );
-    await tester.runAsync(next.load);
+    await alongside(tester, next.load);
     expect(next.length, 2);
     next.dispose();
     await close(tester);
@@ -273,7 +292,8 @@ void main() {
     await close(tester);
   });
 
-  /// Another cleanup marks the first [count] files of this one Keep.
+  /// Another cleanup marks the first [count] files of this one Keep, from
+  /// before cleanups shared their marks.
   Future<void> keepElsewhere(WidgetTester tester, int count) =>
       tester.runAsync(() async {
         final session = (await db.loadSession(sessionId))!;
@@ -287,6 +307,7 @@ void main() {
             session: other,
             itemId: item.itemId,
             newDecision: DecisionType.keep,
+            onlyHere: true,
           );
         }
       });

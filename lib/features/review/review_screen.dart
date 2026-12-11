@@ -259,6 +259,14 @@ class _ReviewScreenState extends State<ReviewScreen>
     final c = _controller!;
     final err = c.takeError();
     if (err != null && mounted) showWSnackbar(context, err);
+    if (c.takeMarkedElsewhere() case (:final count, :final title)
+        when mounted) {
+      showWSnackbar(
+        context,
+        '$count ${count == 1 ? 'file was' : 'files were'} marked in '
+        '${title ?? 'other cleanups'}',
+      );
+    }
     final leftOut = c.takeLeftOut();
     if (leftOut.isNotEmpty && mounted) {
       final n = leftOut.length;

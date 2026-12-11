@@ -13,9 +13,16 @@ enum _Finish { save, withoutSaving }
 /// not offered again.
 Future<bool> finishCleanup(BuildContext context, String sessionId) async {
   final state = WhittleScope.read(context);
-  final session = await state.db.loadSession(sessionId);
-  if (session == null) return true;
+  final all = await state.db.loadSession(sessionId);
+  if (all == null) return true;
   if (!context.mounted) return false;
+  // Marks from other cleanups stay there, so nothing happens to those.
+  final session = all.copyWith(
+    items: [
+      for (final i in all.items)
+        if (!i.markedElsewhere) i,
+    ],
+  );
 
   final applied = session.items.any((i) => i.applied);
   final skipped = session.skippedCount;

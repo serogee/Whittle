@@ -52,14 +52,14 @@ void main() {
         final preset = appState.visibleMovePresets.first;
         await db.recordDecisionAtomic(
           sessionId: session.id,
-          previousItem: session.items[0],
+          itemId: session.items[0].itemId,
           newDecision: DecisionType.discard,
           previousPosition: 0,
           newPosition: 1,
         );
         await db.recordDecisionAtomic(
           sessionId: session.id,
-          previousItem: session.items[1],
+          itemId: session.items[1].itemId,
           newDecision: DecisionType.move,
           destinationPresetId: preset.id,
           destinationLabel: preset.label,
@@ -69,7 +69,7 @@ void main() {
         );
         await db.recordDecisionAtomic(
           sessionId: session.id,
-          previousItem: session.items[2],
+          itemId: session.items[2].itemId,
           newDecision: DecisionType.keep,
           previousPosition: 2,
           newPosition: 2,

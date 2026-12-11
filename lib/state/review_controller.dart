@@ -262,10 +262,42 @@ class ReviewController extends ChangeNotifier {
     final loaded = await db.loadSession(sessionId);
     if (loaded == null) return;
     final wasDone = decidedCount == totalCount;
-    _showInPlace(await _withoutKept(loaded));
+    final now = await _withoutKept(loaded);
+    _hideMarkedElsewhere(now);
+    _showInPlace(now);
     // Files were added to a cleanup that had every file marked.
     if (wasDone && decidedCount < totalCount) currentIndex = _firstToReview;
   });
+
+  ({int count, String? title})? _markedElsewhere;
+
+  /// Returns and clears how many files were just marked in another cleanup,
+  /// with its name when that is one cleanup.
+  ({int count, String? title})? takeMarkedElsewhere() {
+    final marked = _markedElsewhere;
+    _markedElsewhere = null;
+    return marked;
+  }
+
+  /// Files that got their mark in another cleanup need no choice here, so they
+  /// wait with the ones marked earlier.
+  void _hideMarkedElsewhere(CleanupSession now) {
+    final open = {
+      for (final i in _all?.items ?? const <SessionItem>[])
+        if (!i.isDecided) i.itemId,
+    };
+    final marked = [
+      for (final i in now.items)
+        if (i.markedElsewhere && open.contains(i.itemId)) i,
+    ];
+    if (marked.isEmpty) return;
+    _earlier.addAll([for (final i in marked) i.itemId]);
+    final titles = {for (final i in marked) i.markedIn};
+    _markedElsewhere = (
+      count: marked.length,
+      title: titles.length == 1 ? titles.single : null,
+    );
+  }
 
   List<SessionItem> _leftOut = const [];
 

@@ -44,11 +44,13 @@ void main() {
 
   /// One cleanup with a file for each of [marks] and one without, up to the
   /// question before it ends. The file at [uncertain] still has to be checked
-  /// after an interrupted apply.
+  /// after an interrupted apply. With [inOther] the marks are set in another
+  /// cleanup of the same files.
   Future<void> finish(
     WidgetTester tester,
     List<DecisionType> marks, {
     int? uncertain,
+    bool inOther = false,
   }) async {
     await tester.runAsync(() async {
       tempDir = await Directory.systemTemp.createTemp('whittle_end_');
@@ -60,11 +62,10 @@ void main() {
       files = (await gateway.listAllAccessibleFiles())
           .take(marks.length + 1)
           .toList();
-      final s = await appState.createSession(
-        title: 'Camera',
-        subtitle: '',
-        files: files,
-      );
+      Future<CleanupSession> create(String title) =>
+          appState.createSession(title: title, subtitle: '', files: files);
+      var s = await create('Camera');
+      if (inOther) s = await create('Other');
       for (final (i, mark) in marks.indexed) {
         await appState.sessionEngine.updatePendingDecisionFromFinalReview(
           session: s,
@@ -124,6 +125,15 @@ void main() {
 
   const discard = DecisionType.discard;
   const keep = DecisionType.keep;
+
+  testWidgets('marks from another cleanup stay there', (tester) async {
+    await finish(tester, [discard, keep], inOther: true);
+    expect(find.text('Finish without applying?'), findsNothing);
+    final left = appState.sessions.single;
+    expect(left.title, 'Other');
+    expect(left.pendingCount, 2);
+    await close(tester);
+  });
 
   testWidgets('Keeps can be saved on the way out', (tester) async {
     await finish(tester, [discard, discard, keep, keep, keep]);

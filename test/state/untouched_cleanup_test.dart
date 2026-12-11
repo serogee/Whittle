@@ -50,7 +50,7 @@ void main() {
     bool skipped = false,
   }) => db.recordDecisionAtomic(
     sessionId: s.id,
-    previousItem: s.items.first,
+    itemId: s.items.first.itemId,
     newDecision: decision,
     previousPosition: 0,
     newPosition: 0,

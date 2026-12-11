@@ -201,10 +201,13 @@ void main() {
     Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 20));
       await tester.pump(const Duration(milliseconds: 260));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 120)),
-      );
-      await tester.pump(const Duration(milliseconds: 300));
+      // Saving a mark takes several steps, and each waits for a frame here.
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+      }
     }
 
     final semantics = tester.ensureSemantics();

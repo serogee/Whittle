@@ -403,10 +403,11 @@ void main() {
       outcomes: result.summary.outcomes,
     );
 
-    final item = (await db.loadSession(marked.id))!.items.single;
-    expect(item.file.uri, p.join(dest.path, files[0].name));
-    expect(item.decision, DecisionType.discard);
-    // No choice was made there, and the file has its place now.
-    expect((await db.loadSession(undecided.id))!.items, hasLength(1));
+    for (final id in [marked.id, undecided.id]) {
+      final item = (await db.loadSession(id))!.items.first;
+      expect(item.file.uri, p.join(dest.path, files[0].name));
+      // The latest mark counts everywhere.
+      expect(item.decision, DecisionType.move);
+    }
   });
 }

@@ -174,10 +174,12 @@ class FileEntry {
 
   /// What identifies this file across cleanups. Files opened by path and the
   /// same files in the media library share their [physicalKey].
-  Set<String> get reviewKeys => {
-    if (uri.startsWith('content://media/') || physicalKey.isEmpty) uri,
-    if (physicalKey.isNotEmpty) physicalKey.toLowerCase(),
-  };
+  Set<String> get reviewKeys => {?uriKey, ?pathKey};
+
+  /// The two [reviewKeys]. At least one is always there.
+  String? get uriKey =>
+      uri.startsWith('content://media/') || physicalKey.isEmpty ? uri : null;
+  String? get pathKey => physicalKey.isEmpty ? null : physicalKey.toLowerCase();
 
   String get fullLocation =>
       parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name';

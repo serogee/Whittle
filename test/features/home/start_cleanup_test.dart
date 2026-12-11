@@ -127,7 +127,7 @@ void main() {
     for (final item in s.items.take(marked)) {
       await db.recordDecisionAtomic(
         sessionId: s.id,
-        previousItem: item,
+        itemId: item.itemId,
         newDecision: DecisionType.keep,
         previousPosition: 0,
         newPosition: 0,

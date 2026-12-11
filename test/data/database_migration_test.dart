@@ -109,7 +109,7 @@ void main() {
     );
     Future<void> mark(int i, DecisionType d) => db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[i],
+      itemId: s.items[i].itemId,
       newDecision: d,
       previousPosition: 0,
       newPosition: i,
@@ -129,7 +129,7 @@ void main() {
     expect(sum.skippedCount, 0);
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[3],
+      itemId: s.items[3].itemId,
       newDecision: DecisionType.unmarked,
       previousPosition: 0,
       newPosition: 3,
@@ -471,6 +471,104 @@ void main() {
     await db.close();
   });
 
+  test('v12 database upgrades to v13 sharing marks that agree', () async {
+    final path = p.join(dir.path, 'whittle_v12.db');
+    final v12 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 12,
+        onCreate: (db, _) => WhittleDatabase.createV12SchemaForTest(db),
+      ),
+    );
+    Map<String, Object?> file(String name, {bool byPath = false}) => {
+      'id': name,
+      'uri': byPath
+          ? '/storage/emulated/0/DCIM/$name.jpg'
+          : 'content://media/external/images/media/$name',
+      'physicalKey': 'primary/DCIM/$name.jpg:4096',
+      'name': '$name.jpg',
+      'sizeBytes': 4096,
+      'modifiedAt': 1000,
+    };
+    final batch = v12.batch();
+    Future<void> session(
+      String id,
+      List<(Map<String, Object?>, String)> files,
+    ) async {
+      batch.insert('sessions', {
+        'id': id,
+        'title': id,
+        'subtitle': '',
+        'created_at': 1,
+        'updated_at': 2,
+        'current_index': 0,
+        'recursive': 0,
+      });
+      for (final (i, (file, decision)) in files.indexed) {
+        batch.insert('session_items', {
+          'item_id': '$id $i',
+          'session_id': id,
+          'order_index': i,
+          'file_json': jsonEncode(file),
+          'size_bytes': 4096,
+          'decision': decision,
+        });
+      }
+    }
+
+    const unmarked = 'unmarked';
+    await session('A', [
+      (file('agreed'), 'discard'),
+      (file('differs'), 'keep'),
+      (file('open'), unmarked),
+      for (var i = 0; i < 2500; i++) (file('a$i'), unmarked),
+    ]);
+    await session('B', [
+      (file('agreed', byPath: true), unmarked),
+      (file('differs'), 'discard'),
+      (file('open'), unmarked),
+      for (var i = 0; i < 2500; i++) (file('a$i', byPath: true), unmarked),
+    ]);
+    await session('C', [
+      (file('differs'), unmarked),
+      for (var i = 2400; i < 2500; i++) (file('a$i'), 'keep'),
+    ]);
+    batch.insert('undo_entries', {
+      'session_id': 'A',
+      'item_id': 'A 0',
+      'previous_decision': 'unmarked',
+      'previous_position': 0,
+      'retired': 0,
+    });
+    await batch.commit(noResult: true);
+    await v12.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    expect(
+      await (await db.database).getVersion(),
+      WhittleDatabase.schemaVersion,
+    );
+    Future<List<SessionItem>> items(String id) async =>
+        (await db.loadSession(id))!.items;
+    final [a, b, c] = [await items('A'), await items('B'), await items('C')];
+    expect(b.first.decision, DecisionType.discard);
+    expect(b.first.markedIn, 'A');
+    expect(a.first.markedElsewhere, isFalse);
+    // Nobody knows which of two marks is the right one.
+    expect(a[1].decision, DecisionType.keep);
+    expect(b[1].decision, DecisionType.discard);
+    expect(c.first.decision, DecisionType.unmarked);
+    expect(a[2].decision, DecisionType.unmarked);
+    // All of a large cleanup is done.
+    expect(a.last.decision, DecisionType.keep);
+    expect(b.last.markedIn, 'C');
+
+    // Undo still works, and takes the shared mark back too.
+    await db.popUndoAtomic('A');
+    expect((await items('B')).first.decision, DecisionType.unmarked);
+    await db.close();
+  });
+
   test('proceedInTopBar defaults to false and persists in settings', () async {
     final db = WhittleDatabase(inMemory: true);
     final initial = await db.loadSettings();
@@ -549,14 +647,14 @@ void main() {
     // Marks count as marked, not as kept.
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[0],
+      itemId: s.items[0].itemId,
       newDecision: DecisionType.keep,
       previousPosition: 0,
       newPosition: 1,
     );
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[1],
+      itemId: s.items[1].itemId,
       newDecision: DecisionType.discard,
       previousPosition: 1,
       newPosition: 1,
@@ -579,7 +677,7 @@ void main() {
     // A Keep in an abandoned session was never applied.
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[1],
+      itemId: s.items[1].itemId,
       newDecision: DecisionType.keep,
       previousPosition: 0,
       newPosition: 0,
