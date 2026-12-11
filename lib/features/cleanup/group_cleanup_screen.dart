@@ -55,6 +55,14 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   bool _loading = true;
   bool _starting = false;
   String _searchQuery = '';
+  Timer? _searchWait;
+
+  /// Grouping every file takes long with many files, so it runs only when
+  /// something it uses changes, and not for each letter of a search.
+  List<CleanupGroup> _grouped = const [];
+  Object? _groupedFor;
+  List<CleanupGroup> _found = const [];
+  Object? _foundFor;
 
   late final LibraryIndex _index = WhittleScope.read(context).libraryIndex;
   int _shownRevision = -1;
@@ -67,9 +75,16 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   void initState() {
     super.initState();
     _searchController.addListener(() {
-      if (_searchQuery != _searchController.text) {
-        setState(() => _searchQuery = _searchController.text);
-      }
+      final text = _searchController.text;
+      _searchWait?.cancel();
+      if (text == _searchQuery) return;
+      // Typing goes on undisturbed, and a cleared search shows at once.
+      _searchWait = Timer(
+        text.isEmpty ? Duration.zero : const Duration(milliseconds: 250),
+        () {
+          if (mounted) setState(() => _searchQuery = text);
+        },
+      );
     });
     _index.addListener(_onIndexChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
@@ -85,6 +100,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   @override
   void dispose() {
     _index.removeListener(_onIndexChanged);
+    _searchWait?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -498,21 +514,43 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
     CleanupGroupBy.month => Symbols.calendar_month_rounded,
   };
 
+  List<CleanupGroup> get _groups {
+    final groupedFor = (
+      _allFiles,
+      _reviews,
+      _groupBy,
+      _filterSelection,
+      _sort,
+      _includeSubfolders,
+      _ageFilter,
+      _minSizeFilter,
+    );
+    if (groupedFor != _groupedFor) {
+      _groupedFor = groupedFor;
+      _grouped = buildCleanupGroups(
+        files: _allFiles,
+        groupBy: _groupBy,
+        filterSelection: _filterSelection,
+        sort: _sort,
+        includeSubfolders: _includeSubfolders,
+        ageFilter: _ageFilter,
+        minSizeFilter: _minSizeFilter,
+        reviews: _reviews,
+      );
+    }
+    final foundFor = (_grouped, _searchQuery);
+    if (foundFor != _foundFor) {
+      _foundFor = foundFor;
+      _found = searchCleanupGroups(_grouped, _searchQuery);
+    }
+    return _found;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final state = WhittleScope.of(context);
-    final groups = buildCleanupGroups(
-      files: _allFiles,
-      groupBy: _groupBy,
-      filterSelection: _filterSelection,
-      sort: _sort,
-      searchQuery: _searchQuery,
-      includeSubfolders: _includeSubfolders,
-      ageFilter: _ageFilter,
-      minSizeFilter: _minSizeFilter,
-      reviews: _reviews,
-    );
+    final groups = _groups;
     final filterCount = _activeFilterCount;
     final shell = AppShellScope.maybeOf(context);
 

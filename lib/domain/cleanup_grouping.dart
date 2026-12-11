@@ -104,6 +104,21 @@ class CleanupGroup {
 
   int get totalCount => files.length;
 
+  CleanupGroup _withMatching(List<FileEntry>? matching) => CleanupGroup(
+    id: id,
+    title: title,
+    subtitle: subtitle,
+    files: files,
+    left: left,
+    totalBytes: totalBytes,
+    lastKeptAt: lastKeptAt,
+    newestAt: newestAt,
+    oldestAt: oldestAt,
+    isCompleted: isCompleted,
+    matching: matching,
+    category: category,
+  );
+
   /// Every file was kept. Marks that are not applied yet do not count.
   final bool isCompleted;
 
@@ -182,7 +197,6 @@ List<CleanupGroup> buildCleanupGroups({
   final cutoff = ageFilter.olderThan == null
       ? null
       : current.subtract(ageFilter.olderThan!);
-  final matcher = SearchMatcher.parse(searchQuery);
   DateTime dateOf(FileEntry f) => f.takenOrModified(current);
 
   // 1. Filter files by type/format selection, age, and minimum size.
@@ -223,22 +237,10 @@ List<CleanupGroup> buildCleanupGroups({
         .add(file);
   }
 
-  // 3. Build immutable CleanupGroup models and apply search query.
-  // Search filters which groups are shown without mutating a group's files,
-  // total size, files left, or completion state.
+  // 3. Build immutable CleanupGroup models.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
     acc.files.sort((a, b) => dateOf(b).compareTo(dateOf(a)));
-    List<FileEntry>? matching;
-    if (!matcher.isEmpty && !matcher.matchesAny([acc.title, acc.subtitle])) {
-      matching = [
-        for (final f in acc.files)
-          if (matcher.matchesAny([f.name, acc.title, acc.subtitle])) f,
-      ];
-      if (matching.isEmpty) continue;
-      if (matching.length == acc.files.length) matching = null;
-    }
-
     var totalBytes = 0;
     final left = <FileEntry>[];
     var keptCount = 0;
@@ -262,7 +264,6 @@ List<CleanupGroup> buildCleanupGroups({
         title: acc.title,
         subtitle: acc.subtitle,
         files: List<FileEntry>.unmodifiable(acc.files),
-        matching: matching,
         left: List<FileEntry>.unmodifiable(left),
         totalBytes: totalBytes,
         lastKeptAt: lastKeptAt,
@@ -294,7 +295,50 @@ List<CleanupGroup> buildCleanupGroups({
     return nameOf(a).compareTo(nameOf(b));
   });
 
-  return groups;
+  return searchCleanupGroups(groups, searchQuery);
+}
+
+/// File names in lower case, kept for the next letter of a search.
+final _lowerNames = Expando<List<String>>();
+
+/// The [groups] that [searchQuery] finds, by their name or the names of their
+/// files. Search only changes which groups are shown, not a group's files,
+/// total size, files left, or completion state. Much faster than grouping the
+/// files again.
+List<CleanupGroup> searchCleanupGroups(
+  List<CleanupGroup> groups,
+  String searchQuery,
+) {
+  final matcher = SearchMatcher.parse(searchQuery);
+  if (matcher.isEmpty) return groups;
+  final found = <CleanupGroup>[];
+  for (final g in groups) {
+    if (matcher.matchesAny([g.title, g.subtitle])) {
+      found.add(g);
+      continue;
+    }
+    final List<FileEntry> matching;
+    if (matcher.tokensMissingFrom([g.title, g.subtitle]) case final words?) {
+      // A file name needs only the words that the group name does not have.
+      final names = _lowerNames[g.files] ??= [
+        for (final f in g.files) f.name.toLowerCase(),
+      ];
+      matching = [
+        for (final (i, name) in names.indexed)
+          if (matcher.hasAll(name, words)) g.files[i],
+      ];
+    } else {
+      matching = [
+        for (final f in g.files)
+          if (matcher.matchesAny([f.name, g.title, g.subtitle])) f,
+      ];
+    }
+    if (matching.isEmpty) continue;
+    found.add(
+      g._withMatching(matching.length == g.files.length ? null : matching),
+    );
+  }
+  return found;
 }
 
 class _BucketMeta {

@@ -354,6 +354,27 @@ void main() {
     expect(found('camera'), isNull, reason: 'it found the folder');
     expect(found('jpg'), isNull, reason: 'it found every file');
     expect(search('cat'), isEmpty);
+    expect(found('camera dog'), ['dog.jpg'], reason: 'words can be anywhere');
+    expect(found('b*_2.jpg'), ['beach_2.jpg']);
+    expect(search('camera cat'), isEmpty);
+
+    // Searching again gives the same as grouping again.
+    final groups = search('');
+    for (final query in [
+      'beach',
+      'camera dog',
+      'b*_2.jpg',
+      'cat',
+      'DCIM jpg',
+    ]) {
+      expect(
+        [
+          for (final g in searchCleanupGroups(groups, query))
+            g.matching?.map((f) => f.name),
+        ],
+        [for (final g in search(query)) g.matching?.map((f) => f.name)],
+      );
+    }
   });
 
   test('filters are described in one short line', () {

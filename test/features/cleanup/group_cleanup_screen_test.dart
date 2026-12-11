@@ -119,10 +119,22 @@ void main() {
       await tapSheetRow('Alphabetical (A-Z)');
       expect(find.text('Alphabetical (A-Z)'), findsOneWidget);
 
-      // Tapping a group card opens directly in Individual Review (showing Grid pill).
+      // Search waits for a pause in typing, then shows the groups it finds.
       await tester.tap(find.text('Month'));
       await settle();
       await tapSheetRow('Folder');
+      expect(find.text('Camera'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'sunset');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Downloads'), findsOneWidget, reason: 'still typing');
+      await settle();
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('Downloads'), findsNothing);
+      await tester.enterText(find.byType(TextField), '');
+      await settle();
+      expect(find.text('Downloads'), findsOneWidget);
+
+      // Tapping a group card opens directly in Individual Review (showing Grid pill).
       await tester.tap(find.byType(WCard).first);
       for (var i = 0; i < 4; i++) {
         await settle();
