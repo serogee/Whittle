@@ -361,6 +361,57 @@ void main() {
     await close(tester);
   });
 
+  /// Moves the first [count] files of this cleanup the way Files does.
+  Future<void> moveInFiles(WidgetTester tester, int count) =>
+      tester.runAsync(() async {
+        final dest = await Directory('${tempDir.path}/Sorted').create();
+        for (final i in (await db.loadSession(sessionId))!.items.take(count)) {
+          final res = await gateway.moveEntry(i.file, dest.path);
+          await appState.followMoves(
+            {i.file: (uri: res.resultUri, name: res.resultName)},
+            folder: dest.path,
+            movedTo: 'Sorted',
+          );
+        }
+      });
+
+  testWidgets('a file moved after it was marked asks first', (tester) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await moveInFiles(tester, 1);
+    await show(tester);
+    await pressApply(tester);
+    await waitFor(
+      tester,
+      find.text('1 of these was moved after you marked it'),
+    );
+    expect(find.textContaining('Moved to Sorted today, '), findsOneWidget);
+    await press(tester, 'Leave it out');
+    await applied(tester);
+    final items = (await stored(tester))!.items;
+    expect([for (final i in items) i.applied], [false, true, true]);
+    expect(items.first.file.uri, contains('Sorted'));
+    await tester.runAsync(
+      () async => expect(await File(items.first.file.uri).exists(), isTrue),
+    );
+    await close(tester);
+  });
+
+  testWidgets('moved and kept files are asked about together', (tester) async {
+    await open(tester, total: 4, discards: 3, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await keepAndFinishElsewhere(tester, 2);
+    await moveInFiles(tester, 1);
+    await show(tester);
+    await pressApply(tester);
+    await waitFor(tester, find.text('2 of these were kept or moved elsewhere'));
+    await press(tester, 'Discard them too');
+    await applied(tester);
+    final items = (await stored(tester))!.items;
+    expect([for (final i in items) i.applied], [true, true, true, true]);
+    await close(tester);
+  });
+
   testWidgets('a discard marked after the file was kept does not ask', (
     tester,
   ) async {

@@ -423,6 +423,54 @@ void main() {
     await db.close();
   });
 
+  test('v11 database upgrades to v12 keeping marks and their time', () async {
+    final path = p.join(dir.path, 'whittle_v11.db');
+    final v11 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 11,
+        onCreate: (db, _) => WhittleDatabase.createV11SchemaForTest(db),
+      ),
+    );
+    await v11.insert('sessions', {
+      'id': 's11',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    await v11.insert('session_items', {
+      'item_id': 'i1',
+      'session_id': 's11',
+      'order_index': 0,
+      'file_json': jsonEncode({
+        'id': 'f1',
+        'uri': 'content://media/external/images/media/1',
+        'physicalKey': 'primary/dcim/a.jpg:4096',
+        'name': 'a.jpg',
+        'sizeBytes': 4096,
+        'modifiedAt': 1000,
+      }),
+      'size_bytes': 4096,
+      'decision': 'discard',
+      'decided_at': 3000,
+    });
+    await v11.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    expect(
+      await (await db.database).getVersion(),
+      WhittleDatabase.schemaVersion,
+    );
+    final item = (await db.loadSession('s11'))!.items.single;
+    expect(item.decision, DecisionType.discard);
+    expect(item.decidedAt, DateTime.fromMillisecondsSinceEpoch(3000));
+    expect(item.movedAt, isNull);
+    await db.close();
+  });
+
   test('proceedInTopBar defaults to false and persists in settings', () async {
     final db = WhittleDatabase(inMemory: true);
     final initial = await db.loadSettings();

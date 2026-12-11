@@ -72,9 +72,11 @@ void main() {
   Future<String> move(FileEntry file) async {
     final dest = await Directory(p.join(tempDir.path, 'Sorted')).create();
     final res = await gateway.moveEntry(file, dest.path);
-    await appState.followMoves({
-      file: (uri: res.resultUri, name: res.resultName),
-    }, folder: dest.path);
+    await appState.followMoves(
+      {file: (uri: res.resultUri, name: res.resultName)},
+      folder: dest.path,
+      movedTo: 'Sorted',
+    );
     return res.resultUri!;
   }
 
@@ -268,6 +270,27 @@ void main() {
 
   Future<Directory> sorted() =>
       Directory(p.join(tempDir.path, 'Sorted')).create();
+
+  test('a mark knows that its file was moved, until it is set again', () async {
+    final s = await discarded([files[0], files[1], files[2]]);
+    Future<List<String?>> movedTo() async => [
+      for (final i in (await db.loadSession(s.id))!.items) i.movedTo,
+    ];
+    await rename(files[0], 'new_${files[0].name}');
+    await move(files[1]);
+    await applyAll(await moving(files[2], await sorted()));
+    // A renamed file is still where it was.
+    expect(await movedTo(), [null, 'Sorted', 'Sorted']);
+
+    final again = await appState.sessionEngine
+        .updatePendingDecisionFromFinalReview(
+          session: (await db.loadSession(s.id))!,
+          itemId: s.items[1].itemId,
+          newDecision: DecisionType.discard,
+        );
+    expect(again.items[1].movedAt, isNull);
+    expect(await movedTo(), [null, null, 'Sorted']);
+  });
 
   test('a file that a cleanup moved stays in the library', () async {
     final taken = DateTime(2020, 5, 17, 12);

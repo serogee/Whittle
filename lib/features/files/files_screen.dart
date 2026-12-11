@@ -1166,7 +1166,7 @@ class _FilesScreenState extends State<FilesScreen>
     final locations = state.accessStatus.locations
         .where((l) => l.isWritable && l.uri != source.currentUri)
         .toList();
-    final dest = await showWBottomSheet<String>(
+    final picked = await showWBottomSheet<({String uri, String label})>(
       context: context,
       title: isMove ? 'Move to' : 'Copy to',
       builder: (ctx) => Column(
@@ -1180,7 +1180,8 @@ class _FilesScreenState extends State<FilesScreen>
                 leading: const WRowIcon(Symbols.tab_rounded),
                 title: t.title,
                 subtitle: t.displayPath,
-                onTap: () => Navigator.of(ctx).pop(t.currentUri),
+                onTap: () =>
+                    Navigator.of(ctx).pop((uri: t.currentUri, label: t.title)),
               ),
             const SizedBox(height: WSpace.sm),
           ],
@@ -1190,12 +1191,13 @@ class _FilesScreenState extends State<FilesScreen>
               leading: const WRowIcon(Symbols.folder_rounded),
               title: l.label,
               subtitle: l.displayPath,
-              onTap: () => Navigator.of(ctx).pop(l.uri),
+              onTap: () => Navigator.of(ctx).pop((uri: l.uri, label: l.label)),
             ),
         ],
       ),
     );
-    if (dest == null || !context.mounted) return;
+    if (picked == null || !context.mounted) return;
+    final dest = picked.uri;
 
     final entries = _selectedEntriesFor(source)
         .where((e) => !e.isDirectory)
@@ -1223,7 +1225,7 @@ class _FilesScreenState extends State<FilesScreen>
         moved[entry] = (uri: res.resultUri, name: res.resultName);
       }
     }
-    await state.followMoves(moved, folder: dest);
+    await state.followMoves(moved, folder: dest, movedTo: picked.label);
 
     state.clearTabSelection(state.activeTabIndex);
     state.invalidateFolderMetrics(source.currentUri);

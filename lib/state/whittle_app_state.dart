@@ -1613,6 +1613,7 @@ class WhittleAppState extends ChangeNotifier {
     final itemsById = {for (final i in session.items) i.itemId: i};
     final left = <FileEntry>[];
     final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
+    final labels = <String, String>{};
     for (final o in outcomes) {
       final item = itemsById[o.itemId];
       if (item == null ||
@@ -1623,6 +1624,8 @@ class WhittleAppState extends ChangeNotifier {
       left.add(item.file);
       if (o.movedTo case final to? when item.destinationUri != null) {
         (moved[item.destinationUri!] ??= {})[item.file] = to;
+        labels[item.destinationUri!] =
+            item.destinationLabel ?? 'another folder';
       }
     }
     for (final emptied in [
@@ -1641,7 +1644,7 @@ class WhittleAppState extends ChangeNotifier {
 
     final followed = <String>{
       for (final MapEntry(key: folder, value: files) in moved.entries)
-        ...await followMoves(files, folder: folder),
+        ...await followMoves(files, folder: folder, movedTo: labels[folder]),
     };
     unawaited(
       libraryIndex.removeUris([
@@ -1654,9 +1657,13 @@ class WhittleAppState extends ChangeNotifier {
   /// Whittle renamed or moved these files, and [folder] is where they are now.
   /// Cleanups, Keeps and the library index follow them. Returns the old uris
   /// of the files that were found there.
+  ///
+  /// [movedTo] is the name of that folder when the files were moved to it. A
+  /// cleanup that marked one before then asks first. Null after a rename.
   Future<Set<String>> followMoves(
     Map<FileEntry, ({String? uri, String? name})> files, {
     required String folder,
+    String? movedTo,
   }) async {
     if (files.isEmpty) return const {};
     try {
@@ -1678,7 +1685,7 @@ class WhittleAppState extends ChangeNotifier {
         }
       }
       if (moves.isEmpty) return const {};
-      await db.followFiles(moves, resolve: _nowAt);
+      await db.followFiles(moves, movedTo: movedTo, resolve: _nowAt);
       unawaited(libraryIndex.followFiles(moves));
       await refreshSessions();
       return {for (final m in moves) m.from.uri};
