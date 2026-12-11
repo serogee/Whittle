@@ -371,6 +371,38 @@ void main() {
     expect(gone.canMarkAgain, isFalse);
   });
 
+  test('a cleanup with nothing left ends when a mark elsewhere does', () async {
+    Future<List<String>> listed() async {
+      await appState.refreshSessions();
+      return [for (final s in appState.sessions) s.title];
+    }
+
+    final x = await cleanup('Kept', [files[4], files[5]]);
+    await mark(x, 0, keep);
+    await applyAll(x);
+    final y = await cleanup('Again', [files[4]]);
+    await mark(y, 0, discard);
+    // The file marked in the other cleanup is left out of this apply.
+    await mark(x, 1, keep);
+    final result = await engine.applyChanges(
+      session: await stored(x),
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+      itemIds: {x.items[1].itemId},
+    );
+    await appState.afterApply(
+      result.session,
+      outcomes: result.summary.outcomes,
+    );
+    await appState.leftCleanup(x.id, fromReview: false);
+    expect(await listed(), contains('Kept'));
+
+    // Ending the other one keeps the file kept, so nothing is left here.
+    await appState.finishSession(y.id);
+    expect(await listed(), isNot(contains('Kept')));
+    expect(await db.loadSession(x.id), isNull);
+  });
+
   test('ending a cleanup leaves its kept files kept', () async {
     await mark(a, 1, keep);
     await applyAll(a);

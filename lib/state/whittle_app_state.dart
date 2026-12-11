@@ -1814,7 +1814,8 @@ class WhittleAppState extends ChangeNotifier {
   }) async {
     if (_sessionsInTabs.contains(sessionId)) return false;
     final only = {sessionId};
-    final finished = await db.deleteFinishedSessions(only: only);
+    // Marks set or cleared there can leave others with nothing to do too.
+    final finished = await _endFinishedSessions();
     final untouched = fromReview
         ? await db.deleteUntouchedSessions(only: only, picked: picked)
         : const <String>[];
@@ -1822,10 +1823,20 @@ class WhittleAppState extends ChangeNotifier {
     return untouched.isNotEmpty;
   }
 
+  /// Ends a cleanup. Clearing its marks can leave others with nothing to do,
+  /// which end too.
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);
     closeWorkspaceTabsForSession(sessionId);
+    await _endFinishedSessions();
     await refreshSessions();
+  }
+
+  /// Removes cleanups with nothing left to do, except those open in a tab.
+  Future<List<String>> _endFinishedSessions() async {
+    final finished = await db.deleteFinishedSessions(except: _sessionsInTabs);
+    finished.forEach(closeWorkspaceTabsForSession);
+    return finished;
   }
 
   // ---------------- Quick Move Presets & Settings ----------------
