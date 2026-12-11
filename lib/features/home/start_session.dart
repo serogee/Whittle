@@ -251,7 +251,7 @@ class _StartSheetState extends State<_StartSheet> {
           ? 'that matches your filter now'
           : 'here';
       if (all.isNotEmpty && offer.included == 0) {
-        return 'You already kept everything $here';
+        return 'You already reviewed everything $here';
       }
       return 'Nothing new $here';
     }

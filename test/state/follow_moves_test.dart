@@ -311,6 +311,40 @@ void main() {
     expect(found[now]!.takenAt, taken);
   });
 
+  test(
+    'a file that a cleanup moved counts as reviewed until it is edited',
+    () async {
+      final dest = await sorted();
+      await applyAll(await moving(files[0], dest));
+      final inFiles = await move(files[1]);
+      await appState.libraryIndex.refresh();
+
+      final now = p.join(dest.path, files[0].name);
+      Future<List<bool>> reviewed() async {
+        final found = await db.libraryFilesByUri([now, inFiles]);
+        final reviews = await db.loadLibraryReviews();
+        return [reviews.isKept(found[now]!), reviews.isKept(found[inFiles]!)];
+      }
+
+      // Moving a file in Files does not say that it was looked at.
+      expect(await reviewed(), [true, false]);
+
+      await File(now).writeAsString('edited later');
+      await File(now)
+          .setLastModified(DateTime.now().add(const Duration(minutes: 1)));
+      await appState.libraryIndex.refresh();
+      expect(await reviewed(), [false, false]);
+    },
+  );
+
+  test('a file that was just given a new date counts as reviewed', () async {
+    final dated = files[0].copyWith(
+      modifiedAt: DateTime.now().add(const Duration(hours: 1)),
+    );
+    await db.markFilesAppliedReviewed([dated]);
+    expect(await db.keptTimes([dated]), hasLength(1));
+  });
+
   test('a moved file that was not found leaves the library', () async {
     final s = await moving(files[0], await sorted());
     final result = await appState.sessionEngine.applyChanges(

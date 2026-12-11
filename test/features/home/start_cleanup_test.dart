@@ -359,7 +359,7 @@ void main() {
     await start(tester, before: before);
     expect(find.byType(ReviewScreen), findsNothing);
     expect(
-      find.text('You already kept everything that matches your filter now'),
+      find.text('You already reviewed everything that matches your filter now'),
       findsOneWidget,
     );
     await press(tester, 'Review 8 again');

@@ -839,7 +839,8 @@ class WhittleDatabase implements FileHashCache {
 
   // ---------------- Reviewed progress (zero-drift) ----------------
 
-  /// Records that [files] had a Keep decision applied in Final Review.
+  /// Records that [files] were reviewed and are still there: a Keep or a Move
+  /// was applied to them. Give a moved file as it is in its new folder.
   Future<void> markFilesAppliedReviewed(Iterable<FileEntry> files) async {
     final list = files.toList();
     if (list.isEmpty) return;
@@ -847,10 +848,12 @@ class WhittleDatabase implements FileHashCache {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final batch = db.batch();
     for (final file in list) {
+      // Moving a file can give it a new date, which is not an edit.
+      final at = max(nowMs, file.modifiedAt.millisecondsSinceEpoch);
       for (final key in file.reviewKeys) {
         batch.insert('applied_reviewed_files', {
           'file_key': key,
-          'applied_at': nowMs,
+          'applied_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }

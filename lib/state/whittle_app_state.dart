@@ -1644,7 +1644,12 @@ class WhittleAppState extends ChangeNotifier {
 
     final followed = <String>{
       for (final MapEntry(key: folder, value: files) in moved.entries)
-        ...await followMoves(files, folder: folder, movedTo: labels[folder]),
+        ...await followMoves(
+          files,
+          folder: folder,
+          movedTo: labels[folder],
+          reviewed: true,
+        ),
     };
     unawaited(
       libraryIndex.removeUris([
@@ -1660,10 +1665,12 @@ class WhittleAppState extends ChangeNotifier {
   ///
   /// [movedTo] is the name of that folder when the files were moved to it. A
   /// cleanup that marked one before then asks first. Null after a rename.
+  /// They count as [reviewed] when a cleanup moved them.
   Future<Set<String>> followMoves(
     Map<FileEntry, ({String? uri, String? name})> files, {
     required String folder,
     String? movedTo,
+    bool reviewed = false,
   }) async {
     if (files.isEmpty) return const {};
     try {
@@ -1686,6 +1693,9 @@ class WhittleAppState extends ChangeNotifier {
       }
       if (moves.isEmpty) return const {};
       await db.followFiles(moves, movedTo: movedTo, resolve: _nowAt);
+      if (reviewed) {
+        await db.markFilesAppliedReviewed([for (final m in moves) m.to]);
+      }
       unawaited(libraryIndex.followFiles(moves));
       await refreshSessions();
       return {for (final m in moves) m.from.uri};
