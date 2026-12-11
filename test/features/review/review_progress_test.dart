@@ -95,6 +95,30 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('one at a time says how far it is and brings back marks', (
+    tester,
+  ) async {
+    await start(tester, marked: 4);
+    await open(tester, ReviewScreen(sessionId: appState.sessions.single.id));
+    expect(find.text('4 of 10 (40%)'), findsOneWidget);
+
+    // It starts the strip, before the files on screen.
+    final button = find.bySemanticsLabel('Show 4 marked');
+    expect(
+      tester.getTopRight(button).dx,
+      lessThan(
+        tester.getTopLeft(find.bySemanticsLabel(RegExp('^Item 1 of 6,'))).dx,
+      ),
+    );
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(button, findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Item [0-9]+ of 10,')), findsWidgets);
+    expect(find.text('4 of 10 (40%)'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets('Home and the list say how far a cleanup is', (tester) async {
     await start(tester, marked: 4);
     await open(tester, const HomeScreen());

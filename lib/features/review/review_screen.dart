@@ -440,16 +440,17 @@ class _TopBar extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: WType.title.copyWith(color: c.ink),
                 ),
-                if (!inIndividual)
-                  Text(
-                    '${controller.decidedCount} of ${controller.totalCount} '
-                    '(${percentOf(controller.decidedCount, controller.totalCount)}%)',
-                    semanticsLabel:
-                        '${controller.decidedCount} of '
-                        '${controller.totalCount} reviewed',
-                    style: WType.figures(WType.caption)
-                        .copyWith(color: c.inkMuted),
-                  ),
+                Text(
+                  '${controller.decidedCount} of ${controller.totalCount} '
+                  '(${percentOf(controller.decidedCount, controller.totalCount)}%)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  semanticsLabel:
+                      '${controller.decidedCount} of '
+                      '${controller.totalCount} reviewed',
+                  style: WType.figures(WType.caption)
+                      .copyWith(color: c.inkMuted),
+                ),
               ],
             ),
           ),
@@ -994,7 +995,7 @@ class _IndividualViewState extends State<_IndividualView>
   bool _showCoach = false;
   bool _quickMoveExpanded = false;
   bool _fullscreenOpen = false;
-  int _lastScrolledIndex = -1;
+  double _lastScrolledTo = -1;
   int _lastPrefetchedIndex = -1;
 
   ReviewController get c => widget.controller;
@@ -1066,13 +1067,16 @@ class _IndividualViewState extends State<_IndividualView>
   }
 
   void _syncFilmstrip(int index) {
-    if (index == _lastScrolledIndex) return;
-    _lastScrolledIndex = index;
+    const itemExtent = 48.0 + _Filmstrip.gap;
+    final start =
+        index * itemExtent +
+        (c.earlierCount > 0 ? _Filmstrip.earlierWidth + _Filmstrip.gap : 0);
+    if (start == _lastScrolledTo) return;
+    _lastScrolledTo = start;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_filmstripScroll.hasClients) return;
-      const itemExtent = 54.0;
       final viewport = _filmstripScroll.position.viewportDimension;
-      final target = (index * itemExtent - (viewport - itemExtent) / 2).clamp(
+      final target = (start - (viewport - itemExtent) / 2).clamp(
         0.0,
         _filmstripScroll.position.maxScrollExtent,
       );
@@ -1419,6 +1423,8 @@ class _IndividualViewState extends State<_IndividualView>
                 gateway: state.gateway,
                 scrollController: _filmstripScroll,
                 onSelect: c.jumpToIndex,
+                earlierCount: c.earlierCount,
+                onShowEarlier: c.showEarlier,
               ),
             ),
 
@@ -1659,7 +1665,14 @@ class _Filmstrip extends StatelessWidget {
     required this.gateway,
     required this.scrollController,
     required this.onSelect,
+    required this.earlierCount,
+    required this.onShowEarlier,
   });
+
+  static const double gap = 6;
+
+  /// The same for any count, so the strip knows where each file is.
+  static const double earlierWidth = 72;
 
   final List<SessionItem> items;
   final int currentIndex;
@@ -1667,9 +1680,14 @@ class _Filmstrip extends StatelessWidget {
   final ScrollController scrollController;
   final ValueChanged<int> onSelect;
 
+  /// Files marked before this visit. The strip starts with the way to them.
+  final int earlierCount;
+  final VoidCallback onShowEarlier;
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
+    final lead = earlierCount > 0 ? 1 : 0;
     return SizedBox(
       height: 52,
       child: ListView.separated(
@@ -1679,9 +1697,13 @@ class _Filmstrip extends StatelessWidget {
           horizontal: WSpace.gutter,
           vertical: 2,
         ),
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (context, i) {
+        itemCount: items.length + lead,
+        separatorBuilder: (_, _) => const SizedBox(width: gap),
+        itemBuilder: (context, position) {
+          final i = position - lead;
+          if (i < 0) {
+            return _EarlierButton(count: earlierCount, onTap: onShowEarlier);
+          }
           final item = items[i];
           final active = i == currentIndex;
           final decision = wDecisionOf(item.decision);
@@ -1749,6 +1771,57 @@ class _Filmstrip extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _EarlierButton extends StatelessWidget {
+  const _EarlierButton({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = WColors.of(context);
+    return Semantics(
+      button: true,
+      label: 'Show $count marked',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: WPressable(
+        borderRadius: WRadius.smAll,
+        onTap: onTap,
+        child: Container(
+          width: _Filmstrip.earlierWidth,
+          height: 48,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: WSpace.xs),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: WRadius.smAll,
+            border: Border.all(color: c.hairline),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Symbols.visibility_rounded,
+                  size: WSize.iconSmall,
+                  color: c.ink,
+                ),
+                const SizedBox(width: WSpace.xxs),
+                Text(
+                  formatCount(count),
+                  style: WType.figures(WType.label).copyWith(color: c.ink),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
