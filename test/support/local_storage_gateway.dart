@@ -972,6 +972,7 @@ class LocalTestStorageGateway extends StorageGateway {
       );
     }
     if (deleteSource) {
+      await destFile.setLastModified(await srcFile.lastModified());
       await srcFile.delete();
     }
     return FileOperationResult(

@@ -177,6 +177,22 @@ abstract class StorageGateway {
     bool excludeProtected = true,
   });
 
+  /// Only these [files] of the folder [folderUri], each with the uri or the
+  /// name it has there. Faster than listing the folder, which also counts what
+  /// is in every subfolder.
+  Future<List<FileEntry>> entriesIn(
+    String folderUri,
+    Iterable<({String? uri, String? name})> files,
+  ) async {
+    final uris = {for (final f in files) ?f.uri};
+    final names = {for (final f in files) ?f.name};
+    final all = await listDirectory(folderUri, excludeProtected: false);
+    return [
+      for (final f in all)
+        if (uris.contains(f.uri) || names.contains(f.name)) f,
+    ];
+  }
+
   Future<List<FileEntry>> listAllAccessibleFiles({
     bool excludeProtected = true,
   });

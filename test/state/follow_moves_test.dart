@@ -157,6 +157,27 @@ void main() {
     expect(items, hasLength(301));
   });
 
+  test('marks follow when many files move at once', () async {
+    FileEntry at(String folder, int i) => files[0].copyWith(
+      id: '$folder$i',
+      uri: '/$folder/$i.jpg',
+      physicalKey: 'primary/$folder/$i.jpg:1',
+    );
+    final s = await appState.createSession(
+      title: 'Large',
+      subtitle: '',
+      files: [for (var i = 0; i < 700; i++) at('old', i)],
+    );
+    await db.followFiles([
+      for (var i = 0; i < 650; i++) (from: at('old', i), to: at('new', i)),
+    ], resolve: (_, move) async => move.to);
+    final items = (await db.loadSession(s.id))!.items;
+    expect(
+      [for (final i in items) i.file.uri],
+      [for (var i = 0; i < 700; i++) '/${i < 650 ? 'new' : 'old'}/$i.jpg'],
+    );
+  });
+
   test('the saved copy of a duplicate follows', () async {
     final s = await discarded(
       [files[0]],
@@ -381,6 +402,40 @@ void main() {
     );
     await appState.libraryIndex.settled;
     expect(await db.libraryFilesByUri([files[0].uri]), hasLength(1));
+  });
+
+  test('folder tabs do not list files that a cleanup removed', () async {
+    final tab = appState.openNewFolderTab(
+      uri: p.dirname(files[0].uri),
+      title: 'Folder',
+      displayPath: 'Folder',
+      loadImmediately: false,
+      persist: false,
+    );
+    await appState.loadTabEntries(appState.folderTabs.indexOf(tab));
+    final before = tab.entries.length;
+    expect(tab.entries.map((e) => e.uri), contains(files[0].uri));
+    tab.selectedUris.add(files[0].uri);
+
+    final kept = tab.entries.firstWhere((e) => e.uri != files[0].uri);
+    var s = await appState.createSession(
+      title: 'Keeps',
+      subtitle: '',
+      files: [kept],
+    );
+    s = await appState.sessionEngine.updatePendingDecisionFromFinalReview(
+      session: s,
+      itemId: s.items.single.itemId,
+      newDecision: DecisionType.keep,
+    );
+    await applyAll(s);
+    expect(tab.needsReload, isFalse, reason: 'nothing is gone');
+
+    await applyAll(await discarded([files[0]]));
+    expect(tab.entries, hasLength(before - 1));
+    expect(tab.entries.map((e) => e.uri), isNot(contains(files[0].uri)));
+    expect(tab.selectedUris, isEmpty);
+    expect(tab.needsReload, isTrue);
   });
 
   test('a move that a cleanup applies is done in the others', () async {

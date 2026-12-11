@@ -57,6 +57,27 @@ void main() {
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test('a few files of a folder are asked for by themselves', () async {
+    final asked = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      asked.add(call);
+      return [file('a.jpg')];
+    });
+    final found = await AndroidStorageGateway().entriesIn('content://tree', [
+      (uri: 'content://tree/a.jpg', name: 'a.jpg'),
+      (uri: null, name: 'b.jpg'),
+    ]);
+    expect(found.single.name, 'a.jpg');
+    expect(asked.single.method, 'entriesIn');
+    expect(asked.single.arguments, {
+      'folder': 'content://tree',
+      'files': [
+        {'uri': 'content://tree/a.jpg', 'name': 'a.jpg'},
+        {'uri': null, 'name': 'b.jpg'},
+      ],
+    });
+  });
+
   test('pages arrive one by one, and the scan is closed', () async {
     answer([
       [file('a.jpg', takenAt: 500), file('b.jpg', takenAt: 0)],

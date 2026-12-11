@@ -167,6 +167,25 @@ class AndroidStorageGateway extends StorageGateway {
   }
 
   @override
+  Future<List<FileEntry>> entriesIn(
+    String folderUri,
+    Iterable<({String? uri, String? name})> files,
+  ) async {
+    final raw = await _channel.invokeListMethod<dynamic>('entriesIn', {
+      'folder': folderUri,
+      'files': [
+        for (final f in files) {'uri': f.uri, 'name': f.name},
+      ],
+    });
+    return _parsePage(
+      raw ?? const [],
+      known: const {},
+      excludeProtected: false,
+      supportsAvif: _sdkInt >= 31,
+    );
+  }
+
+  @override
   Future<List<FileEntry>> listAllAccessibleFiles({
     bool excludeProtected = true,
   }) async {

@@ -215,6 +215,9 @@ class FolderTabState {
   int loadGeneration = 0;
   int metricsGeneration = 0;
   String? loadError;
+
+  /// [entries] can be out of date, so the folder is read again when shown.
+  bool needsReload = false;
   String searchQuery = '';
   final Set<String> selectedUris = {};
 }
@@ -1153,12 +1156,13 @@ class WhittleAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Goes back to a folder tab, which then reads its folder again.
   void restoreTabById(String? tabId) {
     if (tabId == null) return;
     final idx = folderTabs.indexWhere((t) => t.id == tabId);
     if (idx >= 0) {
       activeTabIndex = idx;
-      loadTabEntries(idx);
+      folderTabs[idx].needsReload = true;
       notifyListeners();
     }
   }
@@ -1424,6 +1428,7 @@ class WhittleAppState extends ChangeNotifier {
     final tab = folderTabs[tabIndex];
     final generation = ++tab.loadGeneration;
     final uri = tab.currentUri;
+    tab.needsReload = false;
     if (forceMetrics) {
       invalidateFolderMetrics(uri);
     }
@@ -1638,6 +1643,7 @@ class WhittleAppState extends ChangeNotifier {
     }
     // The files are done in other cleanups too, which can leave those with
     // nothing to do. This one still shows its result.
+    _leaveFolderTabs([...deleted, ...left]);
     final finished = await db.deleteFinishedSessions(except: {session.id});
     finished.forEach(closeWorkspaceTabsForSession);
     await refreshSessions();
@@ -1653,11 +1659,29 @@ class WhittleAppState extends ChangeNotifier {
         ),
     };
     unawaited(
-      libraryIndex.removeUris([
+      libraryIndex.removeFiles([
         for (final f in deleted.followedBy(left))
-          if (!followed.contains(f.uri)) f.uri,
+          if (!followed.contains(f.uri)) f,
       ]),
     );
+  }
+
+  /// Folder tabs stop listing [files], which are not there anymore. The rest
+  /// of a folder, like its counts, is read again when the tab is shown.
+  void _leaveFolderTabs(List<FileEntry> files) {
+    if (files.isEmpty) return;
+    final gone = {
+      for (final f in files) ...{f.uri, ?f.pathKey},
+    };
+    for (final tab in folderTabs) {
+      tab.entries = [
+        for (final e in tab.entries)
+          if (!gone.contains(e.uri) && !gone.contains(e.pathKey)) e,
+      ];
+      tab.selectedUris.removeAll(gone);
+      tab.needsReload = true;
+    }
+    notifyListeners();
   }
 
   /// Whittle renamed or moved these files, and [folder] is where they are now.
@@ -1675,11 +1699,7 @@ class WhittleAppState extends ChangeNotifier {
   }) async {
     if (files.isEmpty) return const {};
     try {
-      final there = await _gateway.listDirectory(
-        folder,
-        recursive: false,
-        excludeProtected: false,
-      );
+      final there = await _gateway.entriesIn(folder, files.values);
       final byUri = {for (final f in there) f.uri: f};
       final byName = {for (final f in there) f.name: f};
       final moves = <MovedFile>[];

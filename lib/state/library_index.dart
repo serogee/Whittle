@@ -112,26 +112,32 @@ class LibraryIndex extends ChangeNotifier {
   /// Home never offers them again.
   ///
   /// Runs unawaited after an apply, so it never throws.
-  Future<void> removeUris(Iterable<String> uris) {
-    final list = uris.toList();
-    if (_inFlight != null) _removedDuringScan.addAll(list);
+  Future<void> removeFiles(Iterable<FileEntry> files) {
+    final list = files.toList();
+    _leaveOutOfScan(list);
     return _pendingUpdate = _pendingUpdate.then((_) async {
       try {
-        await db.removeLibraryUris(list);
+        await db.removeLibraryFiles(list);
         await _filesChanged();
       } catch (e) {
-        debugPrint('LibraryIndex.removeUris: $e');
+        debugPrint('LibraryIndex.removeFiles: $e');
       }
     });
+  }
+
+  /// A running scan can still list [files] the way they were.
+  void _leaveOutOfScan(List<FileEntry> files) {
+    if (_inFlight == null) return;
+    for (final f in files) {
+      _removedDuringScan.addAll({f.uri, ?f.pathKey});
+    }
   }
 
   /// Files were renamed or moved with Whittle, so they keep their place.
   ///
   /// Runs unawaited, so it never throws.
   Future<void> followFiles(List<MovedFile> moves) {
-    if (_inFlight != null) {
-      _removedDuringScan.addAll([for (final m in moves) m.from.uri]);
-    }
+    _leaveOutOfScan([for (final m in moves) m.from]);
     return _pendingUpdate = _pendingUpdate.then((_) async {
       try {
         await db.followLibraryFiles(
@@ -210,7 +216,9 @@ class LibraryIndex extends ChangeNotifier {
           page,
           scanId: scanId,
           storageRoot: gw.internalStorageRoot,
-          isRemoved: _removedDuringScan.contains,
+          isRemoved: (f) =>
+              _removedDuringScan.contains(f.uri) ||
+              _removedDuringScan.contains(f.pathKey),
         );
         saving.stop();
         scannedFileCount += page.length;

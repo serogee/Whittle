@@ -1434,7 +1434,7 @@ class WhittleDatabase implements FileHashCache {
     List<FileEntry> files, {
     required int scanId,
     String storageRoot = '/storage/emulated/0',
-    bool Function(String uri)? isRemoved,
+    bool Function(FileEntry file)? isRemoved,
   }) async {
     for (var i = 0; i < files.length; i += _maxIn) {
       final page = files.sublist(i, min(i + _maxIn, files.length));
@@ -1443,7 +1443,11 @@ class WhittleDatabase implements FileHashCache {
         (page) => _libraryRows(page, scanId, storageRoot),
       );
       if (isRemoved != null) {
-        rows.removeWhere((r) => isRemoved(r['uri']! as String));
+        final removed = {
+          for (final f in page)
+            if (isRemoved(f)) f.uri,
+        };
+        rows.removeWhere((r) => removed.contains(r['uri']));
       }
       if (rows.isEmpty) continue;
       final db = await database;
@@ -1610,13 +1614,19 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
-  Future<void> removeLibraryUris(Iterable<String> uris) async {
-    final list = uris.toList();
+  /// The library can know a file by another uri than the cleanup it was in,
+  /// so it is also found by its place.
+  Future<void> removeLibraryFiles(Iterable<FileEntry> files) async {
+    final list = files.toList();
     if (list.isEmpty) return;
     final db = await database;
     final batch = db.batch();
-    for (final u in list) {
-      batch.delete('library_files', where: 'uri = ?', whereArgs: [u]);
+    for (final f in list) {
+      batch.delete(
+        'library_files',
+        where: 'uri = ? OR physical_key = ?',
+        whereArgs: [f.uri, _physicalKey(f)],
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -2675,11 +2685,24 @@ class WhittleDatabase implements FileHashCache {
     };
     if (byKey.isEmpty) return;
     final db = await database;
-    final rows = await db.query(
-      'session_items',
-      columns: ['item_id', 'file_json', 'copies_json', 'applied'],
-      where: "applied = 0 OR decision IN ('keep', 'move')",
-    );
+    const columns = ['item_id', 'file_json', 'copies_json', 'applied'];
+    const open = "(applied = 0 OR decision IN ('keep', 'move'))";
+    final keys = byKey.keys.toList();
+    final rows = [
+      // Saved copies have no key of their own to look for.
+      ...await db.query(
+        'session_items',
+        columns: columns,
+        where: 'copies_json IS NOT NULL AND $open',
+      ),
+      for (var i = 0; i < keys.length; i += _maxIn ~/ 2)
+        ...await _itemsByKey(
+          db,
+          keys.sublist(i, min(i + _maxIn ~/ 2, keys.length)),
+          columns: columns,
+          where: 'copies_json IS NULL AND $open',
+        ),
+    ];
     final hits = await _itemsWithFiles(rows, byKey.keys.toSet());
     final applied = {
       for (final r in rows)
@@ -2745,6 +2768,21 @@ class WhittleDatabase implements FileHashCache {
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  static Future<List<Map<String, Object?>>> _itemsByKey(
+    DatabaseExecutor db,
+    List<String> keys, {
+    required List<String> columns,
+    required String where,
+  }) {
+    final places = List.filled(keys.length, '?').join(',');
+    return db.query(
+      'session_items',
+      columns: columns,
+      where: '(uri_key IN ($places) OR physical_key IN ($places)) AND $where',
+      whereArgs: [...keys, ...keys],
+    );
   }
 
   /// The [rows] of session items with a file or a saved copy in [keys]. On its

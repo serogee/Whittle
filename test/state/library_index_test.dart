@@ -106,7 +106,7 @@ void main() {
     final done = index.refresh();
     await until(() => gateway.isScanning);
 
-    await index.removeUris([photo('b').uri]);
+    await index.removeFiles([photo('b')]);
     expect(await names(), ['a.jpg']);
 
     // The phone had already listed it when it was deleted.
@@ -119,6 +119,27 @@ void main() {
     // The next scan is free to list a new file there.
     await scanAll([photo('a'), photo('b')]);
     expect(await names(), ['a.jpg', 'b.jpg']);
+  });
+
+  test('a deleted file leaves, also when a cleanup knew it by path', () async {
+    FileEntry byPath(FileEntry f) => f.copyWith(
+      id: '/storage/emulated/0/DCIM/${f.name}',
+      uri: '/storage/emulated/0/DCIM/${f.name}',
+      sourceType: FileSourceType.directFile,
+    );
+    await scanAll([photo('a'), photo('b'), photo('c')]);
+    await index.removeFiles([byPath(photo('b'))]);
+    expect(await names(), ['a.jpg', 'c.jpg']);
+    expect(index.totalCount, 2);
+
+    final done = index.refresh();
+    await until(() => gateway.isScanning);
+    await index.removeFiles([byPath(photo('c'))]);
+    gateway
+      ..send([photo('a'), photo('c')])
+      ..finish();
+    await done;
+    expect(await names(), ['a.jpg']);
   });
 
   test('a changed file is saved again, and the date taken is kept', () async {
