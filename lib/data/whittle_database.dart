@@ -1189,6 +1189,26 @@ class WhittleDatabase implements FileHashCache {
   Future<Set<String>> markedFileKeys() =>
       _sessionFileKeys("i.applied = 0 AND i.decision != 'unmarked'");
 
+  /// The id of the cleanup where each file was marked that is not applied yet,
+  /// by its [FileEntry.reviewKeys].
+  Future<Map<String, String>> markedIn() async {
+    final db = await database;
+    final rows = await db.query(
+      'session_items',
+      columns: [
+        'uri_key',
+        'physical_key',
+        'COALESCE(mark_session_id, session_id) AS marked_in',
+      ],
+      where: "applied = 0 AND decision != 'unmarked' AND $_realSession",
+    );
+    return {
+      for (final r in rows)
+        for (final key in [r['uri_key'], r['physical_key']])
+          if (key is String) key: r['marked_in']! as String,
+    };
+  }
+
   /// [FileEntry.reviewKeys] of every file marked Discard but not applied yet.
   /// Such a file is not a copy to rely on.
   Future<Set<String>> discardFileKeys() =>

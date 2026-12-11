@@ -64,10 +64,11 @@ class CleanupSource {
 ///
 /// Asks first when there is a choice: an unfinished cleanup of the same
 /// [source] can be resumed, with new files added when its filters are the
-/// same, and kept files can be reviewed again. [limit] takes only the first
-/// files. When a search found only some of the files, [matching] has those,
-/// and the user picks between them and all. With [asPage] the review opens
-/// over this screen instead of in a tab.
+/// same, and kept files can be reviewed again. It also says in which cleanups
+/// files are marked, and opens those. [limit] takes only the first files. When
+/// a search found only some of the files, [matching] has those, and the user
+/// picks between them and all. With [asPage] the review opens over this screen
+/// instead of in a tab.
 Future<void> chooseCleanup(
   BuildContext context, {
   required String title,
@@ -81,9 +82,10 @@ Future<void> chooseCleanup(
   await state.refreshSessions();
   final unfinished = state.sessionsFrom(source.key);
   // Not the index: Files lists files by path, and the index may not.
+  final markedIn = await state.db.markedIn();
   final reviews = LibraryReviews(
     keptAt: await state.db.keptTimes(files),
-    markedKeys: await state.db.markedFileKeys(),
+    markedKeys: markedIn.keys.toSet(),
   );
   final inProgress = unfinished.isEmpty
       ? const <String>{}
@@ -95,13 +97,21 @@ Future<void> chooseCleanup(
     List<FileEntry> capped(List<FileEntry> list) =>
         limit == null || list.length <= limit ? list : list.sublist(0, limit);
     final left = capped(split.left);
+    final waiting = <String, int>{};
+    for (final file in split.waiting) {
+      final id = file.reviewKeys.map((k) => markedIn[k]).nonNulls.first;
+      waiting[id] = (waiting[id] ?? 0) + 1;
+    }
     return _Offer(
       source: source,
       // With a limit the next files are older ones, not new ones.
       joins: limit != null || left.isEmpty
           ? null
           : unfinished.where((s) => s.hasFilter(source.filterKey)).firstOrNull,
-      waiting: split.waiting,
+      marked: [
+        for (final s in state.sessions)
+          if (waiting[s.id] case final count?) (session: s, count: count),
+      ],
       included: split.included,
       left: left,
       all: capped(split.all),
@@ -129,12 +139,9 @@ Future<void> chooseCleanup(
   if (matching != null) {
     // Which files is a choice of its own.
   } else if (unfinished.isEmpty) {
-    if (!offer.keptAny) {
+    if (!offer.keptAny && offer.marked.isEmpty) {
       if (offer.left.isNotEmpty) return start(offer.left, source);
-      showWSnackbar(
-        context,
-        offer.waiting > 0 ? _markedElsewhere : 'Nothing left to review here.',
-      );
+      showWSnackbar(context, 'Nothing left to review here.');
       return;
     }
   } else if (unfinished.length == 1 &&
@@ -179,14 +186,12 @@ typedef _Choice = ({
   CleanupSource source,
 });
 
-const _markedElsewhere = 'These files are already marked in another cleanup.';
-
 /// What can be started from one set of files.
 class _Offer {
   const _Offer({
     required this.source,
     required this.joins,
-    required this.waiting,
+    required this.marked,
     required this.included,
     required this.left,
     required this.all,
@@ -197,7 +202,10 @@ class _Offer {
 
   /// The unfinished cleanup that new files can join, if any.
   final SessionSummary? joins;
-  final int waiting;
+
+  /// Other cleanups that marked some of the files, and how many. Those files
+  /// are left out.
+  final List<({SessionSummary session, int count})> marked;
 
   /// Files that unfinished cleanups of this source already have.
   final int included;
@@ -375,18 +383,18 @@ class _StartSheetState extends State<_StartSheet> {
               chevron: true,
               onTap: () => pick(session: s),
             ),
-        for (final line in [
-          ?note,
-          if (buttons.isEmpty)
-            _markedElsewhere
-          else if (offer.waiting > 0)
-            '${formatCount(offer.waiting)} '
-                '${offer.waiting == 1 ? 'is' : 'are'} '
-                'waiting in another cleanup',
-        ])
+        if (note != null)
           Text(
-            line,
+            note,
             style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+          ),
+        for (final (:session, :count) in offer.marked)
+          WListRow(
+            leading: const WRowIcon(Symbols.check_rounded),
+            title: '${formatCount(count)} already marked in ${session.title}',
+            subtitle: _statusWithFilter(session),
+            chevron: true,
+            onTap: () => pick(session: session),
           ),
         const SizedBox(height: WSpace.md),
         for (final (i, button) in buttons.indexed) ...[

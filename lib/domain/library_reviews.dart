@@ -38,7 +38,7 @@ class CleanupFiles {
         continue;
       }
       if (reviews.isMarked(file)) {
-        waiting++;
+        waiting.add(file);
         continue;
       }
       all.add(file);
@@ -56,5 +56,5 @@ class CleanupFiles {
   int included = 0;
 
   /// Files marked in another cleanup. They are in neither list.
-  int waiting = 0;
+  final List<FileEntry> waiting = [];
 }
