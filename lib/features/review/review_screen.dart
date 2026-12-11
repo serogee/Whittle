@@ -1487,8 +1487,14 @@ class _IndividualViewState extends State<_IndividualView>
     return LayoutBuilder(
       builder: (context, constraints) {
         final bodyH = constraints.maxHeight;
+        // A phone on its side has too little height for the buttons below the
+        // preview. They go to its right instead, at the width of a phone.
+        final side = constraints.maxWidth > constraints.maxHeight && bodyH < 520
+            ? (constraints.maxWidth * 0.45).clamp(320.0, 420.0)
+            : 0.0;
         final restingTop = 56.0;
-        final restingHeight = (bodyH - restingTop - restingPreviewBottom).clamp(
+        final previewBottom = side > 0 ? WSpace.sm : restingPreviewBottom;
+        final restingHeight = (bodyH - restingTop - previewBottom).clamp(
           160.0,
           bodyH,
         );
@@ -1506,7 +1512,9 @@ class _IndividualViewState extends State<_IndividualView>
           0.66,
           0.92,
         );
-        final liftY = (restingTop - 8.0).clamp(0.0, 48.0);
+        // Beside the dock, the preview does not need to make room for it.
+        final liftY = side > 0 ? 0.0 : (restingTop - 8.0).clamp(0.0, 48.0);
+        final liftScale = side > 0 ? 1.0 : hoverScale;
 
         return Stack(
           fit: StackFit.expand,
@@ -1515,7 +1523,7 @@ class _IndividualViewState extends State<_IndividualView>
             // 1. Stationary Top Thumbnail Filmstrip
             Positioned(
               left: 0,
-              right: 0,
+              right: side,
               top: 0,
               height: 52,
               child: _Filmstrip(
@@ -1531,7 +1539,9 @@ class _IndividualViewState extends State<_IndividualView>
 
             // 2. Stationary 4-Button Action Row (behind scrim while hovered)
             Positioned(
-              left: WSpace.gutter,
+              left: side > 0
+                  ? constraints.maxWidth - side + WSpace.gutter
+                  : WSpace.gutter,
               right: WSpace.gutter,
               bottom: actionRowBottom,
               height: 64,
@@ -1564,15 +1574,15 @@ class _IndividualViewState extends State<_IndividualView>
             Positioned(
               key: const ValueKey('preview_hover_layer'),
               left: WSpace.gutter,
-              right: WSpace.gutter,
+              right: side + WSpace.gutter,
               top: restingTop,
-              bottom: restingPreviewBottom,
+              bottom: previewBottom,
               child: AnimatedBuilder(
                 animation: _hoverAnim,
                 builder: (context, child) {
                   final t = _hoverAnim.value;
                   final dy = reduced ? 0.0 : -liftY * t;
-                  final sc = reduced ? 1.0 : lerpDouble(1.0, hoverScale, t)!;
+                  final sc = reduced ? 1.0 : lerpDouble(1.0, liftScale, t)!;
                   return Transform.translate(
                     offset: Offset(0, dy),
                     child: Transform.scale(
@@ -1709,7 +1719,9 @@ class _IndividualViewState extends State<_IndividualView>
 
             // 5. Stationary 4-Button Action Row (in front of resting preview edge)
             Positioned(
-              left: WSpace.gutter,
+              left: side > 0
+                  ? constraints.maxWidth - side + WSpace.gutter
+                  : WSpace.gutter,
               right: WSpace.gutter,
               bottom: actionRowBottom,
               height: 64,
@@ -1724,7 +1736,7 @@ class _IndividualViewState extends State<_IndividualView>
 
             // 6. Anchored Quick Move Dock (smooth AnimatedSize expand/retract)
             Positioned(
-              left: 0,
+              left: side > 0 ? constraints.maxWidth - side : 0,
               right: 0,
               bottom: 0,
               child: _QuickMoveDock(
@@ -2370,28 +2382,33 @@ class _QuickMoveDock extends StatelessWidget {
             if (!proceedInTopBar)
               Row(
                 children: [
-                  WPressable(
-                    borderRadius: WRadius.smAll,
-                    onTap: onToggleExpand,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: WSpace.xs,
-                        vertical: WSpace.xxs,
-                      ),
-                      child: Text(
-                        expanded
-                            ? 'Collapse'
-                            : activePreset == null
-                            ? 'Quick Move'
-                            : pinned.isEmpty
-                            ? activePreset!.name
-                            : overflow.isEmpty
-                            ? activePreset!.name
-                            : '${activePreset!.name} (+${overflow.length})',
-                        style: WType.caption.copyWith(color: c.inkMuted),
+                  Flexible(
+                    child: WPressable(
+                      borderRadius: WRadius.smAll,
+                      onTap: onToggleExpand,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: WSpace.xs,
+                          vertical: WSpace.xxs,
+                        ),
+                        child: Text(
+                          expanded
+                              ? 'Collapse'
+                              : activePreset == null
+                              ? 'Quick Move'
+                              : pinned.isEmpty
+                              ? activePreset!.name
+                              : overflow.isEmpty
+                              ? activePreset!.name
+                              : '${activePreset!.name} (+${overflow.length})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: WType.caption.copyWith(color: c.inkMuted),
+                        ),
                       ),
                     ),
                   ),
+                  const SizedBox(width: WSpace.xs),
                   const Spacer(),
                   _ProceedPill(
                     pendingCount: pendingCount,
@@ -2555,6 +2572,9 @@ class _DockButton extends StatelessWidget {
                       const SizedBox(height: 3),
                       Text(
                         label,
+                        // The row of buttons has a fixed height.
+                        textScaler: MediaQuery.textScalerOf(context)
+                            .clamp(maxScaleFactor: 1.5),
                         style: WType.caption.copyWith(
                           height: 1.0,
                           color: labelColor ?? c.inkMuted,
