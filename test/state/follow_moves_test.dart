@@ -399,4 +399,31 @@ void main() {
     expect(items.first.decision, DecisionType.move);
     expect(items.first.destinationLabel, 'Sorted');
   });
+
+  test('a moved file opens from its new place and can be discarded', () async {
+    final other = await appState.createSession(
+      title: 'Other',
+      subtitle: '',
+      files: [files[0], files[1]],
+    );
+    final dest = await sorted();
+    await applyAll(await moving(files[0], dest));
+    final now = p.join(dest.path, files[0].name);
+    var item = (await db.loadSession(other.id))!.items.first;
+    expect(item.canMarkAgain, isTrue);
+    expect(item.file.uri, now);
+    expect(item.movedAt, isNull, reason: 'it has no mark to ask about');
+
+    final session = await appState.sessionEngine
+        .updatePendingDecisionFromFinalReview(
+          session: (await db.loadSession(other.id))!,
+          itemId: item.itemId,
+          newDecision: DecisionType.discard,
+        );
+    // Undo puts back where it was moved to.
+    await appState.sessionEngine.undo(session);
+    item = (await db.loadSession(other.id))!.items.first;
+    expect(item.applied, isTrue);
+    expect(item.destinationLabel, 'Sorted');
+  });
 }

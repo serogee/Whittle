@@ -57,16 +57,17 @@ class SessionEngine {
 
   /// Gallery View tap cycle:
   /// Unmarked -> Discard -> Keep -> Unmarked.
-  /// Tapping a pending Move tile replaces Move with Discard.
+  /// Tapping a pending Move tile replaces Move with Discard. A kept or moved
+  /// file goes to Discard and back.
   Future<CleanupSession> cycleGalleryItem(
     CleanupSession session,
     int itemIndex,
   ) async {
     final item = session.items[itemIndex];
-    if (item.applied) return session;
+    if (item.applied && !item.canMarkAgain) return session;
 
     final DecisionType next;
-    switch (item.decision) {
+    switch (item.applied ? DecisionType.unmarked : item.decision) {
       case DecisionType.unmarked:
         next = DecisionType.discard;
       case DecisionType.discard:
@@ -101,8 +102,8 @@ class SessionEngine {
     final item = session.items[itemIndex];
     final reachedEnd = itemIndex >= session.items.length - 1;
     final nextPos = reachedEnd ? itemIndex : itemIndex + 1;
-    // Already carried out on disk: there is nothing left to decide.
-    if (item.applied) {
+    // Already deleted: there is nothing left to decide.
+    if (item.applied && !item.canMarkAgain) {
       return (
         session: await setCurrentIndex(session, nextPos),
         reachedEnd: reachedEnd,
@@ -145,7 +146,7 @@ class SessionEngine {
     final idx = session.items.indexWhere((i) => i.itemId == itemId);
     if (idx < 0) return session;
     final item = session.items[idx];
-    if (item.applied) return session;
+    if (item.applied && !item.canMarkAgain) return session;
 
     await _db.recordDecisionAtomic(
       sessionId: session.id,

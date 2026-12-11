@@ -42,6 +42,7 @@ class ReviewScreen extends StatefulWidget {
     this.idleTimeout = const Duration(minutes: 2),
     this.setAside,
     this.startAt,
+    this.onUntouched,
   });
 
   final String sessionId;
@@ -59,6 +60,10 @@ class ReviewScreen extends StatefulWidget {
 
   /// The item to open on, instead of the first file left.
   final String? startAt;
+
+  /// The review was left without doing anything, and its cleanup is removed.
+  /// Only for files picked by hand, which can be given back here.
+  final VoidCallback? onUntouched;
 
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
@@ -101,10 +106,16 @@ class _ReviewScreenState extends State<ReviewScreen>
     final state = _state;
     final controller = _controller;
     if (state == null || controller == null) return;
+    final onUntouched = widget.onUntouched;
     unawaited(() async {
       await controller.saved;
       try {
-        await state.leftCleanup(widget.sessionId, fromReview: true);
+        final untouched = await state.leftCleanup(
+          widget.sessionId,
+          fromReview: true,
+          picked: onUntouched != null,
+        );
+        if (untouched) onUntouched?.call();
       } catch (_) {
         // The app is closing. The next start does this.
       }
@@ -364,7 +375,7 @@ class _ReviewScreenState extends State<ReviewScreen>
                     proceedInTopBar: state.settings.proceedInTopBar,
                     onProceed: _openFinalReview,
                   ),
-                  if (!inIndividual) ...[
+                  if (!inIndividual && controller.length > 0) ...[
                     _RunningTotal(controller: controller),
                     _LeftLine(controller: controller),
                   ],
@@ -406,10 +417,11 @@ class _ReviewScreenState extends State<ReviewScreen>
                               key: const ValueKey('grid'),
                               controller: controller,
                               scroll: _gridScroll,
+                              onReview: _openFinalReview,
                             ),
                     ),
                   ),
-                  if (!inIndividual)
+                  if (!inIndividual && controller.length > 0)
                     _GridFooter(
                       controller: controller,
                       onReview: _openFinalReview,
@@ -622,7 +634,7 @@ class _RunningTotal extends StatelessWidget {
   }
 }
 
-/// What is left to decide, and the way back to files marked earlier.
+/// What is left to decide, and the way back to files reviewed earlier.
 class _LeftLine extends StatelessWidget {
   const _LeftLine({required this.controller});
 
@@ -656,7 +668,7 @@ class _LeftLine extends StatelessWidget {
           ),
           if (earlier > 0)
             WChip(
-              label: 'Show $earlier marked',
+              label: 'Show $earlier reviewed',
               icon: Symbols.visibility_rounded,
               onTap: controller.showEarlier,
             ),
@@ -669,10 +681,16 @@ class _LeftLine extends StatelessWidget {
 // ---------------------------------------------------------------- Grid
 
 class _GridView extends StatelessWidget {
-  const _GridView({super.key, required this.controller, required this.scroll});
+  const _GridView({
+    super.key,
+    required this.controller,
+    required this.scroll,
+    required this.onReview,
+  });
 
   final ReviewController controller;
   final ScrollController scroll;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
@@ -680,7 +698,7 @@ class _GridView extends StatelessWidget {
     final items = controller.session!.items;
     final cols = state.settings.galleryDensity.columns;
     if (items.isEmpty) {
-      return _NothingLeft(controller: controller);
+      return _NothingLeft(controller: controller, onReview: onReview);
     }
     return GridView.builder(
       controller: scroll,
@@ -710,22 +728,57 @@ class _GridView extends StatelessWidget {
   }
 }
 
-/// Every file is applied, skipped or left out, so there is nothing to show.
+/// No file here needs a choice: what can be done now, and the way back to the
+/// files reviewed earlier.
 class _NothingLeft extends StatelessWidget {
-  const _NothingLeft({required this.controller});
+  const _NothingLeft({required this.controller, required this.onReview});
 
   final ReviewController controller;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
     final setAside = controller.setAside.length;
-    return WEmptyState(
-      message: controller.totalCount == 0
-          ? 'Nothing left to review here.'
-          : setAside == 0
-          ? 'Everything here is already applied.'
-          : 'Nothing else to review. $setAside skipped '
-                '${setAside == 1 ? 'file' : 'files'} will be here next time.',
+    final reviewed = controller.earlierCount;
+    final message = controller.totalCount == 0
+        ? 'Nothing left to review here.'
+        : setAside > 0
+        ? 'Nothing else to review. $setAside skipped '
+              '${setAside == 1 ? 'file' : 'files'} will be here next time.'
+        : controller.markedCount > 0
+        ? 'Everything is marked'
+        : 'Everything here is already applied.';
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(
+          horizontal: WSpace.xl,
+          vertical: WSpace.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                textAlign: TextAlign.center,
+                style: WType.body.copyWith(color: WColors.of(context).ink),
+              ),
+            ),
+            if (controller.markedCount > 0) ...[
+              const SizedBox(height: WSpace.lg),
+              WButton.primary(label: 'Check and apply', onPressed: onReview),
+            ],
+            if (reviewed > 0) ...[
+              const SizedBox(height: WSpace.xs),
+              WButton.text(
+                label: 'Show $reviewed reviewed',
+                onPressed: controller.showEarlier,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -759,24 +812,31 @@ class _Tile extends StatelessWidget {
         !item.applied && item.executionStatus == ExecutionStatus.unavailable;
     final dur = WMotion.duration(context, WDurations.state);
     final visual = _isVisual(item.file);
+    final done = !item.applied || decision == null
+        ? null
+        : decision == WDecision.move && item.destinationLabel != null
+        ? 'Moved to ${item.destinationLabel}'
+        : wAppliedLabel(decision);
     final label = [
       item.file.name,
       formatBytes(item.file.sizeBytes),
-      if (decision != null) wDecisionLabel(decision),
+      if (done != null)
+        done
+      else if (decision != null)
+        wDecisionLabel(decision),
       if (unavailable) 'unavailable',
-      if (item.applied) 'done',
     ].join(', ');
 
     return Semantics(
       button: true,
       label: label,
       hint: 'Tap to change the mark. Hold to open.',
-      onTap: (item.applied || unavailable) ? null : onTap,
+      onTap: unavailable ? null : onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
       child: WPressable(
         borderRadius: WRadius.mdAll,
-        onTap: (item.applied || unavailable) ? null : onTap,
+        onTap: unavailable ? null : onTap,
         onLongPress: onLongPress,
         child: AnimatedContainer(
           duration: dur,
@@ -818,7 +878,7 @@ class _Tile extends StatelessWidget {
                   bottom: 6,
                   child: _SizePill(bytes: item.file.sizeBytes),
                 ),
-              if (decision != null && !unavailable)
+              if (decision != null && done == null && !unavailable)
                 Positioned(
                   top: 6,
                   right: 6,
@@ -838,11 +898,15 @@ class _Tile extends StatelessWidget {
                     onColor: c.warning,
                   ),
                 )
-              else if (item.applied)
+              else if (done != null)
                 Positioned(
                   top: 6,
                   left: 6,
-                  child: _Pill(text: 'Done', color: c.ink, onColor: c.onInk),
+                  right: 6,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: _Pill(text: done, color: c.ink, onColor: c.onInk),
+                  ),
                 ),
             ],
           ),
@@ -911,6 +975,8 @@ class _Pill extends StatelessWidget {
       decoration: BoxDecoration(color: color, borderRadius: WRadius.smAll),
       child: Text(
         text,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
         style: WType.figures(WType.caption).copyWith(color: onColor),
       ),
     );
@@ -1329,7 +1395,7 @@ class _IndividualViewState extends State<_IndividualView>
     final state = WhittleScope.of(context);
     final item = c.currentItem;
     if (item == null) {
-      return _NothingLeft(controller: c);
+      return _NothingLeft(controller: c, onReview: widget.onProceed);
     }
     _syncFilmstrip(c.currentIndex);
     _prefetchNeighbors(c.currentIndex, state.gateway);
@@ -1715,7 +1781,7 @@ class _Filmstrip extends StatelessWidget {
   final ScrollController scrollController;
   final ValueChanged<int> onSelect;
 
-  /// Files marked before this visit. The strip starts with the way to them.
+  /// Files reviewed before this visit. The strip starts with the way to them.
   final int earlierCount;
   final VoidCallback onShowEarlier;
 
@@ -1822,7 +1888,7 @@ class _EarlierButton extends StatelessWidget {
     final c = WColors.of(context);
     return Semantics(
       button: true,
-      label: 'Show $count marked',
+      label: 'Show $count reviewed',
       excludeSemantics: true,
       onTap: onTap,
       child: WPressable(
@@ -2032,6 +2098,7 @@ class _PreviewStage extends StatelessWidget {
               child: WDecisionBadge(
                 decision: decision,
                 destination: item.destinationLabel,
+                applied: item.applied,
               ),
             ),
         ],

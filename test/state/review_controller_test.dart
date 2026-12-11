@@ -295,6 +295,78 @@ void main() {
       expect(controller.currentItem!.itemId, ids[3]);
     });
 
+    /// The first two files are kept for good.
+    Future<List<String>> keepFirstTwo() async {
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.keep);
+      await controller.decide(DecisionType.keep);
+      final ids = await applyFirstTwo();
+      await controller.reload();
+      return ids;
+    }
+
+    Future<SessionItem> first() async => (await db.loadSession('s'))!.items[0];
+
+    test('kept files can be shown again and changed', () async {
+      final ids = await keepFirstTwo();
+      expect(controller.length, 4);
+      expect(controller.earlierCount, 2);
+      await controller.showEarlier();
+      expect(controller.session!.items.map((i) => i.itemId), ids);
+      expect(controller.session!.items[0].canMarkAgain, isTrue);
+
+      // A new mark waits to be applied. Without it the file is still kept.
+      await controller.cycle(0);
+      expect((await first()).decision, DecisionType.discard);
+      expect((await first()).applied, isFalse);
+      expect(controller.markedCount, 1);
+      expect(controller.decidedCount, 2);
+      await controller.cycle(0);
+      expect((await first()).decision, DecisionType.keep);
+      expect((await first()).applied, isTrue);
+      expect(controller.markedCount, 0);
+
+      await controller.undo();
+      expect((await first()).decision, DecisionType.discard);
+      await controller.undo();
+      expect((await first()).applied, isTrue);
+      expect(controller.length, 6, reason: 'it stays in view');
+    });
+
+    test('a Keep or Skip does nothing to a kept file', () async {
+      await keepFirstTwo();
+      await controller.showEarlier();
+      await controller.openCardsAt(0);
+      final undos = controller.session!.activeUndoCount;
+      await controller.decide(DecisionType.keep);
+      expect(controller.currentIndex, 1);
+      await controller.decide(DecisionType.unmarked);
+      expect(controller.currentIndex, 2);
+      expect(controller.session!.activeUndoCount, undos);
+      expect((await first()).applied, isTrue);
+      expect((await first()).skipped, isFalse);
+
+      // Skipping a new mark takes it back too.
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.discard);
+      await controller.openCardsAt(0);
+      await controller.decide(DecisionType.unmarked);
+      expect((await first()).applied, isTrue);
+      expect((await first()).skipped, isFalse);
+    });
+
+    test('kept files that are gone are not shown', () async {
+      final ids = await keepFirstTwo();
+      gateway.missing.add(controller.session!.items[0].file.name);
+      final kept = (await db.loadSession('s'))!.items[0].file.name;
+      gateway.missing.add(kept);
+      await controller.dropMissing();
+      expect(controller.earlierCount, 1);
+      expect(controller.totalCount, 5, reason: 'the kept one still counts');
+      await controller.showEarlier();
+      expect(controller.session!.items.first.itemId, ids[1]);
+    });
+
     test('files set aside are hidden for this visit only', () async {
       await controller.openCardsAt(1);
       await controller.decide(DecisionType.discard);

@@ -821,7 +821,11 @@ class _FilesScreenState extends State<FilesScreen>
     if (!context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ReviewScreen(sessionId: session.id),
+        builder: (_) => ReviewScreen(
+          sessionId: session.id,
+          // The results are still listed.
+          onUntouched: () {},
+        ),
       ),
     );
     state.restoreTabById(tab.id);
@@ -1111,9 +1115,14 @@ class _FilesScreenState extends State<FilesScreen>
       sourceLabel: 'Files browser',
     );
     if (!context.mounted) return;
+    final folder = tab.currentUri;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ReviewScreen(sessionId: session.id),
+        builder: (_) => ReviewScreen(
+          sessionId: session.id,
+          onUntouched: () =>
+              state.selectInTab(tab.id, folder, [for (final f in files) f.uri]),
+        ),
       ),
     );
     await _returnTo(state, tab);

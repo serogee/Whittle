@@ -445,6 +445,11 @@ class SessionItem {
   bool get markedElsewhere =>
       hasPendingDecision && markSessionId != null && markSessionId != sessionId;
 
+  /// Kept or moved, so the file is still there and can get a new mark.
+  bool get canMarkAgain =>
+      applied &&
+      (decision == DecisionType.keep || decision == DecisionType.move);
+
   /// Applied or marked, so nothing is left to choose.
   bool get isDecided => applied || decision != DecisionType.unmarked;
 
@@ -542,6 +547,7 @@ class CleanupSession {
     this.recursive = false,
     this.sourceKind,
     this.sourceLabel,
+    this.sourceKey,
     this.activeReviewMs = 0,
     this.appliedReviewMs = 0,
     this.completedCounted = false,
@@ -559,6 +565,9 @@ class CleanupSession {
   final bool recursive;
   final String? sourceKind;
   final String? sourceLabel;
+
+  /// See [SessionSummary.sourceKey].
+  final String? sourceKey;
   final int activeReviewMs;
   final int appliedReviewMs;
   final bool completedCounted;
@@ -577,6 +586,9 @@ class CleanupSession {
 
   int get pendingCount =>
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
+
+  /// Files that were not marked, skipped or applied.
+  int get unseenCount => items.where((i) => !i.isDecided && !i.skipped).length;
 
   int get decidedCount => items.where((i) => i.isDecided).length;
 
@@ -635,6 +647,7 @@ class CleanupSession {
       recursive: recursive ?? this.recursive,
       sourceKind: sourceKind ?? this.sourceKind,
       sourceLabel: sourceLabel ?? this.sourceLabel,
+      sourceKey: sourceKey,
       activeReviewMs: activeReviewMs ?? this.activeReviewMs,
       appliedReviewMs: appliedReviewMs ?? this.appliedReviewMs,
       completedCounted: completedCounted ?? this.completedCounted,
@@ -717,16 +730,32 @@ class SessionSummary {
   int get percent => percentOf(reviewedCount, totalCount);
   bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
 
-  /// "In progress, 40%"
-  String get statusLabel =>
-      isComplete ? 'Ready to check' : 'In progress, $percent%';
+  /// "Ready to check" once every file is marked, unless changes did not go
+  /// through.
+  String get completeLabel => _problems ?? 'Ready to check';
 
-  /// "In progress, 49 of 50", so a cleanup of some files is not taken for one
+  String? get _problems => issueCount == 0
+      ? null
+      : '${formatCount(issueCount)} ${issueCount == 1 ? 'needs' : 'need'} '
+            'a look';
+
+  /// What still needs attention: "2 skipped", "3 need a look".
+  List<String> get remarks => [
+    if (skippedCount > 0) '${formatCount(skippedCount)} skipped',
+    ?_problems,
+  ];
+
+  /// "In progress, 40%", or "95%, 2 skipped"
+  String get statusLabel => _status('$percent%');
+
+  /// The same with "49 of 50", so a cleanup of some files is not taken for one
   /// of the whole group.
-  String get _coverage => isComplete
-      ? 'Ready to check'
-      : 'In progress, ${formatCount(reviewedCount)} of '
-            '${formatCount(totalCount)}';
+  String get _coverage =>
+      _status('${formatCount(reviewedCount)} of ${formatCount(totalCount)}');
+
+  String _status(String soFar) => isComplete
+      ? completeLabel
+      : [if (remarks.isEmpty) 'In progress', soFar, ...remarks].join(', ');
 
   /// One line for all unfinished cleanups of a group or suggestion.
   static String? statusOf(List<SessionSummary> sessions) =>

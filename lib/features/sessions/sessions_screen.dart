@@ -137,7 +137,12 @@ class _SessionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = summary;
     final detail = [
-      s.isComplete ? 'Ready to check' : '${s.reviewedCount} of ${s.totalCount}',
+      if (s.isComplete)
+        s.completeLabel
+      else ...[
+        '${s.reviewedCount} of ${s.totalCount}',
+        ...s.remarks,
+      ],
       formatShortDate(s.updatedAt),
     ].join(', ');
     return WListRow(
