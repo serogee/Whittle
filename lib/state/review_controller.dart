@@ -36,9 +36,13 @@ class ReviewController extends ChangeNotifier {
   /// next time the session is opened they are back.
   final Set<String> setAside;
 
-  /// Files marked before this visit. They stay out of the way until the user
-  /// asks for them with [showEarlier]; Final Review always lists them.
+  /// Files marked, kept or moved before this visit. They stay out of the way
+  /// until the user asks for them with [showEarlier]. Final Review always
+  /// lists the marked ones.
   final Set<String> _earlier = {};
+
+  /// Kept and moved files that are gone since, so there is nothing to show.
+  final Set<String> _gone = {};
 
   /// Files were marked, skipped or removed here.
   bool changed = false;
@@ -46,21 +50,22 @@ class ReviewController extends ChangeNotifier {
   /// Every file of the session, which the totals count.
   CleanupSession? _all;
 
-  /// The session as the review shows it: without files whose change was
-  /// already applied, so a finished file never comes back for another
-  /// decision, and without the ones in [setAside] or marked earlier.
+  /// The session as the review shows it: without deleted files, and without
+  /// the ones in [setAside] or reviewed earlier.
   CleanupSession? get session => _session;
   CleanupSession? _session;
 
   void _show(CleanupSession all) {
     _all = all;
+    bool canShow(SessionItem i) =>
+        !i.applied || (i.canMarkAgain && !_gone.contains(i.itemId));
     // A file that lost its mark needs a choice again, so it shows up again.
     _earlier.retainAll({
       for (final i in all.items)
-        if (i.hasPendingDecision) i.itemId,
+        if (i.isDecided && canShow(i)) i.itemId,
     });
     bool visible(SessionItem i) =>
-        !i.applied &&
+        canShow(i) &&
         !setAside.contains(i.itemId) &&
         !_earlier.contains(i.itemId);
     var items = all.items.where(visible).toList();
@@ -109,7 +114,7 @@ class ReviewController extends ChangeNotifier {
   int get discardBytes => _all?.pendingDiscardBytes ?? 0;
   int get markedCount => _all?.pendingCount ?? 0;
 
-  /// Files marked before this visit that are hidden now.
+  /// Files reviewed before this visit that are hidden now.
   int get earlierCount => _earlier.length;
 
   List<SessionItem> get unavailableItems =>
@@ -130,7 +135,7 @@ class ReviewController extends ChangeNotifier {
       loaded = await engine.reconcileOnResume(loaded);
       _earlier.addAll([
         for (final i in loaded.items)
-          if (i.hasPendingDecision) i.itemId,
+          if (i.isDecided) i.itemId,
       ]);
       _show(loaded);
       currentIndex = _firstToReview;
@@ -157,7 +162,7 @@ class ReviewController extends ChangeNotifier {
     return skipped < 0 ? 0 : skipped;
   }
 
-  /// Brings back the files marked before this visit, staying on the same file.
+  /// Shows the files reviewed before this visit, staying on the same file.
   Future<void> showEarlier() => _run(() async {
     final all = _all;
     if (all == null) return;
@@ -174,8 +179,16 @@ class ReviewController extends ChangeNotifier {
   /// [goTo].
   Future<void> reload({String? goTo}) => _run(() async {
     final before = length;
+    final applied = {
+      for (final i in _all?.items ?? const <SessionItem>[])
+        if (i.applied) i.itemId,
+    };
     final loaded = await db.loadSession(sessionId);
     if (loaded == null) return;
+    _earlier.addAll([
+      for (final i in loaded.items)
+        if (i.applied && !applied.contains(i.itemId)) i.itemId,
+    ]);
     _show(loaded);
     if (length == 0) {
       currentIndex = 0;
@@ -203,9 +216,7 @@ class ReviewController extends ChangeNotifier {
   /// Grid tap: Unmarked → Discard → Keep → Unmarked.
   Future<void> cycle(int index) => _run(() async {
     final s = session;
-    if (s == null || index >= s.items.length || s.items[index].applied) {
-      return;
-    }
+    if (s == null || index >= s.items.length) return;
     _show(await engine.cycleGalleryItem(s, index));
     changed = true;
     focusIndex = index;
@@ -282,8 +293,8 @@ class ReviewController extends ChangeNotifier {
     return note;
   }
 
-  /// Files that another cleanup marked or applied need no choice here. Marked
-  /// ones wait with the ones marked earlier.
+  /// Files that another cleanup marked or applied need no choice here, so they
+  /// wait with the ones reviewed earlier.
   void _noteElsewhere(CleanupSession now) {
     final open = {
       for (final i in _all?.items ?? const <SessionItem>[])
@@ -294,10 +305,7 @@ class ReviewController extends ChangeNotifier {
         if (i.isDecided && open.contains(i.itemId)) i,
     ];
     if (done.isEmpty) return;
-    _earlier.addAll([
-      for (final i in done)
-        if (i.markedElsewhere) i.itemId,
-    ]);
+    _earlier.addAll([for (final i in done) i.itemId]);
     final titles = {
       for (final i in done) i.markedElsewhere ? i.markedIn : null,
     };
@@ -312,15 +320,16 @@ class ReviewController extends ChangeNotifier {
   Future<void>? _checking;
 
   /// Drops files that were deleted outside Whittle, a few at a time while the
-  /// review is in use. Marked files stay and say what happened. Asking again
-  /// while a check runs does nothing.
+  /// review is in use. Marked files stay and say what happened. Kept and moved
+  /// ones still count, but are not shown. Asking again while a check runs does
+  /// nothing.
   Future<void> dropMissing() =>
       _checking ??= _dropMissing().whenComplete(() => _checking = null);
 
   Future<void> _dropMissing() async {
     final files = [
       for (final i in _all?.items ?? const <SessionItem>[])
-        if (!i.isDecided) i.file,
+        if (!i.isDecided || i.canMarkAgain) i.file,
     ];
     for (var i = 0; i < files.length && !_disposed; i += _missingBatch) {
       final Set<String> missing;
@@ -336,11 +345,18 @@ class ReviewController extends ChangeNotifier {
         final all = _all!;
         final gone = [
           for (final i in all.items)
-            if (!i.isDecided && missing.contains(i.file.uri)) i.itemId,
+            if (missing.contains(i.file.uri)) i,
         ];
-        if (gone.isEmpty) return;
-        _showInPlace(await engine.removeItems(all, gone));
-        changed = true;
+        _gone.addAll([
+          for (final i in gone)
+            if (i.canMarkAgain) i.itemId,
+        ]);
+        final open = [
+          for (final i in gone)
+            if (!i.isDecided) i.itemId,
+        ];
+        _showInPlace(open.isEmpty ? all : await engine.removeItems(all, open));
+        if (open.isNotEmpty) changed = true;
       });
     }
   }

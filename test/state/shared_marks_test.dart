@@ -344,6 +344,43 @@ void main() {
     expect(await File(files[1].uri).exists(), isTrue);
   });
 
+  test('a kept file can be marked again in every cleanup', () async {
+    await mark(a, 1, keep);
+    await applyAll(a);
+    expect((await stored(b)).items.first.canMarkAgain, isTrue);
+
+    await mark(a, 1, discard);
+    for (final (s, i) in [(a, 1), (b, 0)]) {
+      final item = (await stored(s)).items[i];
+      expect(item.applied, isFalse);
+      expect(item.decision, discard);
+    }
+    // Taking it back in the other one keeps it in both.
+    await mark(b, 0, unmarked);
+    for (final (s, i) in [(a, 1), (b, 0)]) {
+      final item = (await stored(s)).items[i];
+      expect(item.applied, isTrue);
+      expect(item.decision, keep);
+    }
+
+    await mark(b, 0, discard);
+    await applyAll(b);
+    expect(await File(files[1].uri).exists(), isFalse);
+    final gone = (await stored(a)).items[1];
+    expect(gone.wasAlreadyDeleted, isTrue);
+    expect(gone.canMarkAgain, isFalse);
+  });
+
+  test('ending a cleanup leaves its kept files kept', () async {
+    await mark(a, 1, keep);
+    await applyAll(a);
+    await mark(a, 1, discard);
+    await appState.finishSession(a.id);
+    final item = (await stored(b)).items.first;
+    expect(item.applied, isTrue);
+    expect(item.decision, keep);
+  });
+
   test('an open review says what was applied elsewhere', () async {
     final review = ReviewController(sessionId: b.id, db: db, engine: engine);
     addTearDown(review.dispose);

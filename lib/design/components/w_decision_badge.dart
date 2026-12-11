@@ -18,6 +18,13 @@ String wDecisionLabel(WDecision d) => switch (d) {
   WDecision.move => 'Move',
 };
 
+/// The same once it is done.
+String wAppliedLabel(WDecision d) => switch (d) {
+  WDecision.discard => 'Discarded',
+  WDecision.keep => 'Kept',
+  WDecision.move => 'Moved',
+};
+
 /// The signature mark: a decision as a tinted tag with its icon and word.
 ///
 /// Move carries its destination: "Move to Screenshots". [compact] drops the
@@ -31,6 +38,7 @@ class WDecisionBadge extends StatelessWidget {
     required this.decision,
     this.destination,
     this.compact = false,
+    this.applied = false,
   });
 
   final WDecision decision;
@@ -39,19 +47,22 @@ class WDecisionBadge extends StatelessWidget {
   final String? destination;
   final bool compact;
 
+  /// Says what was done instead of what will be.
+  final bool applied;
+
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final reduced = WMotion.reduced(context);
     final fg = c.decision(decision);
     final bg = c.decisionTint(decision);
-    final word = wDecisionLabel(decision);
+    final word = applied ? wAppliedLabel(decision) : wDecisionLabel(decision);
     final hasDestination =
         decision == WDecision.move && (destination?.isNotEmpty ?? false);
     final spoken = hasDestination ? '$word to $destination' : word;
 
     final badge = Container(
-      key: ValueKey('$decision$destination$compact'),
+      key: ValueKey('$decision$destination$compact$applied'),
       height: 28,
       constraints: compact ? const BoxConstraints(minWidth: 28) : null,
       padding: EdgeInsets.symmetric(horizontal: compact ? 5 : WSpace.xs),

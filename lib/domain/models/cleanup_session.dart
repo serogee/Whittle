@@ -445,6 +445,11 @@ class SessionItem {
   bool get markedElsewhere =>
       hasPendingDecision && markSessionId != null && markSessionId != sessionId;
 
+  /// Kept or moved, so the file is still there and can get a new mark.
+  bool get canMarkAgain =>
+      applied &&
+      (decision == DecisionType.keep || decision == DecisionType.move);
+
   /// Applied or marked, so nothing is left to choose.
   bool get isDecided => applied || decision != DecisionType.unmarked;
 

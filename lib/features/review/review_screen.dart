@@ -622,7 +622,7 @@ class _RunningTotal extends StatelessWidget {
   }
 }
 
-/// What is left to decide, and the way back to files marked earlier.
+/// What is left to decide, and the way back to files reviewed earlier.
 class _LeftLine extends StatelessWidget {
   const _LeftLine({required this.controller});
 
@@ -656,7 +656,7 @@ class _LeftLine extends StatelessWidget {
           ),
           if (earlier > 0)
             WChip(
-              label: 'Show $earlier marked',
+              label: 'Show $earlier reviewed',
               icon: Symbols.visibility_rounded,
               onTap: controller.showEarlier,
             ),
@@ -759,24 +759,31 @@ class _Tile extends StatelessWidget {
         !item.applied && item.executionStatus == ExecutionStatus.unavailable;
     final dur = WMotion.duration(context, WDurations.state);
     final visual = _isVisual(item.file);
+    final done = !item.applied || decision == null
+        ? null
+        : decision == WDecision.move && item.destinationLabel != null
+        ? 'Moved to ${item.destinationLabel}'
+        : wAppliedLabel(decision);
     final label = [
       item.file.name,
       formatBytes(item.file.sizeBytes),
-      if (decision != null) wDecisionLabel(decision),
+      if (done != null)
+        done
+      else if (decision != null)
+        wDecisionLabel(decision),
       if (unavailable) 'unavailable',
-      if (item.applied) 'done',
     ].join(', ');
 
     return Semantics(
       button: true,
       label: label,
       hint: 'Tap to change the mark. Hold to open.',
-      onTap: (item.applied || unavailable) ? null : onTap,
+      onTap: unavailable ? null : onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
       child: WPressable(
         borderRadius: WRadius.mdAll,
-        onTap: (item.applied || unavailable) ? null : onTap,
+        onTap: unavailable ? null : onTap,
         onLongPress: onLongPress,
         child: AnimatedContainer(
           duration: dur,
@@ -818,7 +825,7 @@ class _Tile extends StatelessWidget {
                   bottom: 6,
                   child: _SizePill(bytes: item.file.sizeBytes),
                 ),
-              if (decision != null && !unavailable)
+              if (decision != null && done == null && !unavailable)
                 Positioned(
                   top: 6,
                   right: 6,
@@ -838,11 +845,15 @@ class _Tile extends StatelessWidget {
                     onColor: c.warning,
                   ),
                 )
-              else if (item.applied)
+              else if (done != null)
                 Positioned(
                   top: 6,
                   left: 6,
-                  child: _Pill(text: 'Done', color: c.ink, onColor: c.onInk),
+                  right: 6,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: _Pill(text: done, color: c.ink, onColor: c.onInk),
+                  ),
                 ),
             ],
           ),
@@ -911,6 +922,8 @@ class _Pill extends StatelessWidget {
       decoration: BoxDecoration(color: color, borderRadius: WRadius.smAll),
       child: Text(
         text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: WType.figures(WType.caption).copyWith(color: onColor),
       ),
     );
@@ -1715,7 +1728,7 @@ class _Filmstrip extends StatelessWidget {
   final ScrollController scrollController;
   final ValueChanged<int> onSelect;
 
-  /// Files marked before this visit. The strip starts with the way to them.
+  /// Files reviewed before this visit. The strip starts with the way to them.
   final int earlierCount;
   final VoidCallback onShowEarlier;
 
@@ -1822,7 +1835,7 @@ class _EarlierButton extends StatelessWidget {
     final c = WColors.of(context);
     return Semantics(
       button: true,
-      label: 'Show $count marked',
+      label: 'Show $count reviewed',
       excludeSemantics: true,
       onTap: onTap,
       child: WPressable(
@@ -2032,6 +2045,7 @@ class _PreviewStage extends StatelessWidget {
               child: WDecisionBadge(
                 decision: decision,
                 destination: item.destinationLabel,
+                applied: item.applied,
               ),
             ),
         ],

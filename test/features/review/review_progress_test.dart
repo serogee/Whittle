@@ -88,10 +88,10 @@ void main() {
     expect(find.text('6 left, 1 skipped'), findsOneWidget);
     expect(find.text('4 marked'), findsOneWidget);
 
-    await tester.tap(find.text('Show 4 marked'));
+    await tester.tap(find.text('Show 4 reviewed'));
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('Show 4 marked'), findsNothing);
+    expect(find.textContaining('Show 4 reviewed'), findsNothing);
     expect(find.text('4 of 10 (40%)'), findsOneWidget);
     await close(tester);
   });
@@ -104,7 +104,7 @@ void main() {
     expect(find.text('4 of 10 (40%)'), findsOneWidget);
 
     // It starts the strip, before the files on screen.
-    final button = find.bySemanticsLabel('Show 4 marked');
+    final button = find.bySemanticsLabel('Show 4 reviewed');
     expect(
       tester.getTopRight(button).dx,
       lessThan(
@@ -117,6 +117,46 @@ void main() {
     expect(button, findsNothing);
     expect(find.bySemanticsLabel(RegExp('^Item [0-9]+ of 10,')), findsWidgets);
     expect(find.text('4 of 10 (40%)'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('kept and moved files say so when they are shown', (
+    tester,
+  ) async {
+    await start(tester, marked: 3);
+    final id = appState.sessions.single.id;
+    await tester.runAsync(() async {
+      final items = (await db.loadSession(id))!.items;
+      await db.recordDecisionAtomic(
+        sessionId: id,
+        itemId: items[2].itemId,
+        newDecision: DecisionType.move,
+        destinationLabel: 'Sorted',
+        destinationUri: tempDir.path,
+        previousPosition: 0,
+        newPosition: 0,
+      );
+      for (final i in items.take(3)) {
+        await db.updateItemExecution(
+          itemId: i.itemId,
+          status: ExecutionStatus.succeeded,
+          applied: true,
+          retireUndo: true,
+        );
+      }
+    });
+    await open(
+      tester,
+      ReviewScreen(sessionId: id, initialMode: ReviewMode.grid),
+    );
+    expect(find.text('Kept'), findsNothing);
+    await tester.tap(find.text('Show 3 reviewed'));
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Kept'), findsNWidgets(2));
+    expect(find.text('Moved to Sorted'), findsOneWidget);
+    expect(find.text('Nothing marked yet'), findsOneWidget);
     await close(tester);
   });
 

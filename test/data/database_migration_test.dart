@@ -471,6 +471,64 @@ void main() {
     await db.close();
   });
 
+  test('v13 database upgrades to v14 without changes to cleanups', () async {
+    final path = p.join(dir.path, 'whittle_v13.db');
+    final v13 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 13,
+        onCreate: (db, _) => WhittleDatabase.createV13SchemaForTest(db),
+      ),
+    );
+    await v13.insert('sessions', {
+      'id': 's',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    for (final (i, (decision, applied)) in const [
+      ('keep', 1),
+      ('discard', 0),
+    ].indexed) {
+      await v13.insert('session_items', {
+        'item_id': 'i$i',
+        'session_id': 's',
+        'order_index': i,
+        'file_json': jsonEncode({
+          'id': '$i',
+          'uri': '/x/$i.jpg',
+          'name': '$i.jpg',
+          'sizeBytes': 1,
+        }),
+        'uri_key': '/x/$i.jpg',
+        'size_bytes': 1,
+        'decision': decision,
+        'applied': applied,
+      });
+    }
+    await v13.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    var items = (await db.loadSession('s'))!.items;
+    expect([for (final i in items) i.applied], [true, false]);
+    // A file that was kept before can be marked again too.
+    await db.recordDecisionAtomic(
+      sessionId: 's',
+      itemId: 'i0',
+      newDecision: DecisionType.discard,
+      previousPosition: 0,
+      newPosition: 0,
+    );
+    await db.popUndoAtomic('s');
+    items = (await db.loadSession('s'))!.items;
+    expect(items[0].applied, isTrue);
+    expect(items[0].decision, DecisionType.keep);
+    await db.close();
+  });
+
   test('v12 files kept since a cleanup started are done after v13', () async {
     final path = p.join(dir.path, 'whittle_v12_kept.db');
     final v12 = await databaseFactoryFfi.openDatabase(
