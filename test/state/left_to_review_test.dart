@@ -169,6 +169,7 @@ void main() {
     expect(s.sourceKey, 'folder:DCIM/Camera');
     expect(s.sourceFilter, 'Videos');
     expect(s.statusLabel, 'In progress, 0%');
+    expect(SessionSummary.statusOf([s]), 'In progress, 0 of 1');
     expect(SessionSummary.statusOf([s, s]), '2 in progress');
     expect(SessionSummary.statusOf(const []), isNull);
   });
