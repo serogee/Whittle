@@ -244,55 +244,6 @@ void main() {
     });
   });
 
-  group('files another cleanup kept', () {
-    List<String> shown() =>
-        controller.session!.items.map((i) => i.itemId).toList();
-
-    test('are left out, and can be put back for good', () async {
-      final items = controller.session!.items;
-      final ids = shown();
-      final kept = [items[0], items[2]];
-      await db.markFilesAppliedReviewed([for (final i in kept) i.file]);
-
-      await controller.refresh();
-      expect(shown(), [ids[1], ids[3], ids[4], ids[5]]);
-      expect(controller.totalCount, 4);
-      final leftOut = controller.takeLeftOut();
-      expect([for (final i in leftOut) i.itemId], [ids[0], ids[2]]);
-      expect(controller.takeLeftOut(), isEmpty, reason: 'it tells once');
-
-      await controller.putBack(leftOut);
-      expect(shown(), ids);
-      await controller.refresh();
-      expect(shown(), ids);
-      expect(controller.takeLeftOut(), isEmpty);
-    });
-
-    test('stay when they are marked here', () async {
-      await controller.cycle(0);
-      await db.markFilesAppliedReviewed([controller.session!.items[0].file]);
-      await controller.refresh();
-      expect(controller.totalCount, 6);
-      expect(controller.takeLeftOut(), isEmpty);
-    });
-
-    test('stay when they were kept before this cleanup', () async {
-      final files = [for (final i in controller.session!.items) i.file];
-      await db.markFilesAppliedReviewed(files);
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      await db.createSession(id: 'r', title: '', subtitle: '', files: files);
-      final again = ReviewController(
-        sessionId: 'r',
-        db: db,
-        engine: controller.engine,
-      );
-      addTearDown(again.dispose);
-      await again.load();
-      expect(again.totalCount, 6);
-      expect(again.takeLeftOut(), isEmpty);
-    });
-  });
-
   group('files already applied', () {
     Future<List<String>> applyFirstTwo() async {
       final ids = controller.session!.items.map((i) => i.itemId).toList();

@@ -471,6 +471,68 @@ void main() {
     await db.close();
   });
 
+  test('v12 files kept since a cleanup started are done after v13', () async {
+    final path = p.join(dir.path, 'whittle_v12_kept.db');
+    final v12 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 12,
+        onCreate: (db, _) => WhittleDatabase.createV12SchemaForTest(db),
+      ),
+    );
+    await v12.insert('sessions', {
+      'id': 's',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 5000,
+      'updated_at': 5000,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    for (final (i, (name, modified, at, added)) in const [
+      ('kept', 1000, 6000, null),
+      ('keptBefore', 1000, 4000, null),
+      ('editedAfter', 7000, 6000, null),
+      ('joinedAfter', 1000, 6000, 6500),
+      ('open', 1000, null, null),
+    ].indexed) {
+      await v12.insert('session_items', {
+        'item_id': name,
+        'session_id': 's',
+        'order_index': i,
+        'file_json': jsonEncode({
+          'id': name,
+          'uri': '/storage/emulated/0/DCIM/$name.jpg',
+          'physicalKey': 'primary/DCIM/$name.jpg:1',
+          'name': '$name.jpg',
+          'sizeBytes': 1,
+          'modifiedAt': modified,
+        }),
+        'size_bytes': 1,
+        'decision': 'unmarked',
+        'added_at': added,
+      });
+      if (at == null) continue;
+      await v12.insert('applied_reviewed_files', {
+        'file_key': 'primary/dcim/${name.toLowerCase()}.jpg:1',
+        'applied_at': at,
+      });
+    }
+    await v12.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final items = (await db.loadSession('s'))!.items;
+    expect(
+      [
+        for (final i in items)
+          if (i.applied) i.itemId,
+      ],
+      ['kept'],
+    );
+    expect(items.first.decision, DecisionType.keep);
+    await db.close();
+  });
+
   test('v12 database upgrades to v13 sharing marks that agree', () async {
     final path = p.join(dir.path, 'whittle_v12.db');
     final v12 = await databaseFactoryFfi.openDatabase(

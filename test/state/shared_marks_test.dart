@@ -283,8 +283,8 @@ void main() {
     await mark(a, 1, discard);
     await mark(a, 2, keep);
     await review.refresh();
-    expect(review.takeMarkedElsewhere(), (count: 2, title: 'Screenshots'));
-    expect(review.takeMarkedElsewhere(), isNull, reason: 'it tells once');
+    expect(review.takeElsewhere(), (count: 2, markedIn: 'Screenshots'));
+    expect(review.takeElsewhere(), isNull, reason: 'it tells once');
     expect(review.length, 1);
     expect(review.earlierCount, 2);
     expect(review.decidedCount, 2);
@@ -292,6 +292,83 @@ void main() {
 
     await review.showEarlier();
     expect(review.length, 3);
+  });
+
+  Future<void> applyAll(CleanupSession s) async {
+    final result = await engine.applyChanges(
+      session: await stored(s),
+      deletionPreference: DeletionPreference.trashWhenAvailable,
+      confirmedPermanentFallbackIds: const {},
+    );
+    await appState.afterApply(
+      result.session,
+      outcomes: result.summary.outcomes,
+    );
+  }
+
+  test('an applied file is done in every cleanup', () async {
+    await mark(b, 0, discard);
+    await mark(b, 1, keep);
+    await applyAll(a);
+    final items = (await stored(b)).items;
+    expect([for (final i in items) i.applied], [true, true, false]);
+    expect([for (final i in items) i.decision], [discard, keep, unmarked]);
+    expect(items.first.wasAlreadyDeleted, isTrue);
+    expect((await stored(b)).activeUndoCount, 0);
+    expect(appState.historyBatchCount, 1);
+    expect(appState.lifetimeStats.filesSorted, 2);
+
+    final summary = appState.sessions.firstWhere((s) => s.id == b.id);
+    expect(summary.reviewedCount, 2);
+    // The next apply there has nothing to do with them.
+    await mark(b, 2, keep);
+    await applyAll(b);
+    expect(appState.lifetimeStats.filesSorted, 3);
+  });
+
+  test('an apply ends other cleanups with nothing left', () async {
+    final c = await cleanup('Small', [files[1]]);
+    await mark(a, 1, keep);
+    await applyAll(a);
+    expect(await db.loadSession(c.id), isNull);
+    expect(await db.loadSession(b.id), isNotNull);
+  });
+
+  test('a different mark elsewhere is done too', () async {
+    await mark(a, 1, keep);
+    await mark(b, 0, discard, onlyHere: true);
+    await applyAll(a);
+    final item = (await stored(b)).items.first;
+    expect(item.applied, isTrue);
+    expect(item.decision, keep);
+    expect(await File(files[1].uri).exists(), isTrue);
+  });
+
+  test('an open review says what was applied elsewhere', () async {
+    final review = ReviewController(sessionId: b.id, db: db, engine: engine);
+    addTearDown(review.dispose);
+    await review.load();
+    await mark(a, 1, keep);
+    await applyAll(a);
+    await mark(a, 2, keep);
+    await review.refresh();
+    expect(review.takeElsewhere(), (count: 2, markedIn: null));
+    expect(review.length, 1);
+    expect(review.decidedCount, 2);
+  });
+
+  test('the copies of a duplicate are known in every cleanup', () async {
+    await appState.createSession(
+      title: 'Duplicates',
+      subtitle: '',
+      files: [files[1]],
+      copies: {
+        files[1].uri: [files[5]],
+      },
+    );
+    final copies = await db.savedCopies([files[0], files[1]]);
+    expect(copies.keys, [files[1].uri]);
+    expect(copies.values.single.single.uri, files[5].uri);
   });
 
   test('marking stays quick with many large cleanups', () async {

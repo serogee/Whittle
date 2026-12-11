@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' show max;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -21,22 +23,29 @@ typedef _NotedFile = ({SessionItem item, String note, bool moved});
 
 /// What a session still holds, which decides the buttons offered.
 class _Left {
-  _Left.of(CleanupSession s, Set<String> setAside)
-    : ready = s.items
-          .where((i) => i.hasPendingDecision && !_isIssue(i))
-          .toList(),
-      issues = s.items.where(_isIssue).toList(),
-      applied = s.items.where((i) => i.applied).length,
-      alreadyDeleted = s.items.where((i) => i.wasAlreadyDeleted).length,
-      undecided = s.items
-          .where((i) => !i.isDecided && !_isSkipped(i, setAside))
-          .length,
-      skipped = s.items
-          .where((i) => !i.isDecided && _isSkipped(i, setAside))
-          .length;
+  _Left.of(
+    CleanupSession s,
+    Set<String> setAside, [
+    Set<String> heldOut = const {},
+  ]) : ready = s.items
+           .where((i) => _isReady(i) && !_isHeld(i, heldOut))
+           .toList(),
+       held = s.items.where((i) => _isReady(i) && _isHeld(i, heldOut)).toList(),
+       issues = s.items.where(_isIssue).toList(),
+       applied = s.items.where((i) => i.applied).length,
+       alreadyDeleted = s.items.where((i) => i.wasAlreadyDeleted).length,
+       undecided = s.items
+           .where((i) => !i.isDecided && !_isSkipped(i, setAside))
+           .length,
+       skipped = s.items
+           .where((i) => !i.isDecided && _isSkipped(i, setAside))
+           .length;
 
   /// Marked, and nothing stands in the way of applying it.
   final List<SessionItem> ready;
+
+  /// The same, but marked in another cleanup and left out this time.
+  final List<SessionItem> held;
 
   /// Marked, but the last try did not go through. Never retried on its own.
   final List<SessionItem> issues;
@@ -58,7 +67,16 @@ class _Left {
 
   /// Every file is applied, so the session has nothing more to offer.
   bool get nothing =>
-      ready.isEmpty && issues.isEmpty && undecided == 0 && skipped == 0;
+      ready.isEmpty &&
+      held.isEmpty &&
+      issues.isEmpty &&
+      undecided == 0 &&
+      skipped == 0;
+
+  static bool _isReady(SessionItem i) => i.hasPendingDecision && !_isIssue(i);
+
+  static bool _isHeld(SessionItem i, Set<String> heldOut) =>
+      i.markedElsewhere && heldOut.contains(i.markSessionId);
 
   static bool _isSkipped(SessionItem i, Set<String> setAside) =>
       i.skipped || setAside.contains(i.itemId);
@@ -112,6 +130,12 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   final Set<String> _permanentOk = {};
 
   late final Set<String> _setAside = widget.setAside ?? {};
+
+  /// Other cleanups whose marks are left out this time.
+  final Set<String> _heldOut = {};
+
+  _Left _leftOf(CleanupSession session) =>
+      _Left.of(session, _setAside, _heldOut);
 
   late final WhittleAppState _state = WhittleScope.read(context);
 
@@ -175,11 +199,22 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   }
 
   Future<void> _checkAndApply() async {
-    final session = _session;
-    if (session == null || _phase == _Phase.applying) return;
+    final shown = _session;
+    if (shown == null || _phase == _Phase.applying) return;
     final state = _state;
     final pref = state.settings.deletionPreference;
-    final ready = _Left.of(session, _setAside).ready;
+    // Another cleanup can have changed a mark or applied it meanwhile.
+    final session = await state.db.loadSession(widget.sessionId);
+    if (!mounted) return;
+    if (session == null || !_sameChanges(shown, session)) {
+      setState(() => _session = session);
+      showWSnackbar(
+        context,
+        'Another cleanup changed these. Check them again.',
+      );
+      return;
+    }
+    final ready = _leftOf(session).ready;
     final elsewhere = await _changedElsewhere(ready);
     if (!mounted) return;
     if (elsewhere.isNotEmpty) {
@@ -312,6 +347,15 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
+  /// Whether both have the same changes waiting.
+  static bool _sameChanges(CleanupSession a, CleanupSession b) {
+    Set<(String, DecisionType, String?)> of(CleanupSession s) => {
+      for (final i in s.items)
+        if (i.hasPendingDecision) (i.itemId, i.decision, i.destinationUri),
+    };
+    return setEquals(of(a), of(b));
+  }
+
   /// Files about to be deleted or moved that were kept in another cleanup, or
   /// moved, since they were marked, with what is known about that. A file
   /// marked after it is left alone: the mark is the latest choice.
@@ -357,13 +401,20 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   /// the copy to keep first.
   Future<List<List<SessionItem>>> _lastCopies(List<SessionItem> ready) async {
     final groups = <String, List<SessionItem>>{};
-    for (final i in ready) {
-      if (i.decision != DecisionType.discard || i.copies.isEmpty) continue;
+    final state = _state;
+    // A Discard can come from a duplicate scan that is another cleanup.
+    final found = await state.db.savedCopies([
+      for (final i in ready)
+        if (i.decision == DecisionType.discard && i.copies.isEmpty) i.file,
+    ]);
+    for (var i in ready) {
+      if (i.decision != DecisionType.discard) continue;
+      if (found[i.file.uri] case final copies?) i = i.copyWith(copies: copies);
+      if (i.copies.isEmpty) continue;
       final ids = [i.file.id, for (final f in i.copies) f.id]..sort();
       groups.putIfAbsent(ids.join('\n'), () => []).add(i);
     }
     if (groups.isEmpty) return const [];
-    final state = _state;
     final atRisk = await DuplicateScanner.groupsLosingLastCopy(
       gateway: state.gateway,
       groups: [
@@ -600,7 +651,7 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         ),
         _Phase.done => _DoneView(
           summary: _summary!,
-          left: _Left.of(session, _setAside),
+          left: _leftOf(session),
           onShowReview: () => setState(() => _phase = _Phase.review),
           onKeepReviewing: _keepReviewing,
           onDoneForNow: _doneForNow,
@@ -636,16 +687,21 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
   Widget _buildReview(CleanupSession session) {
     final c = WColors.of(context);
     final state = _state;
-    final left = _Left.of(session, _setAside);
-    final discards = left.ready
-        .where((i) => i.decision == DecisionType.discard)
-        .toList();
-    final moves = left.ready
-        .where((i) => i.decision == DecisionType.move)
-        .toList();
-    final keeps = left.ready
-        .where((i) => i.decision == DecisionType.keep)
-        .toList();
+    final left = _leftOf(session);
+    List<SessionItem> own(DecisionType decision) => [
+      for (final i in left.ready)
+        if (i.decision == decision && !i.markedElsewhere) i,
+    ];
+    int count(DecisionType decision) =>
+        left.ready.where((i) => i.decision == decision).length;
+    final discards = own(DecisionType.discard);
+    final moves = own(DecisionType.move);
+    final keeps = own(DecisionType.keep);
+    final elsewhere = <String, List<SessionItem>>{};
+    for (final i in session.items) {
+      if (!i.markedElsewhere || !_Left._isReady(i)) continue;
+      elsewhere.putIfAbsent(i.markSessionId!, () => []).add(i);
+    }
     final issues = left.issues;
     final unavailableIssues = issues
         .where((i) => i.executionStatus == ExecutionStatus.unavailable)
@@ -662,7 +718,6 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
         otherIssues.add(issue);
       }
     }
-    final bytes = left.readyDiscardBytes;
     final toTrash =
         state.settings.deletionPreference ==
         DeletionPreference.trashWhenAvailable;
@@ -687,10 +742,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
         child: _TotalHero(
-          bytes: bytes,
-          discards: discards.length,
-          moves: moves.length,
-          keeps: keeps.length,
+          bytes: left.readyDiscardBytes,
+          discards: count(DecisionType.discard),
+          moves: count(DecisionType.move),
+          keeps: count(DecisionType.keep),
           alreadyDeleted: left.alreadyDeleted,
           toTrash: toTrash,
         ),
@@ -757,7 +812,9 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       if (discards.isNotEmpty) ...[
         WSectionHeader(
           title: 'Discard',
-          value: '${discards.length}, ${formatBytes(bytes)}',
+          value:
+              '${discards.length}, '
+              '${formatBytes(discards.fold(0, (s, i) => s + max(i.file.sizeBytes, 0)))}',
         ),
         _Group(
           children: [
@@ -816,7 +873,48 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
             ),
           ),
       ],
-      if (left.ready.isEmpty && issues.isEmpty)
+      for (final MapEntry(key: id, value: items) in elsewhere.entries) ...[
+        WSectionHeader(
+          title: 'Marked in ${items.first.markedIn ?? 'another cleanup'}',
+          value: '${items.length}',
+          actionLabel: _heldOut.contains(id) ? 'Put back' : 'Leave out',
+          onAction: () => setState(() {
+            if (!_heldOut.remove(id)) _heldOut.add(id);
+          }),
+        ),
+        if (_heldOut.contains(id))
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: WSpace.gutter),
+            child: Text(
+              'Left out this time. ${items.length == 1 ? 'It stays' : 'They stay'} '
+              'marked.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+          )
+        else
+          _Group(
+            children: [
+              for (final i in items)
+                _FileRow(
+                  item: i,
+                  state: state,
+                  trailing: formatBytes(i.file.sizeBytes),
+                  badgeLabel: switch (i.decision) {
+                    DecisionType.move =>
+                      'Move to ${i.destinationLabel ?? 'folder'}',
+                    DecisionType.keep => 'Keep',
+                    _ when toTrash && i.file.isTrashSupported => 'Discard',
+                    _ => 'Discard for good',
+                  },
+                  badgeWarning:
+                      i.decision == DecisionType.discard &&
+                      !(toTrash && i.file.isTrashSupported),
+                  onTap: () => _editDecision(i),
+                ),
+            ],
+          ),
+      ],
+      if (left.ready.isEmpty && left.held.isEmpty && issues.isEmpty)
         Padding(
           padding: const EdgeInsets.only(top: WSpace.xl),
           child: WEmptyState(message: _nothingReady(left)),

@@ -347,22 +347,16 @@ void main() {
     await close(tester);
   });
 
-  /// Another cleanup keeps the first [count] files of this one, applies that,
-  /// and is finished, so only the saved Keeps are left of it.
-  Future<void> keepAndFinishElsewhere(WidgetTester tester, int count) async {
-    await keepElsewhere(tester, count);
-    await tester.runAsync(() async {
-      final other = (await db.loadAllSessions()).firstWhere(
-        (s) => s.id != sessionId,
-      );
-      await appState.sessionEngine.applyChanges(
-        session: other,
-        deletionPreference: DeletionPreference.trashWhenAvailable,
-        confirmedPermanentFallbackIds: const {},
-      );
-      await appState.finishSession(other.id);
-    });
-  }
+  /// The first [count] files of this cleanup were kept for good after they
+  /// were marked here, before cleanups shared their marks.
+  Future<void> keepAndFinishElsewhere(WidgetTester tester, int count) =>
+      tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final items = (await db.loadSession(sessionId))!.items;
+        await db.markFilesAppliedReviewed([
+          for (final i in items.take(count)) i.file,
+        ]);
+      });
 
   testWidgets('a file that was kept for good asks before it is discarded', (
     tester,
@@ -507,6 +501,128 @@ void main() {
     await close(tester);
   });
 
+  /// Another cleanup called Other marks files of this one by their place.
+  Future<CleanupSession> markElsewhere(
+    WidgetTester tester,
+    Map<int, DecisionType> marks, {
+    Map<String, List<FileEntry>> copies = const {},
+  }) async {
+    return alongside(tester, () async {
+      final items = (await db.loadSession(sessionId))!.items;
+      var other = await appState.createSession(
+        title: 'Other',
+        subtitle: '',
+        files: [for (final i in marks.keys) items[i].file],
+        copies: copies,
+      );
+      for (final (i, decision) in marks.values.indexed) {
+        other = await appState.sessionEngine
+            .updatePendingDecisionFromFinalReview(
+              session: other,
+              itemId: other.items[i].itemId,
+              newDecision: decision,
+            );
+      }
+      return other;
+    });
+  }
+
+  testWidgets('marks from elsewhere are listed apart and can be left out', (
+    tester,
+  ) async {
+    // Tall enough for every section.
+    tester.view.physicalSize = const Size(2400, 4800);
+    addTearDown(tester.view.reset);
+    await open(tester, total: 5, discards: 2, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final other = await markElsewhere(tester, {
+      3: DecisionType.discard,
+      4: DecisionType.keep,
+    });
+    await show(tester);
+    await waitFor(tester, find.text('Marked in Other'));
+    expect(find.text('3 to discard, 2 to keep'), findsOneWidget);
+
+    final header = find.ancestor(
+      of: find.text('Marked in Other'),
+      matching: find.byType(WSectionHeader),
+    );
+    tester.widget<WSectionHeader>(header).onAction!();
+    await settle(tester);
+    expect(find.text('2 to discard, 1 to keep'), findsOneWidget);
+    expect(find.text('Left out this time. They stay marked.'), findsOneWidget);
+
+    await apply(tester);
+    final items = (await stored(tester))!.items;
+    expect(
+      [for (final i in items) i.applied],
+      [true, true, true, false, false],
+    );
+    expect(items[3].decision, DecisionType.discard);
+    expect(items[4].decision, DecisionType.keep);
+    final there = await alongside(tester, () => db.loadSession(other.id));
+    expect(there!.pendingCount, 2);
+    await close(tester);
+  });
+
+  testWidgets('marks from elsewhere are applied once, and done there too', (
+    tester,
+  ) async {
+    await open(tester, total: 4, discards: 1, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final other = await markElsewhere(tester, {
+      2: DecisionType.discard,
+      3: DecisionType.keep,
+    });
+    await show(tester);
+    await waitFor(tester, find.text('Marked in Other'));
+    await apply(tester);
+    final items = (await stored(tester))!.items;
+    expect(items.every((i) => i.applied), isTrue);
+    // Nothing is left to do there.
+    expect(await alongside(tester, () => db.loadSession(other.id)), isNull);
+    expect(appState.lifetimeStats.filesSorted, 4);
+    await close(tester);
+  });
+
+  testWidgets('a change in another cleanup shows before anything happens', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 2, refuse: false);
+    await markElsewhere(tester, {0: DecisionType.keep});
+    await pressApply(tester);
+    await waitFor(
+      tester,
+      find.text('Another cleanup changed these. Check them again.'),
+    );
+    expect(find.text('1 to discard, 2 to keep'), findsOneWidget);
+    expect((await stored(tester))!.items.any((i) => i.applied), isFalse);
+    await close(tester);
+  });
+
+  testWidgets('a duplicate marked elsewhere still keeps its last copy', (
+    tester,
+  ) async {
+    await open(tester, total: 3, discards: 0, refuse: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final files = [for (final i in (await stored(tester))!.items) i.file];
+    final gone = files[2].copyWith(id: 'gone', uri: '${files[2].uri}.gone');
+    await markElsewhere(
+      tester,
+      {1: DecisionType.discard},
+      copies: {
+        files[1].uri: [gone],
+      },
+    );
+    await show(tester);
+    await pressApply(tester);
+    await waitFor(tester, find.text('No copy would be left'));
+    await press(tester, 'Keep this copy');
+    await applied(tester);
+    expect(File(files[1].uri).existsSync(), isTrue);
+    await close(tester);
+  });
+
   testWidgets('one missing file offers its folder too', (tester) async {
     await open(tester, total: 3, discards: 1, refuse: false);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -521,7 +637,7 @@ void main() {
   testWidgets('files deleted here are done in another cleanup too', (
     tester,
   ) async {
-    await open(tester, total: 3, discards: 2, refuse: false);
+    await open(tester, total: 4, discards: 2, refuse: false);
     late String waiting;
     late String finished;
     await tester.runAsync(() async {
@@ -540,7 +656,7 @@ void main() {
         return session.id;
       }
 
-      waiting = await other([files[0].file, files[2].file]);
+      waiting = await other([files[0].file, files[3].file]);
       finished = await other([files[1].file]);
     });
     await apply(tester);
