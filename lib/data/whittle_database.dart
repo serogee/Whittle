@@ -136,6 +136,7 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV9(db);
         await _upgradeToV10(db);
         await _upgradeToV11(db);
+        await _upgradeToV12(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -148,11 +149,12 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 9) await _upgradeToV9(db);
         if (oldVersion < 10) await _upgradeToV10(db);
         if (oldVersion < 11) await _upgradeToV11(db);
+        if (oldVersion < 12) await _upgradeToV12(db);
       },
     );
   }
 
-  static const int schemaVersion = 11;
+  static const int schemaVersion = 12;
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
@@ -212,6 +214,12 @@ class WhittleDatabase implements FileHashCache {
   static Future<void> createV10SchemaForTest(Database db) async {
     await createV9SchemaForTest(db);
     await WhittleDatabase()._upgradeToV10(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV11SchemaForTest(Database db) async {
+    await createV10SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV11(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -819,9 +827,20 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
+  /// v12: when a file was moved after it was marked, and where to. Empty for
+  /// older rows.
+  Future<void> _upgradeToV12(Database db) async {
+    await db.transaction((txn) async {
+      for (final column in const ['moved_at INTEGER', 'moved_to TEXT']) {
+        await txn.execute('ALTER TABLE session_items ADD COLUMN $column');
+      }
+    });
+  }
+
   // ---------------- Reviewed progress (zero-drift) ----------------
 
-  /// Records that [files] had a Keep decision applied in Final Review.
+  /// Records that [files] were reviewed and are still there: a Keep or a Move
+  /// was applied to them. Give a moved file as it is in its new folder.
   Future<void> markFilesAppliedReviewed(Iterable<FileEntry> files) async {
     final list = files.toList();
     if (list.isEmpty) return;
@@ -829,10 +848,12 @@ class WhittleDatabase implements FileHashCache {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final batch = db.batch();
     for (final file in list) {
+      // Moving a file can give it a new date, which is not an edit.
+      final at = max(nowMs, file.modifiedAt.millisecondsSinceEpoch);
       for (final key in file.reviewKeys) {
         batch.insert('applied_reviewed_files', {
           'file_key': key,
-          'applied_at': nowMs,
+          'applied_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }
@@ -1904,6 +1925,8 @@ class WhittleDatabase implements FileHashCache {
       skipped: (row['skipped'] as int? ?? 0) == 1,
       decidedAt: time('decided_at'),
       addedAt: time('added_at'),
+      movedAt: time('moved_at'),
+      movedTo: row['moved_to'] as String?,
       copies: _decodeCopies(row['copies_json']),
     );
   }
@@ -1972,6 +1995,8 @@ class WhittleDatabase implements FileHashCache {
         {
           'decision': newDecision.name,
           'decided_at': newDecision == DecisionType.unmarked ? null : nowMs,
+          'moved_at': null,
+          'moved_to': null,
           'skipped': skipped ? 1 : 0,
           'destination_preset_id': newDecision == DecisionType.move
               ? destinationPresetId
@@ -2049,6 +2074,8 @@ class WhittleDatabase implements FileHashCache {
         {
           'decision': entry.previousDecision.name,
           'decided_at': null,
+          'moved_at': null,
+          'moved_to': null,
           'skipped': 0,
           'destination_preset_id': entry.previousDestPresetId,
           'destination_label': entry.previousDestLabel,
@@ -2246,9 +2273,12 @@ class WhittleDatabase implements FileHashCache {
   /// Points cleanups that are not applied yet, the saved copies of duplicates,
   /// and Keeps at files that were renamed or moved. The same file can be saved
   /// in another form, by the media library for example, so [resolve] says what
-  /// each saved one becomes.
+  /// each saved one becomes. With [movedTo], the name of their new folder, the
+  /// items say that the file was moved since it was marked. A renamed file is
+  /// still where it was.
   Future<void> followFiles(
     List<MovedFile> moves, {
+    String? movedTo,
     required Future<FileEntry> Function(FileEntry saved, MovedFile move)
     resolve,
   }) async {
@@ -2265,18 +2295,26 @@ class WhittleDatabase implements FileHashCache {
     );
     final hits = await _itemsWithFiles(rows, byKey.keys.toSet());
 
+    MovedFile? moveOf(FileEntry f) =>
+        byKey[f.uri] ?? f.reviewKeys.map((k) => byKey[k]).nonNulls.firstOrNull;
+
     Future<FileEntry> follow(FileEntry f) async {
-      final move =
-          byKey[f.uri] ??
-          f.reviewKeys.map((k) => byKey[k]).nonNulls.firstOrNull;
+      final move = moveOf(f);
       return move == null ? f : await resolve(f, move);
     }
 
+    final now = DateTime.now().millisecondsSinceEpoch;
     final values = {
       for (final hit in hits)
-        hit.id: _fileColumns(await follow(hit.file), [
-          for (final f in hit.copies) await follow(f),
-        ]),
+        hit.id: {
+          ..._fileColumns(await follow(hit.file), [
+            for (final f in hit.copies) await follow(f),
+          ]),
+          if (movedTo != null && moveOf(hit.file) != null) ...{
+            'moved_at': now,
+            'moved_to': movedTo,
+          },
+        },
     };
     final kept = await keptTimes([for (final m in moves) m.from]);
     await db.transaction((txn) async {
@@ -2335,7 +2373,8 @@ class WhittleDatabase implements FileHashCache {
         ];
       });
 
-  /// The same for the index of the library.
+  /// The same for the index of the library. A folder does not say when a photo
+  /// was taken, so that date is carried over too.
   Future<void> followLibraryFiles(
     List<MovedFile> moves, {
     required String storageRoot,
@@ -2350,12 +2389,26 @@ class WhittleDatabase implements FileHashCache {
         final some = moves.sublist(i, min(i + _maxIn, moves.length));
         final indexed = <FileEntry>[];
         for (final m in some) {
-          final gone = await txn.delete(
+          const where = 'uri = ? OR physical_key = ?';
+          final args = [m.from.uri, _physicalKey(m.from)];
+          final rows = await txn.query(
             'library_files',
-            where: 'uri = ? OR physical_key = ?',
-            whereArgs: [m.from.uri, _physicalKey(m.from)],
+            columns: ['file_json'],
+            where: where,
+            whereArgs: args,
           );
-          if (gone > 0) indexed.add(m.to);
+          if (rows.isEmpty) continue;
+          await txn.delete('library_files', where: where, whereArgs: args);
+          final saved = _decodeFiles([
+            for (final r in rows) r['file_json']! as String,
+          ]);
+          indexed.add(
+            m.to.takenAt != null
+                ? m.to
+                : m.to.copyWith(
+                    takenAt: saved.map((f) => f.takenAt).nonNulls.firstOrNull,
+                  ),
+          );
         }
         if (indexed.isEmpty) continue;
         await _saveLibraryRows(

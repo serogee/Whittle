@@ -1596,24 +1596,43 @@ class WhittleAppState extends ChangeNotifier {
     await refreshHistorySummary();
   }
 
-  /// After an apply: refresh session cards, history totals, and drop removed
-  /// or moved files from the index and from other cleanups, so nothing offers
-  /// them again. Where another cleanup marked a moved file, the mark follows.
+  /// After an apply: refresh session cards and history totals, and drop
+  /// removed files from the index and from other cleanups, so nothing offers
+  /// them again. The index and marks in other cleanups follow a moved file.
   Future<void> afterApply(
     CleanupSession session, {
     List<ItemApplyOutcome> outcomes = const [],
   }) async {
     invalidateFolderMetrics();
-    final gone = [
-      for (final i in session.items)
-        if (i.applied && i.decision != DecisionType.keep) i.file,
-    ];
     final deleted = [
       for (final i in session.items)
         if (i.applied && i.decision == DecisionType.discard) i.file,
     ];
+    // Only the moves of this apply: another file can be in the old place of an
+    // earlier one by now.
+    final itemsById = {for (final i in session.items) i.itemId: i};
+    final left = <FileEntry>[];
+    final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
+    final labels = <String, String>{};
+    for (final o in outcomes) {
+      final item = itemsById[o.itemId];
+      if (item == null ||
+          o.decision != DecisionType.move ||
+          o.status != ExecutionStatus.succeeded) {
+        continue;
+      }
+      left.add(item.file);
+      if (o.movedTo case final to? when item.destinationUri != null) {
+        (moved[item.destinationUri!] ??= {})[item.file] = to;
+        labels[item.destinationUri!] =
+            item.destinationLabel ?? 'another folder';
+      }
+    }
     for (final emptied in [
-      await db.removeUndecidedCopies(gone, sessionId: session.id),
+      await db.removeUndecidedCopies([
+        ...deleted,
+        ...left,
+      ], sessionId: session.id),
       await db.settleDiscardedCopies(deleted, sessionId: session.id),
       // This one still shows its result.
       await db.deleteFinishedSessions(except: {session.id}),
@@ -1622,28 +1641,38 @@ class WhittleAppState extends ChangeNotifier {
     }
     await refreshSessions();
     await refreshHistorySummary();
-    unawaited(libraryIndex.removeUris([for (final f in gone) f.uri]));
 
-    final itemsById = {for (final i in session.items) i.itemId: i};
-    final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
-    for (final o in outcomes) {
-      final item = itemsById[o.itemId];
-      if (o.movedTo case final to? when item?.destinationUri != null) {
-        (moved[item!.destinationUri!] ??= {})[item.file] = to;
-      }
-    }
-    for (final MapEntry(key: folder, value: files) in moved.entries) {
-      await followMoves(files, folder: folder);
-    }
+    final followed = <String>{
+      for (final MapEntry(key: folder, value: files) in moved.entries)
+        ...await followMoves(
+          files,
+          folder: folder,
+          movedTo: labels[folder],
+          reviewed: true,
+        ),
+    };
+    unawaited(
+      libraryIndex.removeUris([
+        for (final f in deleted.followedBy(left))
+          if (!followed.contains(f.uri)) f.uri,
+      ]),
+    );
   }
 
   /// Whittle renamed or moved these files, and [folder] is where they are now.
-  /// Cleanups, Keeps and the library index follow them.
-  Future<void> followMoves(
+  /// Cleanups, Keeps and the library index follow them. Returns the old uris
+  /// of the files that were found there.
+  ///
+  /// [movedTo] is the name of that folder when the files were moved to it. A
+  /// cleanup that marked one before then asks first. Null after a rename.
+  /// They count as [reviewed] when a cleanup moved them.
+  Future<Set<String>> followMoves(
     Map<FileEntry, ({String? uri, String? name})> files, {
     required String folder,
+    String? movedTo,
+    bool reviewed = false,
   }) async {
-    if (files.isEmpty) return;
+    if (files.isEmpty) return const {};
     try {
       final there = await _gateway.listDirectory(
         folder,
@@ -1662,13 +1691,18 @@ class WhittleAppState extends ChangeNotifier {
           moves.add((from: from, to: to));
         }
       }
-      if (moves.isEmpty) return;
-      await db.followFiles(moves, resolve: _nowAt);
+      if (moves.isEmpty) return const {};
+      await db.followFiles(moves, movedTo: movedTo, resolve: _nowAt);
+      if (reviewed) {
+        await db.markFilesAppliedReviewed([for (final m in moves) m.to]);
+      }
       unawaited(libraryIndex.followFiles(moves));
       await refreshSessions();
+      return {for (final m in moves) m.from.uri};
     } catch (e) {
       // The files did move. What still points at the old place says so later.
       debugPrint('followMoves: $e');
+      return const {};
     }
   }
 

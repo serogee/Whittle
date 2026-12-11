@@ -388,6 +388,8 @@ class SessionItem {
     this.skipped = false,
     this.decidedAt,
     this.addedAt,
+    this.movedAt,
+    this.movedTo,
     this.copies = const [],
   });
 
@@ -414,6 +416,11 @@ class SessionItem {
 
   /// When the file joined, if that was after its cleanup started.
   final DateTime? addedAt;
+
+  /// When Whittle moved the file after it was marked, and the name of the
+  /// folder it went to. A new mark clears both.
+  final DateTime? movedAt;
+  final String? movedTo;
 
   /// The other copies a duplicate scan found of this file.
   final List<FileEntry> copies;
@@ -471,6 +478,8 @@ class SessionItem {
       skipped: skipped ?? this.skipped,
       decidedAt: decidedAt ?? this.decidedAt,
       addedAt: addedAt ?? this.addedAt,
+      movedAt: movedAt,
+      movedTo: movedTo,
       copies: copies ?? this.copies,
     );
   }

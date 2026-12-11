@@ -17,7 +17,7 @@ import 'review_screen.dart';
 enum _Phase { review, applying, done }
 
 /// A file in a question, and what the user should know about it.
-typedef _NotedFile = ({SessionItem item, String note});
+typedef _NotedFile = ({SessionItem item, String note, bool moved});
 
 /// What a session still holds, which decides the buttons offered.
 class _Left {
@@ -180,17 +180,24 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     final state = _state;
     final pref = state.settings.deletionPreference;
     final ready = _Left.of(session, _setAside).ready;
-    final keptElsewhere = await _keptElsewhere(ready);
+    final elsewhere = await _changedElsewhere(ready);
     if (!mounted) return;
-    if (keptElsewhere.isNotEmpty) {
-      final n = keptElsewhere.length;
-      final onlyDiscards = keptElsewhere.every(
+    if (elsewhere.isNotEmpty) {
+      final n = elsewhere.length;
+      final moved = elsewhere.where((k) => k.moved).length;
+      final onlyDiscards = elsewhere.every(
         (k) => k.item.decision == DecisionType.discard,
       );
       final leaveOut = await _confirm(
-        title: '$n of these ${n == 1 ? 'is' : 'are'} kept elsewhere',
+        title: moved == 0
+            ? '$n of these ${n == 1 ? 'is' : 'are'} kept elsewhere'
+            : moved < n
+            ? '$n of these were kept or moved elsewhere'
+            : n == 1
+            ? '1 of these was moved after you marked it'
+            : '$n of these were moved after you marked them',
         body: n > 4 ? 'And ${n - 4} more' : null,
-        files: keptElsewhere.take(4).toList(),
+        files: elsewhere.take(4).toList(),
         confirm: 'Leave ${n == 1 ? 'it' : 'them'} out',
         cancel:
             '${onlyDiscards ? 'Discard' : 'Change'} '
@@ -198,8 +205,8 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
       );
       if (leaveOut == null || !mounted) return;
       if (leaveOut) {
-        await _skip([for (final k in keptElsewhere) k.item]);
-        final left = {for (final k in keptElsewhere) k.item.itemId};
+        await _skip([for (final k in elsewhere) k.item]);
+        final left = {for (final k in elsewhere) k.item.itemId};
         ready.removeWhere((i) => left.contains(i.itemId));
         if (ready.isEmpty || !mounted) return;
       }
@@ -305,10 +312,10 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     });
   }
 
-  /// Files about to be deleted or moved that are kept in another cleanup, with
-  /// what is known about that. A file marked after it was kept is left alone:
-  /// the mark is the latest choice.
-  Future<List<_NotedFile>> _keptElsewhere(List<SessionItem> ready) async {
+  /// Files about to be deleted or moved that were kept in another cleanup, or
+  /// moved, since they were marked, with what is known about that. A file
+  /// marked after it is left alone: the mark is the latest choice.
+  Future<List<_NotedFile>> _changedElsewhere(List<SessionItem> ready) async {
     final changes = [
       for (final i in ready)
         if (i.decision != DecisionType.keep) i,
@@ -318,24 +325,31 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
     final waiting = await db.waitingKeepsOutside(widget.sessionId);
     final kept = await db.keptTimes([for (final i in changes) i.file]);
 
-    String? noteFor(SessionItem i) {
+    String day(DateTime at) {
+      final date = formatShortDate(at);
+      return date.startsWith('Today') ? 't${date.substring(1)}' : 'on $date';
+    }
+
+    _NotedFile? noted(SessionItem i) {
       for (final key in i.file.reviewKeys) {
         final title = waiting[key];
-        if (title != null) return 'Marked Keep in $title, not applied yet';
+        if (title == null) continue;
+        return (
+          item: i,
+          note: 'Marked Keep in $title, not applied yet',
+          moved: false,
+        );
+      }
+      if (i.movedAt case final at?) {
+        return (item: i, note: 'Moved to ${i.movedTo} ${day(at)}', moved: true);
       }
       final at = kept[i.file.uri];
       final decided = i.decidedAt;
       if (at == null || (decided != null && decided.isAfter(at))) return null;
-      final date = formatShortDate(at);
-      return date.startsWith('Today')
-          ? 'Kept t${date.substring(1)}'
-          : 'Kept on $date';
+      return (item: i, note: 'Kept ${day(at)}', moved: false);
     }
 
-    return [
-      for (final i in changes)
-        if (noteFor(i) case final note?) (item: i, note: note),
-    ];
+    return changes.map(noted).nonNulls.toList();
   }
 
   /// Duplicates about to be deleted with no copy left afterwards: the others
