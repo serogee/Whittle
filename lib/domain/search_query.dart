@@ -162,6 +162,26 @@ class SearchMatcher {
     return true;
   }
 
+  /// The words of the search that none of [texts] has, for texts that are
+  /// searched together with many others, such as a group name with the names
+  /// of its files. Null with a regular expression, which has no words.
+  List<String>? tokensMissingFrom(Iterable<String> texts) {
+    if (regex != null || hasError) return null;
+    final lowers = [for (final t in texts) t.toLowerCase()];
+    return [
+      for (final token in tokens)
+        if (!lowers.any((l) => _tokenMatches(l, token))) token,
+    ];
+  }
+
+  /// [lower], already in lower case, has every one of [words].
+  bool hasAll(String lower, List<String> words) {
+    for (final word in words) {
+      if (!_tokenMatches(lower, word)) return false;
+    }
+    return true;
+  }
+
   /// Higher score = better match (exact > prefix > word boundary > substring).
   int relevanceScore(String name) {
     if (isEmpty || hasError) return 0;
