@@ -455,6 +455,52 @@ void main() {
     },
   );
 
+  testWidgets('a warmed content:// image shows in its first frame', (
+    WidgetTester tester,
+  ) async {
+    final gateway = _SpyStorageGateway()..thumbnailResult = _tinyPng;
+    final entry = _makeEntry(
+      id: 'warm_img',
+      uri: 'content://media/external/images/media/11',
+      name: 'warm.jpg',
+      extension: 'jpg',
+      category: FileCategory.images,
+      previewCapability: PreviewCapability.image,
+    );
+    late BuildContext capturedContext;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: WTheme.light(),
+        home: Builder(
+          builder: (ctx) {
+            capturedContext = ctx;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    await tester.runAsync(
+      () => PreviewImageCache.prefetch(capturedContext, entry, gateway),
+    );
+    expect(gateway.getThumbnailCalls, 1);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: WTheme.light(),
+        home: Scaffold(
+          body: FilePreviewSurface(file: entry, gateway: gateway),
+        ),
+      ),
+    );
+
+    // No second frame and no second request: it came from the cache.
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    final image = tester.widget<Image>(find.byType(Image).first);
+    expect(image.image, isA<ResizeImage>());
+    expect((image.image as ResizeImage).imageProvider, isA<MemoryImage>());
+    expect(gateway.getThumbnailCalls, 1);
+  });
+
   group('video players', () {
     late FakeVideoPlatform platform;
     late _SpyStorageGateway gateway;
