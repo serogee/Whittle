@@ -74,6 +74,34 @@ abstract final class PreviewImageCache {
     );
   }
 
+  /// The provider [resolvePreviewProvider] gives for a picture whose bytes
+  /// are cached already, at once. The same provider finds the decoded image
+  /// that [prefetch] warmed, so the card shows without a loading step.
+  static ImageProvider? cachedProvider(
+    FileEntry file, {
+    required int maxWidth,
+    required int maxHeight,
+  }) {
+    if (file.previewCapability != PreviewCapability.image) return null;
+    final cached = _getCachedBytes(_cacheKey(file, maxWidth, maxHeight));
+    if (cached == null) return null;
+    return ResizeImage(
+      MemoryImage(cached),
+      width: maxWidth,
+      height: maxHeight,
+      policy: ResizeImagePolicy.fit,
+    );
+  }
+
+  /// The still frame of a video card when it is cached already.
+  static Uint8List? cachedStillFrame(
+    FileEntry file, {
+    required int maxWidth,
+    required int maxHeight,
+  }) => file.previewCapability == PreviewCapability.video
+      ? _getCachedBytes(_cacheKey(file, maxWidth, maxHeight))
+      : null;
+
   /// Resolves an [ImageProvider] for [file] bounded to [maxWidth] x [maxHeight].
   static Future<ImageProvider?> resolvePreviewProvider(
     FileEntry file,

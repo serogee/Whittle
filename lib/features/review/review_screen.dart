@@ -1099,6 +1099,14 @@ class _IndividualViewState extends State<_IndividualView>
   double _lastScrolledTo = -1;
   int _lastPrefetchedIndex = -1;
 
+  /// The card flying off after a mark, drawn over the next file's card.
+  SessionItem? _outgoing;
+
+  /// One key per card, so a card that flies off keeps its loaded preview.
+  final Map<String, GlobalKey> _stageKeys = {};
+  GlobalKey _stageKey(String itemId) =>
+      _stageKeys.putIfAbsent(itemId, GlobalKey.new);
+
   ReviewController get c => widget.controller;
 
   @override
@@ -1239,10 +1247,19 @@ class _IndividualViewState extends State<_IndividualView>
     final useSwipeMotion =
         widget.swipeAnimationsEnabled && !WMotion.reduced(context);
 
+    // The next file shows under the card that flies off. On the last file
+    // the card flies off first, and then the grid opens.
+    final outgoing = hasMotionDecision && !c.atEnd ? c.currentItem : null;
+    Future<void>? saved;
+
     if (hasMotionDecision) {
       _throwing = true;
       _anim.stop();
       _clearCardAnimBindings();
+      if (outgoing != null) {
+        setState(() => _outgoing = outgoing);
+        saved = c.decide(d, preset: preset);
+      }
       if (useSwipeMotion) {
         final size = MediaQuery.sizeOf(context);
         final startOffset = _dragNotifier.value;
@@ -1278,16 +1295,22 @@ class _IndividualViewState extends State<_IndividualView>
       _clearCardAnimBindings();
       _throwing = false;
     }
+    if (!mounted) return;
 
-    if (mounted && _quickMoveExpanded) {
-      _setQuickMoveExpanded(false);
+    if (_quickMoveExpanded) _setQuickMoveExpanded(false);
+    // The next file shows at once; its card comes back in the same frame.
+    saved ??= c.decide(d, preset: preset);
+    _dragNotifier.value = Offset.zero;
+    _cardScaleNotifier.value = 1.0;
+    _cardOpacityNotifier.value = 1.0;
+    if (_outgoing != null) {
+      setState(() {
+        _outgoing = null;
+        final keep = c.currentItem?.itemId;
+        _stageKeys.removeWhere((id, _) => id != keep);
+      });
     }
-    await c.decide(d, preset: preset);
-    if (mounted) {
-      _dragNotifier.value = Offset.zero;
-      _cardScaleNotifier.value = 1.0;
-      _cardOpacityNotifier.value = 1.0;
-    }
+    await saved;
   }
 
   void _snapBack(Velocity v) {
@@ -1401,6 +1424,19 @@ class _IndividualViewState extends State<_IndividualView>
     _prefetchNeighbors(c.currentIndex, state.gateway);
 
     final file = item.file;
+    final outgoing = _outgoing;
+    // Hidden, so a video in it lets go of its player for the next card.
+    final outgoingStage = outgoing == null || outgoing.itemId == item.itemId
+        ? null
+        : RepaintBoundary(
+            child: _PreviewStage(
+              key: _stageKey(outgoing.itemId),
+              item: outgoing,
+              gateway: state.gateway,
+              isActive: false,
+              onFullscreen: () {},
+            ),
+          );
     final reduced = WMotion.reduced(context);
     final allowCardVerticalSwipe =
         file.previewCapability != PreviewCapability.textExcerpt;
@@ -1420,8 +1456,10 @@ class _IndividualViewState extends State<_IndividualView>
       (false, false) => 34.0,
     };
     final actionRowBottom = collapsedDockH + WSpace.xs;
+    // Fits the 48dp Undo and Skip circles with their labels at 1.5x text.
+    const actionRowHeight = 76.0;
     // Resting preview bottom extends behind the top ~1/3 of the 60dp buttons.
-    final restingPreviewBottom = actionRowBottom + 42.0;
+    final restingPreviewBottom = actionRowBottom + actionRowHeight / 2 + 10;
 
     void handleVerticalDragEnd(DragEndDetails details) {
       final vy = details.primaryVelocity ?? 0;
@@ -1448,7 +1486,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: () => _decide(DecisionType.discard, throwDir: -1),
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.undo_rounded,
           label: 'Undo',
           showLabel: true,
@@ -1460,7 +1498,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: c.canUndo ? c.undo : null,
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.skip_next_rounded,
           label: 'Skip',
           showLabel: true,
@@ -1537,21 +1575,18 @@ class _IndividualViewState extends State<_IndividualView>
               ),
             ),
 
-            // 2. Stationary 4-Button Action Row (behind scrim while hovered)
-            Positioned(
-              left: side > 0
-                  ? constraints.maxWidth - side + WSpace.gutter
-                  : WSpace.gutter,
-              right: WSpace.gutter,
-              bottom: actionRowBottom,
-              height: 64,
-              child: AnimatedBuilder(
-                animation: _hoverAnim,
-                builder: (context, child) =>
-                    _hoverAnim.value > 0.001 ? child! : const SizedBox.shrink(),
+            // 2. Stationary 4-Button Action Row, behind the scrim while Quick
+            // Move is open or opening.
+            if (_quickMoveExpanded)
+              Positioned(
+                left: side > 0
+                    ? constraints.maxWidth - side + WSpace.gutter
+                    : WSpace.gutter,
+                right: WSpace.gutter,
+                bottom: actionRowBottom,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
-            ),
 
             // 3. Animated Backdrop Scrim (covers Filmstrip & stationary buttons)
             Positioned.fill(
@@ -1655,28 +1690,23 @@ class _IndividualViewState extends State<_IndividualView>
                                 );
                                 final suppressTravel =
                                     reduced || !widget.swipeAnimationsEnabled;
-                                return Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Opacity(
-                                      opacity: op.clamp(0.0, 1.0),
-                                      child: Transform.translate(
-                                        offset: suppressTravel
-                                            ? Offset.zero
-                                            : drag,
-                                        child: Transform.scale(
-                                          scale: suppressTravel ? 1.0 : sc,
-                                          child: Transform.rotate(
-                                            angle: suppressTravel
-                                                ? 0
-                                                : progress * 0.08,
-                                            child: previewChild,
-                                          ),
-                                        ),
+                                Widget moved(Widget? card) => Opacity(
+                                  opacity: op.clamp(0.0, 1.0),
+                                  child: Transform.translate(
+                                    offset: suppressTravel ? Offset.zero : drag,
+                                    child: Transform.scale(
+                                      scale: suppressTravel ? 1.0 : sc,
+                                      child: Transform.rotate(
+                                        angle: suppressTravel
+                                            ? 0
+                                            : progress * 0.08,
+                                        child: card,
                                       ),
                                     ),
-                                    if (progress.abs() > 0.1)
-                                      Positioned(
+                                  ),
+                                );
+                                final badge = progress.abs() > 0.1
+                                    ? Positioned(
                                         top: WSpace.md,
                                         left: progress > 0 ? WSpace.md : null,
                                         right: progress < 0 ? WSpace.md : null,
@@ -1690,12 +1720,32 @@ class _IndividualViewState extends State<_IndividualView>
                                                 : WDecision.keep,
                                           ),
                                         ),
+                                      )
+                                    : null;
+                                return Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    // While a card flies off, the next one
+                                    // waits at rest underneath, and the
+                                    // label goes with the card it is about.
+                                    if (outgoingStage != null) ...[
+                                      ?previewChild,
+                                      moved(
+                                        Stack(
+                                          fit: StackFit.expand,
+                                          children: [outgoingStage, ?badge],
+                                        ),
                                       ),
+                                    ] else ...[
+                                      moved(previewChild),
+                                      ?badge,
+                                    ],
                                   ],
                                 );
                               },
                               child: RepaintBoundary(
                                 child: _PreviewStage(
+                                  key: _stageKey(item.itemId),
                                   item: item,
                                   gateway: state.gateway,
                                   isActive: !_fullscreenOpen && !widget.covered,
@@ -1717,22 +1767,19 @@ class _IndividualViewState extends State<_IndividualView>
               ),
             ),
 
-            // 5. Stationary 4-Button Action Row (in front of resting preview edge)
-            Positioned(
-              left: side > 0
-                  ? constraints.maxWidth - side + WSpace.gutter
-                  : WSpace.gutter,
-              right: WSpace.gutter,
-              bottom: actionRowBottom,
-              height: 64,
-              child: AnimatedBuilder(
-                animation: _hoverAnim,
-                builder: (context, child) => _hoverAnim.value <= 0.001
-                    ? child!
-                    : const SizedBox.shrink(),
+            // 5. Stationary 4-Button Action Row, in front of the resting
+            // preview edge. It comes forward as soon as Quick Move starts to
+            // close, so the closing dock uncovers it as it will stay.
+            if (!_quickMoveExpanded)
+              Positioned(
+                left: side > 0
+                    ? constraints.maxWidth - side + WSpace.gutter
+                    : WSpace.gutter,
+                right: WSpace.gutter,
+                bottom: actionRowBottom,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
-            ),
 
             // 6. Anchored Quick Move Dock (smooth AnimatedSize expand/retract)
             Positioned(
@@ -2067,6 +2114,7 @@ class _UnifiedInfoStrip extends StatelessWidget {
 
 class _PreviewStage extends StatelessWidget {
   const _PreviewStage({
+    super.key,
     required this.item,
     required this.gateway,
     required this.isActive,
@@ -2382,34 +2430,37 @@ class _QuickMoveDock extends StatelessWidget {
             if (!proceedInTopBar)
               Row(
                 children: [
-                  Flexible(
-                    child: WPressable(
-                      borderRadius: WRadius.smAll,
-                      onTap: onToggleExpand,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: WSpace.xs,
-                          vertical: WSpace.xxs,
-                        ),
-                        child: Text(
-                          expanded
-                              ? 'Collapse'
-                              : activePreset == null
-                              ? 'Quick Move'
-                              : pinned.isEmpty
-                              ? activePreset!.name
-                              : overflow.isEmpty
-                              ? activePreset!.name
-                              : '${activePreset!.name} (+${overflow.length})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WType.caption.copyWith(color: c.inkMuted),
+                  // Takes the free space, so Proceed stays at the end.
+                  Expanded(
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: WPressable(
+                        borderRadius: WRadius.smAll,
+                        onTap: onToggleExpand,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: WSpace.xs,
+                            vertical: WSpace.xxs,
+                          ),
+                          child: Text(
+                            expanded
+                                ? 'Collapse'
+                                : activePreset == null
+                                ? 'Quick Move'
+                                : pinned.isEmpty
+                                ? activePreset!.name
+                                : overflow.isEmpty
+                                ? activePreset!.name
+                                : '${activePreset!.name} (+${overflow.length})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: WType.caption.copyWith(color: c.inkMuted),
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: WSpace.xs),
-                  const Spacer(),
                   _ProceedPill(
                     pendingCount: pendingCount,
                     onProceed: onProceed,
