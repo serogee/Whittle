@@ -171,10 +171,24 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface>
 
     // Synchronous fast path for direct local static images: zero spinner,
     // zero MethodChannel byte copy, and ResizeImagePolicy.fit prevents upscaling.
+    // A picture warmed by the review's prefetch shows at once too.
     ImageProvider? syncProvider;
+    Uint8List? cachedStill;
     if (file.isAccessible &&
         file.previewCapability == PreviewCapability.image) {
-      syncProvider = PreviewImageCache.directFileProvider(
+      syncProvider =
+          PreviewImageCache.directFileProvider(
+            file,
+            maxWidth: target.width,
+            maxHeight: target.height,
+          ) ??
+          PreviewImageCache.cachedProvider(
+            file,
+            maxWidth: target.width,
+            maxHeight: target.height,
+          );
+    } else if (file.isAccessible) {
+      cachedStill = PreviewImageCache.cachedStillFrame(
         file,
         maxWidth: target.width,
         maxHeight: target.height,
@@ -189,7 +203,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface>
           ? cachedThumb
           : null;
       _videoPosterBytes = file.previewCapability == PreviewCapability.video
-          ? cachedThumb
+          ? cachedStill ?? cachedThumb
           : null;
       _loading = syncProvider == null && file.isAccessible;
       _decodeFailed = false;

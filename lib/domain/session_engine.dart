@@ -93,7 +93,11 @@ class SessionEngine {
   /// Individual Review action: Discard, Keep, Skip, or Move.
   /// Skip clears the current mark and STILL pushes an undo entry even if
   /// already unmarked, then advances to the next item.
-  Future<({CleanupSession session, bool reachedEnd})> applyIndividualAction({
+  /// Saves a mark and moves on. [changed] holds the rows of the session that
+  /// the mark changed, so a caller can update its own copy without reading
+  /// the whole session again.
+  Future<({CleanupSession session, bool reachedEnd, List<SessionItem> changed})>
+  applyIndividualAction({
     required CleanupSession session,
     required int itemIndex,
     required DecisionType decision,
@@ -107,6 +111,7 @@ class SessionEngine {
       return (
         session: await setCurrentIndex(session, nextPos),
         reachedEnd: reachedEnd,
+        changed: const <SessionItem>[],
       );
     }
 
@@ -127,8 +132,14 @@ class SessionEngine {
       skipped: decision == DecisionType.unmarked,
     );
 
-    final updated = (await _db.loadSession(session.id)) ?? session;
-    return (session: updated, reachedEnd: reachedEnd);
+    final rows = await _db.loadFileRows(session.id, item.itemId);
+    return (
+      session: session
+          .patched(rows.items, undoCount: rows.undoCount)
+          .copyWith(currentIndex: nextPos),
+      reachedEnd: reachedEnd,
+      changed: rows.items,
+    );
   }
 
   /// Edits a single item's decision directly from Final Review (without

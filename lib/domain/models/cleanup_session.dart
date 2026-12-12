@@ -617,6 +617,16 @@ class CleanupSession {
             i.executionStatus == ExecutionStatus.trashUnavailable),
   );
 
+  /// This session with [changed] in place of the rows with the same ids.
+  CleanupSession patched(List<SessionItem> changed, {int? undoCount}) {
+    if (changed.isEmpty && undoCount == null) return this;
+    final byId = {for (final i in changed) i.itemId: i};
+    return copyWith(
+      items: [for (final i in items) byId[i.itemId] ?? i],
+      activeUndoCount: undoCount,
+    );
+  }
+
   CleanupSession copyWith({
     String? id,
     String? title,

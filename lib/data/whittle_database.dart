@@ -2240,6 +2240,36 @@ class WhittleDatabase implements FileHashCache {
     );
   }
 
+  /// The rows of [sessionId] that hold the same file as [itemId], [itemId]
+  /// included, and its undo steps: everything a new mark changes in it. Far
+  /// cheaper than [loadSession] in a large cleanup.
+  Future<({List<SessionItem> items, int undoCount})> loadFileRows(
+    String sessionId,
+    String itemId,
+  ) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      '''
+      SELECT i.*, m.title AS marked_in FROM session_items f
+      JOIN session_items i ON i.session_id = ? AND (i.item_id = f.item_id
+        OR i.uri_key = f.uri_key OR i.physical_key = f.physical_key)
+      LEFT JOIN sessions m ON m.id = i.mark_session_id
+      WHERE f.item_id = ?
+      ''',
+      [sessionId, itemId],
+    );
+    final undoCount = Sqflite.firstIntValue(
+      await db.rawQuery(
+        'SELECT COUNT(*) FROM undo_entries WHERE session_id = ? AND retired = 0',
+        [sessionId],
+      ),
+    );
+    return (
+      items: rows.map(_rowToSessionItem).toList(),
+      undoCount: undoCount ?? 0,
+    );
+  }
+
   Future<void> addSessionReviewDuration(String sessionId, int deltaMs) async {
     if (deltaMs <= 0) return;
     final db = await database;

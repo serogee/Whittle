@@ -157,6 +157,8 @@ void main() {
       await tester.tap(find.text(studyFirstFolder));
       await settle();
       await pumpUntilFound(find.text('2/4'));
+      // The count follows once the mark is saved.
+      await pumpUntilFound(find.text('Proceed (1)'));
       expect(find.text('Proceed (1)'), findsOneWidget);
 
       // Jump directly to item 3 via filmstrip semantics label.

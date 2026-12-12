@@ -15,8 +15,9 @@ typedef ElsewhereNote = ({int count, String? markedIn});
 /// One review session shared by the grid, the cards and the running total.
 ///
 /// Every change goes through a serial queue, so rapid taps never act on a
-/// stale copy of the session, and every change is written to SQLite before
-/// the screen updates (the session survives the app being killed).
+/// stale copy of the session. Every change is written to SQLite before the
+/// screen updates (the session survives the app being killed), except that
+/// [decide] moves on to the next file first and saves right after.
 class ReviewController extends ChangeNotifier {
   ReviewController({
     required this.sessionId,
@@ -104,8 +105,11 @@ class ReviewController extends ChangeNotifier {
   Future<void> get saved => _queue;
   bool _disposed = false;
 
+  /// Marks shown already and not saved yet.
+  int _unsaved = 0;
+
   int get length => session?.items.length ?? 0;
-  bool get canUndo => (session?.activeUndoCount ?? 0) > 0;
+  bool get canUndo => _unsaved > 0 || (session?.activeUndoCount ?? 0) > 0;
   bool get atEnd => length == 0 || currentIndex >= length - 1;
 
   SessionItem? get currentItem {
@@ -371,26 +375,61 @@ class ReviewController extends ChangeNotifier {
 
   /// Cards decision on the current file, then advance. At the last file the
   /// view returns to the grid with that file in focus.
-  Future<void> decide(DecisionType decision, {MovePreset? preset}) =>
-      _run(() async {
+  /// Marks the current file and moves on to the next one at once; the mark
+  /// is saved right after, in order with every other change. If saving fails,
+  /// the review goes back to that file.
+  Future<void> decide(DecisionType decision, {MovePreset? preset}) {
+    final shown = session;
+    if (shown == null || shown.items.isEmpty) return _run(() async {});
+    final index = currentIndex.clamp(0, shown.items.length - 1);
+    final itemId = shown.items[index].itemId;
+    focusIndex = index;
+    if (index >= shown.items.length - 1) {
+      mode = ReviewMode.grid;
+    } else {
+      currentIndex = index + 1;
+    }
+    _unsaved++;
+    _notify();
+    return _run(() async {
+      try {
         final s = session;
-        if (s == null || s.items.isEmpty) return;
-        final index = currentIndex.clamp(0, s.items.length - 1);
+        final at = s?.items.indexWhere((i) => i.itemId == itemId) ?? -1;
+        // Another cleanup took the file meanwhile.
+        if (s == null || at < 0) return;
         final res = await engine.applyIndividualAction(
           session: s,
-          itemIndex: index,
+          itemIndex: at,
           decision: decision,
           movePreset: preset,
         );
-        _show(res.session);
+        // Only the marked file changed: no need to read every file again.
+        _show(
+          _all!.patched(res.changed, undoCount: res.session.activeUndoCount),
+        );
         changed = true;
-        focusIndex = index;
-        if (res.reachedEnd) {
-          mode = ReviewMode.grid;
-        } else {
-          currentIndex = res.session.currentIndex;
-        }
-      });
+      } catch (_) {
+        await _backTo(itemId);
+        rethrow;
+      } finally {
+        _unsaved--;
+      }
+    });
+  }
+
+  /// Shows the saved session again, at [itemId].
+  Future<void> _backTo(String itemId) async {
+    try {
+      final loaded = await db.loadSession(sessionId);
+      if (loaded != null) _show(loaded);
+    } catch (_) {}
+    final at = session?.items.indexWhere((i) => i.itemId == itemId) ?? -1;
+    if (at >= 0) {
+      currentIndex = at;
+      focusIndex = at;
+      mode = ReviewMode.cards;
+    }
+  }
 
   /// Undoes the last decision; returns the index it touched.
   Future<void> undo() => _run(() async {
