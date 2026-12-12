@@ -1420,8 +1420,10 @@ class _IndividualViewState extends State<_IndividualView>
       (false, false) => 34.0,
     };
     final actionRowBottom = collapsedDockH + WSpace.xs;
+    // Fits the 48dp Undo and Skip circles with their labels at 1.5x text.
+    const actionRowHeight = 76.0;
     // Resting preview bottom extends behind the top ~1/3 of the 60dp buttons.
-    final restingPreviewBottom = actionRowBottom + 42.0;
+    final restingPreviewBottom = actionRowBottom + actionRowHeight / 2 + 10;
 
     void handleVerticalDragEnd(DragEndDetails details) {
       final vy = details.primaryVelocity ?? 0;
@@ -1448,7 +1450,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: () => _decide(DecisionType.discard, throwDir: -1),
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.undo_rounded,
           label: 'Undo',
           showLabel: true,
@@ -1460,7 +1462,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: c.canUndo ? c.undo : null,
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.skip_next_rounded,
           label: 'Skip',
           showLabel: true,
@@ -1546,7 +1548,7 @@ class _IndividualViewState extends State<_IndividualView>
                     : WSpace.gutter,
                 right: WSpace.gutter,
                 bottom: actionRowBottom,
-                height: 64,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
 
@@ -1724,7 +1726,7 @@ class _IndividualViewState extends State<_IndividualView>
                     : WSpace.gutter,
                 right: WSpace.gutter,
                 bottom: actionRowBottom,
-                height: 64,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
 
