@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -9,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/duplicate_scanner.dart' show FileHashCache;
+import '../domain/library_reviews.dart';
 import '../domain/models/cleanup_history.dart';
 import '../domain/models/cleanup_session.dart';
 import '../domain/models/file_entry.dart';
@@ -132,6 +134,11 @@ class WhittleDatabase implements FileHashCache {
         await _upgradeToV7(db);
         await _upgradeToV8(db);
         await _upgradeToV9(db);
+        await _upgradeToV10(db);
+        await _upgradeToV11(db);
+        await _upgradeToV12(db);
+        await _upgradeToV13(db);
+        await _upgradeToV14(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -142,36 +149,16 @@ class WhittleDatabase implements FileHashCache {
         if (oldVersion < 7) await _upgradeToV7(db);
         if (oldVersion < 8) await _upgradeToV8(db);
         if (oldVersion < 9) await _upgradeToV9(db);
+        if (oldVersion < 10) await _upgradeToV10(db);
+        if (oldVersion < 11) await _upgradeToV11(db);
+        if (oldVersion < 12) await _upgradeToV12(db);
+        if (oldVersion < 13) await _upgradeToV13(db);
+        if (oldVersion < 14) await _upgradeToV14(db);
       },
     );
   }
 
-  static const int schemaVersion = 9;
-
-  /// Stable primary key used to track applied Keep decisions across sessions.
-  /// Prefers MediaStore URI (numeric ID survives rename/move) and falls back
-  /// to canonical physicalKey/URI for folder-backed files.
-  static String reviewedFileKey(FileEntry file) {
-    if (file.uri.startsWith('content://media/')) return file.uri;
-    return file.physicalKey.isNotEmpty ? file.physicalKey : file.uri;
-  }
-
-  /// All identity keys for [file] so decisions recorded via plain-path Files
-  /// (`physicalKey`) and MediaStore (`content://media/...` + `physicalKey`)
-  /// match each other in Group Cleanup.
-  static Set<String> reviewedFileKeys(FileEntry file) {
-    final keys = <String>{};
-    if (file.uri.startsWith('content://media/')) {
-      keys.add(file.uri);
-    }
-    if (file.physicalKey.isNotEmpty) {
-      keys.add(file.physicalKey);
-    }
-    if (keys.isEmpty) {
-      keys.add(file.uri);
-    }
-    return keys;
-  }
+  static const int schemaVersion = 14;
 
   @visibleForTesting
   static Future<void> createV1SchemaForTest(Database db) =>
@@ -219,6 +206,36 @@ class WhittleDatabase implements FileHashCache {
     await helper._upgradeToV6(db);
     await helper._upgradeToV7(db);
     await helper._upgradeToV8(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV9SchemaForTest(Database db) async {
+    await createV8SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV9(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV10SchemaForTest(Database db) async {
+    await createV9SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV10(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV11SchemaForTest(Database db) async {
+    await createV10SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV11(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV12SchemaForTest(Database db) async {
+    await createV11SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV12(db);
+  }
+
+  @visibleForTesting
+  static Future<void> createV13SchemaForTest(Database db) async {
+    await createV12SchemaForTest(db);
+    await WhittleDatabase()._upgradeToV13(db);
   }
 
   Future<void> _createV1(Database db) async {
@@ -795,9 +812,336 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
+  /// v10: skipped files, where a session came from, and which scan last saw
+  /// each indexed file. Existing rows are left as they are.
+  Future<void> _upgradeToV10(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute(
+        'ALTER TABLE session_items ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0',
+      );
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_key TEXT');
+      await txn.execute('ALTER TABLE sessions ADD COLUMN source_filter TEXT');
+      await txn.execute(
+        'ALTER TABLE library_files ADD COLUMN scan_id INTEGER NOT NULL DEFAULT 0',
+      );
+    });
+  }
+
+  /// v11: when a file was marked or joined its cleanup, to compare with when
+  /// it was kept; the other copies of a duplicate; and a cleanup's exact
+  /// filter, which its shown name does not say. All are empty for older rows.
+  Future<void> _upgradeToV11(Database db) async {
+    await db.transaction((txn) async {
+      for (final column in const [
+        'decided_at INTEGER',
+        'added_at INTEGER',
+        'copies_json TEXT',
+      ]) {
+        await txn.execute('ALTER TABLE session_items ADD COLUMN $column');
+      }
+      await txn.execute('ALTER TABLE sessions ADD COLUMN filter_key TEXT');
+    });
+  }
+
+  /// v12: when a file was moved after it was marked, and where to. Empty for
+  /// older rows.
+  Future<void> _upgradeToV12(Database db) async {
+    await db.transaction((txn) async {
+      for (final column in const ['moved_at INTEGER', 'moved_to TEXT']) {
+        await txn.execute('ALTER TABLE session_items ADD COLUMN $column');
+      }
+    });
+  }
+
+  /// v13: marks are shared. Each file gets its [FileEntry.reviewKeys] in
+  /// columns of their own, to find it in other cleanups, and each mark says in
+  /// which cleanup it was set. A file that was marked in one cleanup and not in
+  /// another takes over that mark there.
+  Future<void> _upgradeToV13(Database db) async {
+    await db.transaction((txn) async {
+      for (final column in const [
+        'uri_key TEXT',
+        'physical_key TEXT',
+        'mark_session_id TEXT',
+      ]) {
+        await txn.execute('ALTER TABLE session_items ADD COLUMN $column');
+      }
+      await txn.execute(
+        'ALTER TABLE undo_entries ADD COLUMN previous_mark_session_id TEXT',
+      );
+      var last = 0;
+      while (true) {
+        final rows = await txn.rawQuery(
+          'SELECT rowid AS n, file_json FROM session_items '
+          'WHERE rowid > ? ORDER BY rowid LIMIT 2000',
+          [last],
+        );
+        if (rows.isEmpty) break;
+        last = (rows.last['n']! as num).toInt();
+        final keys = await _offUiThread(
+          [for (final r in rows) r['file_json']! as String],
+          (jsons) => [
+            for (final json in jsons)
+              if (_decodeFiles([json]).firstOrNull case final file?)
+                _keyColumns(file)
+              else
+                null,
+          ],
+        );
+        final batch = txn.batch();
+        for (final (i, columns) in keys.indexed) {
+          if (columns == null) continue;
+          batch.update(
+            'session_items',
+            columns,
+            where: 'rowid = ?',
+            whereArgs: [rows[i]['n']],
+          );
+        }
+        await batch.commit(noResult: true);
+      }
+      for (final column in const ['uri_key', 'physical_key']) {
+        await txn.execute(
+          'CREATE INDEX idx_session_items_$column ON session_items($column)',
+        );
+      }
+
+      await _settleKept(txn);
+      final marks = await _savedMarks(txn);
+      if (marks.isEmpty) return;
+      final open = await txn.query(
+        'session_items',
+        columns: ['item_id', 'uri_key', 'physical_key'],
+        where: "applied = 0 AND decision = 'unmarked' AND $_realSession",
+      );
+      final batch = txn.batch();
+      for (final row in open) {
+        final mark = _markFor(marks, [row['uri_key'], row['physical_key']]);
+        if (mark == null) continue;
+        batch.update(
+          'session_items',
+          {...mark, 'skipped': 0},
+          where: 'item_id = ?',
+          whereArgs: [row['item_id']],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// Files with no choice yet that another cleanup kept since they joined are
+  /// done. From now on that happens when the Keep is applied. A Keep from
+  /// before does not count: the user chose to look at those again.
+  static Future<void> _settleKept(Transaction txn) async {
+    final rows = await txn.rawQuery('''
+      SELECT i.item_id, i.file_json, MAX(a.applied_at) AS at
+      FROM session_items i
+      JOIN sessions s ON s.id = i.session_id
+      JOIN applied_reviewed_files a
+        ON a.file_key = i.uri_key OR a.file_key = i.physical_key
+      WHERE i.applied = 0 AND i.decision = 'unmarked'
+        AND a.applied_at > COALESCE(i.added_at, s.created_at)
+      GROUP BY i.item_id
+    ''');
+    final batch = txn.batch();
+    for (final row in rows) {
+      final file = _decodeFiles([row['file_json']! as String]).firstOrNull;
+      final at = (row['at']! as num).toInt();
+      if (file == null || file.modifiedAt.millisecondsSinceEpoch > at) continue;
+      batch.update(
+        'session_items',
+        {
+          'decision': DecisionType.keep.name,
+          'execution_status': ExecutionStatus.succeeded.name,
+          'applied': 1,
+          'skipped': 0,
+          // Which cleanup that was is not known.
+          'mark_session_id': '',
+        },
+        where: 'item_id = ?',
+        whereArgs: [row['item_id']],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// v14: a kept or moved file can be marked again. What was applied to it is
+  /// saved meanwhile, for when that mark is taken back.
+  Future<void> _upgradeToV14(Database db) async {
+    await db.transaction((txn) async {
+      for (final column in const ['reviewed_decision', 'reviewed_label']) {
+        await txn.execute('ALTER TABLE session_items ADD COLUMN $column TEXT');
+      }
+    });
+  }
+
+  // ---------------- Shared marks ----------------
+
+  /// Leaves out the sample cleanups of old versions.
+  static const String _realSession =
+      "session_id NOT IN (SELECT id FROM sessions WHERE kind = 'sample')";
+
+  static Map<String, Object?> _keyColumns(FileEntry file) => {
+    'uri_key': file.uriKey,
+    'physical_key': file.pathKey,
+  };
+
+  /// Everything a mark consists of.
+  static const List<String> _markColumns = [
+    'decision',
+    'destination_preset_id',
+    'destination_label',
+    'destination_uri',
+    'decided_at',
+    'moved_at',
+    'moved_to',
+    'execution_status',
+    'last_error',
+    'conflict_resolution',
+    'mark_session_id',
+  ];
+
+  static const Map<String, Object?> _noMark = {
+    'decision': 'unmarked',
+    'decided_at': null,
+    'mark_session_id': null,
+    'destination_preset_id': null,
+    'destination_label': null,
+    'destination_uri': null,
+  };
+
+  /// The marks of every file that is marked but not applied yet, by its keys.
+  static Future<Map<String, List<Map<String, Object?>>>> _savedMarks(
+    DatabaseExecutor db,
+  ) async {
+    final rows = await db.query(
+      'session_items',
+      columns: ['session_id', 'uri_key', 'physical_key', ..._markColumns],
+      where: "applied = 0 AND decision != 'unmarked' AND $_realSession",
+    );
+    final marks = <String, List<Map<String, Object?>>>{};
+    for (final row in rows) {
+      for (final key in [row['uri_key'], row['physical_key']]) {
+        if (key is String) (marks[key] ??= []).add(row);
+      }
+    }
+    return marks;
+  }
+
+  /// The one mark a file with these [keys] has. Null when it has none, and
+  /// when cleanups from before marks were shared do not agree on it.
+  static Map<String, Object?>? _markFor(
+    Map<String, List<Map<String, Object?>>> marks,
+    Iterable<Object?> keys,
+  ) {
+    final found = [for (final key in keys) ...?marks[key]];
+    if (found.isEmpty) return null;
+    final first = found.first;
+    if (!found.every((other) => _sameMark(other, first))) return null;
+    return {
+      for (final column in _markColumns) column: first[column],
+      'mark_session_id': first['mark_session_id'] ?? first['session_id'],
+      // Cut off while it was applied, so nobody knows how that went.
+      if (first['execution_status'] == ExecutionStatus.inProgress.name)
+        'execution_status': ExecutionStatus.needsInspection.name,
+    };
+  }
+
+  static bool _sameMark(Map<String, Object?> a, Map<String, Object?> b) =>
+      a['decision'] == b['decision'] &&
+      a['destination_uri'] == b['destination_uri'];
+
+  static Future<Map<String, Object?>?> _itemRow(
+    Transaction txn,
+    String itemId,
+  ) async => (await txn.query(
+    'session_items',
+    where: 'item_id = ?',
+    whereArgs: [itemId],
+  )).firstOrNull;
+
+  /// Whether a Keep or Move was applied to this file, also when it has a new
+  /// mark since.
+  static bool _wasReviewed(Map<String, Object?> row) =>
+      row['applied'] == 1 || row['reviewed_decision'] != null;
+
+  /// The file of the item [row] in other cleanups, unless it was deleted there.
+  static Future<List<Map<String, Object?>>> _sameFileElsewhere(
+    Transaction txn,
+    Map<String, Object?> row,
+  ) => txn.query(
+    'session_items',
+    where:
+        '(uri_key = ? OR physical_key = ?) AND item_id != ? '
+        "AND (applied = 0 OR decision IN ('keep', 'move')) AND $_realSession",
+    whereArgs: [
+      // An empty key is never saved, so it finds nothing.
+      row['uri_key'] ?? '',
+      row['physical_key'] ?? '',
+      row['item_id'],
+    ],
+  );
+
+  /// Writes a mark to all [itemIds] of a file. An item whose last apply had an
+  /// uncertain outcome keeps `needsInspection` and its error, so it is never
+  /// silently queued and applied twice. A kept or moved file waits for its new
+  /// mark to be applied, and is kept or moved again without one.
+  static Future<void> _writeMark(
+    Transaction txn,
+    List<String> itemIds,
+    Map<String, Object?> mark,
+  ) async {
+    final places = List.filled(itemIds.length, '?').join(',');
+    await txn.rawUpdate(
+      'UPDATE session_items SET applied = 0, reviewed_decision = decision, '
+      'reviewed_label = destination_label '
+      'WHERE item_id IN ($places) AND applied = 1',
+      itemIds,
+    );
+    await txn.update(
+      'session_items',
+      {...mark, 'moved_at': null, 'moved_to': null},
+      where: 'item_id IN ($places)',
+      whereArgs: itemIds,
+    );
+    await txn.update(
+      'session_items',
+      {
+        'execution_status': ExecutionStatus.pending.name,
+        'last_error': null,
+        'conflict_resolution': null,
+      },
+      where: 'item_id IN ($places) AND execution_status != ?',
+      whereArgs: [...itemIds, ExecutionStatus.needsInspection.name],
+    );
+    if (mark['decision'] != DecisionType.unmarked.name) return;
+    await txn.rawUpdate(
+      'UPDATE session_items SET applied = 1, decision = reviewed_decision, '
+      'destination_label = reviewed_label, execution_status = ?, '
+      'reviewed_decision = NULL, reviewed_label = NULL '
+      'WHERE item_id IN ($places) AND reviewed_decision IS NOT NULL '
+      'AND execution_status != ?',
+      [
+        ExecutionStatus.succeeded.name,
+        ...itemIds,
+        ExecutionStatus.needsInspection.name,
+      ],
+    );
+  }
+
+  static Future<void> _deleteUndo(Transaction txn, List<String> itemIds) async {
+    if (itemIds.isEmpty) return;
+    await txn.delete(
+      'undo_entries',
+      where: 'item_id IN (${List.filled(itemIds.length, '?').join(',')})',
+      whereArgs: itemIds,
+    );
+  }
+
   // ---------------- Reviewed progress (zero-drift) ----------------
 
-  /// Records that [files] had a Keep decision applied in Final Review.
+  /// Records that [files] were reviewed and are still there: a Keep or a Move
+  /// was applied to them. Give a moved file as it is in its new folder.
   Future<void> markFilesAppliedReviewed(Iterable<FileEntry> files) async {
     final list = files.toList();
     if (list.isEmpty) return;
@@ -805,66 +1149,180 @@ class WhittleDatabase implements FileHashCache {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final batch = db.batch();
     for (final file in list) {
-      for (final key in reviewedFileKeys(file)) {
+      // Moving a file can give it a new date, which is not an edit.
+      final at = max(nowMs, file.modifiedAt.millisecondsSinceEpoch);
+      for (final key in file.reviewKeys) {
         batch.insert('applied_reviewed_files', {
           'file_key': key,
-          'applied_at': nowMs,
+          'applied_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }
     await batch.commit(noResult: true);
   }
 
-  /// Computes confirmed-applied and active-pending reviewed file keys directly
-  /// from `applied_reviewed_files` and live `session_items` (zero drift on
-  /// undo, item removal, or session deletion).
-  Future<({Set<String> appliedKeys, Set<String> pendingKeys})>
-  loadReviewedProgressKeys({String? kind}) async {
+  /// Indexed files that were kept, with the time of that apply. A file that
+  /// changed later, or a newer one saved under the same name, is not kept.
+  ///
+  /// Both halves start from the kept files, so each one is an index lookup.
+  static const String _keptFiles = '''
+    SELECT l.uri AS uri, a.applied_at AS applied_at
+    FROM applied_reviewed_files a
+    JOIN library_files l ON l.uri = a.file_key
+    WHERE l.modified_at <= a.applied_at
+    UNION ALL
+    SELECT l.uri, a.applied_at
+    FROM applied_reviewed_files a
+    JOIN library_files l ON l.physical_key = LOWER(a.file_key)
+    WHERE l.modified_at <= a.applied_at
+  ''';
+
+  /// When each of [files] was last kept, by uri. The same rule as
+  /// [_keptFiles], also for files that are not indexed.
+  Future<Map<String, DateTime>> keptTimes(Iterable<FileEntry> files) async {
+    final list = files.toList();
+    if (list.isEmpty) return const {};
     final db = await database;
-    final appliedKeys = <String>{};
-    final pendingKeys = <String>{};
+    final keys = {for (final f in list) ...f.reviewKeys}.toList();
+    final at = <String, int>{};
+    for (var i = 0; i < keys.length; i += _maxIn) {
+      final some = keys.sublist(i, min(i + _maxIn, keys.length));
+      final rows = await db.query(
+        'applied_reviewed_files',
+        where: 'file_key IN (${List.filled(some.length, '?').join(',')})',
+        whereArgs: some,
+      );
+      for (final row in rows) {
+        at[row['file_key']! as String] = (row['applied_at']! as num).toInt();
+      }
+    }
+    final kept = <String, DateTime>{};
+    for (final f in list) {
+      final times = [for (final key in f.reviewKeys) ?at[key]];
+      if (times.isEmpty) continue;
+      final last = times.reduce(max);
+      if (f.modifiedAt.millisecondsSinceEpoch > last) continue;
+      kept[f.uri] = DateTime.fromMillisecondsSinceEpoch(last);
+    }
+    return kept;
+  }
 
-    final appliedRows = await db.query(
-      'applied_reviewed_files',
-      columns: ['file_key'],
+  /// SQL condition over `library_files` that leaves out kept files.
+  static const String notKept = 'uri NOT IN (SELECT uri FROM ($_keptFiles))';
+
+  /// What is already decided about the indexed files, read live so undo,
+  /// removed files and finished sessions count right away.
+  Future<LibraryReviews> loadLibraryReviews() async {
+    final db = await database;
+    final kept = await db.rawQuery(
+      'SELECT uri, MAX(applied_at) AS at FROM ($_keptFiles) GROUP BY uri',
     );
-    for (final row in appliedRows) {
-      final key = row['file_key'] as String?;
-      if (key != null && key.isNotEmpty) appliedKeys.add(key);
-    }
+    return LibraryReviews(
+      keptAt: {
+        for (final row in kept)
+          row['uri']! as String: DateTime.fromMillisecondsSinceEpoch(
+            (row['at']! as num).toInt(),
+          ),
+      },
+      markedKeys: await markedFileKeys(),
+    );
+  }
 
-    final itemRows = kind == null
-        ? await db.rawQuery('''
-            SELECT file_json, decision, applied
-            FROM session_items
-            WHERE decision != 'unmarked'
-          ''')
-        : await db.rawQuery(
-            '''
-            SELECT si.file_json, si.decision, si.applied
-            FROM session_items si
-            INNER JOIN sessions s ON s.id = si.session_id
-            WHERE (s.kind = ? OR s.kind IS NULL)
-              AND si.decision != 'unmarked'
-          ''',
-            [kind],
-          );
+  /// [FileEntry.reviewKeys] of every file marked but not applied yet.
+  Future<Set<String>> markedFileKeys() =>
+      _sessionFileKeys("i.applied = 0 AND i.decision != 'unmarked'");
 
-    for (final row in itemRows) {
-      try {
-        final file = FileEntry.fromJson(
-          jsonDecode(row['file_json'] as String) as Map<String, dynamic>,
-        );
-        final keys = reviewedFileKeys(file);
-        if ((row['applied'] as int? ?? 0) == 1) {
-          appliedKeys.addAll(keys);
-        } else {
-          pendingKeys.addAll(keys);
-        }
-      } catch (_) {}
-    }
+  /// The id of the cleanup where each file was marked that is not applied yet,
+  /// by its [FileEntry.reviewKeys].
+  Future<Map<String, String>> markedIn() async {
+    final db = await database;
+    final rows = await db.query(
+      'session_items',
+      columns: [
+        'uri_key',
+        'physical_key',
+        'COALESCE(mark_session_id, session_id) AS marked_in',
+      ],
+      where: "applied = 0 AND decision != 'unmarked' AND $_realSession",
+    );
+    return {
+      for (final r in rows)
+        for (final key in [r['uri_key'], r['physical_key']])
+          if (key is String) key: r['marked_in']! as String,
+    };
+  }
 
-    return (appliedKeys: appliedKeys, pendingKeys: pendingKeys);
+  /// [FileEntry.reviewKeys] of every file marked Discard but not applied yet.
+  /// Such a file is not a copy to rely on.
+  Future<Set<String>> discardFileKeys() =>
+      _sessionFileKeys("i.applied = 0 AND i.decision = 'discard'");
+
+  /// The other copies a duplicate scan found of these [files], by uri, when an
+  /// unfinished cleanup saved some.
+  Future<Map<String, List<FileEntry>>> savedCopies(
+    Iterable<FileEntry> files,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      'session_items',
+      columns: ['uri_key', 'physical_key', 'copies_json'],
+      where: 'applied = 0 AND copies_json IS NOT NULL AND $_realSession',
+    );
+    final byKey = {
+      for (final r in rows)
+        for (final key in [r['uri_key'], r['physical_key']])
+          if (key is String) key: r['copies_json'],
+    };
+    return {
+      for (final f in files)
+        if (f.reviewKeys.map((k) => byKey[k]).nonNulls.firstOrNull
+            case final json?)
+          f.uri: _decodeCopies(json),
+    };
+  }
+
+  /// [FileEntry.reviewKeys] of every file in [sessionIds].
+  Future<Set<String>> fileKeysInSessions(List<String> sessionIds) =>
+      _sessionFileKeys(
+        'i.session_id IN (${List.filled(sessionIds.length, '?').join(',')})',
+        sessionIds,
+      );
+
+  /// Files marked Keep, but not applied yet, in any session other than
+  /// [sessionId]: the session's title by [FileEntry.reviewKeys].
+  Future<Map<String, String>> waitingKeepsOutside(String sessionId) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      '''
+      SELECT i.uri_key, i.physical_key, s.title FROM session_items i
+      JOIN sessions s ON s.id = i.session_id
+      WHERE COALESCE(s.kind, 'real') != 'sample'
+        AND i.applied = 0 AND i.decision = 'keep' AND i.session_id != ?
+      ''',
+      [sessionId],
+    );
+    return {
+      for (final r in rows)
+        for (final key in [r['uri_key'], r['physical_key']])
+          if (key is String) key: r['title']! as String,
+    };
+  }
+
+  Future<Set<String>> _sessionFileKeys(
+    String where, [
+    List<Object?> args = const [],
+  ]) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT i.uri_key, i.physical_key FROM session_items i
+      JOIN sessions s ON s.id = i.session_id
+      WHERE COALESCE(s.kind, 'real') != 'sample' AND $where
+    ''', args);
+    return {
+      for (final r in rows)
+        for (final key in [r['uri_key'], r['physical_key']])
+          if (key is String) key,
+    };
   }
 
   // ---------------- File hashes ----------------
@@ -920,66 +1378,215 @@ class WhittleDatabase implements FileHashCache {
   /// to work while Group Cleanup, Home suggestions, and Search never duplicate
   /// the same photo/video/audio file.
   static List<FileEntry> deduplicateLibraryFiles(List<FileEntry> files) {
-    int rank(FileSourceType type) => switch (type) {
-      FileSourceType.mediaStore => 3,
-      FileSourceType.directFile => 2,
-      FileSourceType.saf => 1,
-    };
-
     final byKey = <String, FileEntry>{};
     for (final f in files) {
       if (f.isDirectory) continue;
-      final key = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
-          .toLowerCase();
+      final key = _physicalKey(f);
       final existing = byKey[key];
-      if (existing == null || rank(f.sourceType) > rank(existing.sourceType)) {
+      if (existing == null ||
+          _sourceRank(f.sourceType) > _sourceRank(existing.sourceType)) {
         byKey[key] = f;
       }
     }
     return byKey.values.toList();
   }
 
-  /// Replaces the whole index in one transaction, deduplicating by physical
-  /// file and storing normalized `parent_rel` for exact subfolder queries.
-  Future<void> replaceLibrary(
-    List<FileEntry> files,
-    DateTime indexedAt, {
-    String storageRoot = '/storage/emulated/0',
-  }) async {
-    final deduped = deduplicateLibraryFiles(files);
+  static int _sourceRank(FileSourceType type) => switch (type) {
+    FileSourceType.mediaStore => 3,
+    FileSourceType.directFile => 2,
+    FileSourceType.saf => 1,
+  };
+
+  static String _physicalKey(FileEntry f) =>
+      (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri).toLowerCase();
+
+  /// SQLite on older phones takes at most 999 values in one statement.
+  static const int _maxIn = 500;
+
+  /// Below this many rows, starting another isolate costs more than it saves.
+  static const int _isolateFrom = 200;
+
+  /// Runs [work] over [items] away from the UI thread when there are enough
+  /// of them to be felt as a stutter.
+  static Future<R> _offUiThread<T, R>(
+    List<T> items,
+    R Function(List<T> items) work,
+  ) async => items.length < _isolateFrom
+      ? work(items)
+      : await Isolate.run(() => work(items));
+
+  /// A number no saved file carries yet, for a new scan to mark files with.
+  Future<int> nextLibraryScanId() async {
     final db = await database;
-    await db.transaction((txn) async {
-      await txn.delete('library_files');
-      var batch = txn.batch();
-      var pending = 0;
-      for (final f in deduped) {
-        final parentRel = normalizeFolderRelPath(f.parentPath, storageRoot);
-        final physKey = (f.physicalKey.isNotEmpty ? f.physicalKey : f.uri)
-            .toLowerCase();
-        batch.insert('library_files', {
-          'uri': f.uri,
-          'name': f.name,
-          'ext': f.extension.toLowerCase(),
-          'parent_path': f.parentPath,
-          'parent_rel': parentRel,
-          'physical_key': physKey,
-          'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
-          'modified_at': f.modifiedAt.millisecondsSinceEpoch,
-          'category': f.category.name,
-          'file_json': jsonEncode(f.toJson()),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-        if (++pending == 500) {
-          await batch.commit(noResult: true);
-          batch = txn.batch();
-          pending = 0;
+    final rows = await db.rawQuery(
+      'SELECT COALESCE(MAX(scan_id), 0) + 1 AS id FROM library_files',
+    );
+    return (rows.first['id'] as num).toInt();
+  }
+
+  /// Saves one page of a scan in its own short transaction, so a session can
+  /// still open while a long scan runs. Only new or changed files are
+  /// written; the rest are just marked as seen by [scanId].
+  ///
+  /// [isRemoved] is asked right before saving, and leaves out files that were
+  /// deleted or moved after the scan listed them.
+  Future<void> saveLibraryPage(
+    List<FileEntry> files, {
+    required int scanId,
+    String storageRoot = '/storage/emulated/0',
+    bool Function(FileEntry file)? isRemoved,
+  }) async {
+    for (var i = 0; i < files.length; i += _maxIn) {
+      final page = files.sublist(i, min(i + _maxIn, files.length));
+      final rows = await _offUiThread(
+        page,
+        (page) => _libraryRows(page, scanId, storageRoot),
+      );
+      if (isRemoved != null) {
+        final removed = {
+          for (final f in page)
+            if (isRemoved(f)) f.uri,
+        };
+        rows.removeWhere((r) => removed.contains(r['uri']));
+      }
+      if (rows.isEmpty) continue;
+      final db = await database;
+      await db.transaction((txn) => _saveLibraryRows(txn, rows, scanId));
+    }
+  }
+
+  static List<Map<String, Object?>> _libraryRows(
+    List<FileEntry> files,
+    int scanId,
+    String storageRoot,
+  ) => [
+    for (final f in deduplicateLibraryFiles(files))
+      {
+        'uri': f.uri,
+        'name': f.name,
+        'ext': f.extension.toLowerCase(),
+        'parent_path': f.parentPath,
+        'parent_rel': normalizeFolderRelPath(f.parentPath, storageRoot),
+        'physical_key': _physicalKey(f),
+        'size_bytes': f.sizeBytes < 0 ? 0 : f.sizeBytes,
+        'modified_at': f.modifiedAt.millisecondsSinceEpoch,
+        'category': f.category.name,
+        'file_json': jsonEncode(f.toJson()),
+        'scan_id': scanId,
+      },
+  ];
+
+  static Future<void> _saveLibraryRows(
+    Transaction txn,
+    List<Map<String, Object?>> rows,
+    int scanId,
+  ) async {
+    final saved = <String, Map<String, Object?>>{};
+    final savedByKey = <String, List<Map<String, Object?>>>{};
+    for (final column in const ['uri', 'physical_key']) {
+      final found = await txn.query(
+        'library_files',
+        columns: ['uri', 'physical_key', 'scan_id', 'file_json'],
+        where: '$column IN (${List.filled(rows.length, '?').join(',')})',
+        whereArgs: [for (final r in rows) r[column]],
+      );
+      for (final row in found) {
+        if (column == 'uri') {
+          saved[row['uri']! as String] = row;
+        } else {
+          (savedByKey[row['physical_key']! as String] ??= []).add(row);
         }
       }
-      await batch.commit(noResult: true);
+    }
+
+    int rankOf(Object? fileJson) => _sourceRank(
+      FileSourceType.fromName(
+        (jsonDecode(fileJson! as String) as Map)['sourceType'] as String? ?? '',
+      ),
+    );
+
+    final batch = txn.batch();
+    final unchanged = <String>[];
+    for (final row in rows) {
+      final uri = row['uri']! as String;
+      final others = (savedByKey[row['physical_key']] ?? const [])
+          .where((o) => o['uri'] != uri)
+          .toList();
+      // The same file can be listed twice, by MediaStore and by folder. The
+      // better source from this scan wins; rows from an older scan never do.
+      if (others.any(
+        (o) =>
+            o['scan_id'] == scanId &&
+            rankOf(o['file_json']) >= rankOf(row['file_json']),
+      )) {
+        continue;
+      }
+      for (final o in others) {
+        batch.delete('library_files', where: 'uri = ?', whereArgs: [o['uri']]);
+      }
+      if (saved[uri]?['file_json'] == row['file_json']) {
+        unchanged.add(uri);
+      } else {
+        batch.insert(
+          'library_files',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    }
+    if (unchanged.isNotEmpty) {
+      batch.rawUpdate(
+        'UPDATE library_files SET scan_id = ? '
+        'WHERE uri IN (${List.filled(unchanged.length, '?').join(',')})',
+        [scanId, ...unchanged],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Ends a scan that listed everything: files it did not see are gone.
+  /// Never call this for a scan that failed or stopped early.
+  Future<void> finishLibraryScan(int scanId, DateTime indexedAt) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'library_files',
+        where: 'scan_id != ?',
+        whereArgs: [scanId],
+      );
       await txn.insert('library_meta', {
         'key': 'indexed_at',
         'value': '${indexedAt.millisecondsSinceEpoch}',
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
+  }
+
+  /// Makes the index hold exactly [files], as one whole scan would.
+  @visibleForTesting
+  Future<void> replaceLibrary(
+    List<FileEntry> files,
+    DateTime indexedAt, {
+    String storageRoot = '/storage/emulated/0',
+  }) async {
+    final scanId = await nextLibraryScanId();
+    await saveLibraryPage(files, scanId: scanId, storageRoot: storageRoot);
+    await finishLibraryScan(scanId, indexedAt);
+  }
+
+  /// The saved entries for [uris], keyed by uri.
+  Future<Map<String, FileEntry>> libraryFilesByUri(List<String> uris) async {
+    final out = <String, FileEntry>{};
+    for (var i = 0; i < uris.length; i += _maxIn) {
+      final chunk = uris.sublist(i, min(i + _maxIn, uris.length));
+      final found = await libraryFiles(
+        where: 'uri IN (${List.filled(chunk.length, '?').join(',')})',
+        args: chunk,
+      );
+      for (final f in found) {
+        out[f.uri] = f;
+      }
+    }
+    return out;
   }
 
   Future<DateTime?> libraryIndexedAt() async {
@@ -1007,13 +1614,19 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
-  Future<void> removeLibraryUris(Iterable<String> uris) async {
-    final list = uris.toList();
+  /// The library can know a file by another uri than the cleanup it was in,
+  /// so it is also found by its place.
+  Future<void> removeLibraryFiles(Iterable<FileEntry> files) async {
+    final list = files.toList();
     if (list.isEmpty) return;
     final db = await database;
     final batch = db.batch();
-    for (final u in list) {
-      batch.delete('library_files', where: 'uri = ?', whereArgs: [u]);
+    for (final f in list) {
+      batch.delete(
+        'library_files',
+        where: 'uri = ? OR physical_key = ?',
+        whereArgs: [f.uri, _physicalKey(f)],
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -1051,14 +1664,36 @@ class WhittleDatabase implements FileHashCache {
       orderBy: orderBy,
       limit: limit,
     );
-    final out = <FileEntry>[];
-    for (final r in rows) {
-      try {
-        out.add(
-          FileEntry.fromJson(
-            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
-          ),
+    return _offUiThread([
+      for (final r in rows) r['file_json']! as String,
+    ], _decodeFiles);
+  }
+
+  /// Indexed files with any of these [FileEntry.reviewKeys], except kept ones.
+  Future<List<FileEntry>> libraryFilesByKeys(Set<String> keys) async {
+    final byUri = <String, FileEntry>{};
+    final list = keys.toList();
+    for (var i = 0; i < list.length; i += _maxIn) {
+      final some = list.sublist(i, min(i + _maxIn, list.length));
+      final marks = List.filled(some.length, '?').join(',');
+      for (final column in const ['uri', 'physical_key']) {
+        final files = await libraryFiles(
+          where: '$column IN ($marks) AND $notKept',
+          args: some,
         );
+        for (final f in files) {
+          byUri[f.uri] = f;
+        }
+      }
+    }
+    return byUri.values.toList();
+  }
+
+  static List<FileEntry> _decodeFiles(List<String> jsons) {
+    final out = <FileEntry>[];
+    for (final json in jsons) {
+      try {
+        out.add(FileEntry.fromJson(jsonDecode(json) as Map<String, dynamic>));
       } catch (_) {
         // A corrupt row is skipped; the next index refresh replaces it.
       }
@@ -1391,6 +2026,8 @@ class WhittleDatabase implements FileHashCache {
 
   // ---------------- Sessions ----------------
 
+  /// [copies] are the other copies of a file, by its uri, when a duplicate
+  /// scan found some. Files that another cleanup marked come with that mark.
   Future<CleanupSession> createSession({
     required String id,
     required String title,
@@ -1401,10 +2038,15 @@ class WhittleDatabase implements FileHashCache {
     String? kind,
     String? sourceKind,
     String? sourceLabel,
+    String? sourceKey,
+    String? sourceFilter,
+    String? filterKey,
+    Map<String, List<FileEntry>> copies = const {},
   }) async {
     final db = await database;
     final now = DateTime.now();
     final items = <SessionItem>[];
+    var anyMarked = false;
 
     await db.transaction((txn) async {
       await txn.insert('sessions', {
@@ -1419,9 +2061,13 @@ class WhittleDatabase implements FileHashCache {
         'kind': kind,
         'source_kind': sourceKind,
         'source_label': sourceLabel,
+        'source_key': sourceKey,
+        'source_filter': sourceFilter,
+        'filter_key': filterKey,
         'active_review_ms': 0,
       });
 
+      final marks = await _savedMarks(txn);
       final batch = txn.batch();
       for (int i = 0; i < files.length; i++) {
         final itemId = '${id}_item_$i';
@@ -1430,21 +2076,16 @@ class WhittleDatabase implements FileHashCache {
           sessionId: id,
           orderIndex: i,
           file: files[i],
+          copies: copies[files[i].uri] ?? const [],
         );
         items.add(item);
-        batch.insert('session_items', {
-          'item_id': itemId,
-          'session_id': id,
-          'order_index': i,
-          'file_json': jsonEncode(files[i].toJson()),
-          'size_bytes': files[i].sizeBytes < 0 ? 0 : files[i].sizeBytes,
-          'decision': DecisionType.unmarked.name,
-          'execution_status': ExecutionStatus.pending.name,
-          'applied': 0,
-        });
+        final mark = _markFor(marks, files[i].reviewKeys);
+        if (mark != null) anyMarked = true;
+        batch.insert('session_items', {..._newItemRow(item), ...?mark});
       }
       await batch.commit(noResult: true);
     });
+    if (anyMarked) return (await loadSession(id))!;
 
     return CleanupSession(
       id: id,
@@ -1475,7 +2116,7 @@ class WhittleDatabase implements FileHashCache {
   }
 
   /// One row per session with the counts the Home resume card and the
-  /// sessions list need, in two queries regardless of session count.
+  /// sessions list need, without reading all files of every session.
   ///
   /// Excludes any legacy archived rows marked `kind = 'sample'` from older installs.
   Future<List<SessionSummary>> loadSessionSummaries({String? kind}) async {
@@ -1485,14 +2126,16 @@ class WhittleDatabase implements FileHashCache {
         : 'WHERE COALESCE(s.kind, \'real\') = ?';
     final rows = await db.rawQuery('''
       SELECT s.id, s.title, s.subtitle, s.updated_at, s.current_index, s.kind,
+        s.source_key, s.source_filter, s.filter_key,
         COUNT(i.item_id) AS total,
         SUM(CASE WHEN i.applied = 1 OR i.decision != 'unmarked' THEN 1 ELSE 0 END) AS reviewed,
+        SUM(CASE WHEN i.applied = 0 AND i.decision = 'unmarked' AND i.skipped = 1 THEN 1 ELSE 0 END) AS skipped,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN 1 ELSE 0 END) AS discards,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'discard' THEN i.size_bytes ELSE 0 END) AS discard_bytes,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'move' THEN 1 ELSE 0 END) AS moves,
         SUM(CASE WHEN i.applied = 0 AND i.decision = 'keep' THEN 1 ELSE 0 END) AS keeps,
         SUM(CASE WHEN i.applied = 0 AND i.execution_status IN
-              ('failed','unavailable','conflict','needsInspection','trashUnavailable')
+              ('failed','unavailable','changed','conflict','needsInspection','trashUnavailable')
             THEN 1 ELSE 0 END) AS issues
       FROM sessions s
       LEFT JOIN session_items i ON i.session_id = s.id
@@ -1501,23 +2144,10 @@ class WhittleDatabase implements FileHashCache {
       ORDER BY s.updated_at DESC
     ''', kind == null ? null : [kind]);
 
-    final previews = <String, List<FileEntry>>{};
-    final previewRows = await db.rawQuery('''
-      SELECT session_id, file_json FROM session_items
-      WHERE applied = 0 AND order_index >= 0
-      ORDER BY session_id, order_index
-    ''');
-    for (final r in previewRows) {
-      final list = previews.putIfAbsent(r['session_id'] as String, () => []);
-      if (list.length >= 3) continue;
-      try {
-        list.add(
-          FileEntry.fromJson(
-            jsonDecode(r['file_json'] as String) as Map<String, dynamic>,
-          ),
-        );
-      } catch (_) {}
-    }
+    final previews = <String, List<FileEntry>>{
+      for (final r in rows)
+        r['id']! as String: await _sessionPreviews(db, r['id']! as String),
+    };
 
     int n(Object? v) => (v as num?)?.toInt() ?? 0;
     return [
@@ -1529,8 +2159,12 @@ class WhittleDatabase implements FileHashCache {
           updatedAt: DateTime.fromMillisecondsSinceEpoch(n(r['updated_at'])),
           currentIndex: n(r['current_index']),
           kind: r['kind'] as String?,
+          sourceKey: r['source_key'] as String?,
+          sourceFilter: r['source_filter'] as String?,
+          filterKey: r['filter_key'] as String?,
           totalCount: n(r['total']),
           reviewedCount: n(r['reviewed']),
+          skippedCount: n(r['skipped']),
           discardCount: n(r['discards']),
           discardBytes: n(r['discard_bytes']),
           moveCount: n(r['moves']),
@@ -1539,6 +2173,20 @@ class WhittleDatabase implements FileHashCache {
           previewFiles: previews[r['id']] ?? const [],
         ),
     ];
+  }
+
+  /// The first files of a session that are still where they were. Enough to
+  /// find a picture among them, without reading the whole session.
+  Future<List<FileEntry>> _sessionPreviews(Database db, String id) async {
+    final rows = await db.query(
+      'session_items',
+      columns: ['file_json'],
+      where: "session_id = ? AND (applied = 0 OR decision = 'keep')",
+      whereArgs: [id],
+      orderBy: 'order_index',
+      limit: 20,
+    );
+    return _decodeFiles([for (final r in rows) r['file_json']! as String]);
   }
 
   Future<CleanupSession?> loadSession(String sessionId) async {
@@ -1552,11 +2200,14 @@ class WhittleDatabase implements FileHashCache {
     if (rows.isEmpty) return null;
     final s = rows.first;
 
-    final itemRows = await db.query(
-      'session_items',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
-      orderBy: 'order_index ASC',
+    final itemRows = await db.rawQuery(
+      '''
+      SELECT i.*, m.title AS marked_in FROM session_items i
+      LEFT JOIN sessions m ON m.id = i.mark_session_id
+      WHERE i.session_id = ?
+      ORDER BY i.order_index
+      ''',
+      [sessionId],
     );
     final items = itemRows.map(_rowToSessionItem).toList();
 
@@ -1582,6 +2233,7 @@ class WhittleDatabase implements FileHashCache {
       recursive: (s['recursive'] as int? ?? 0) == 1,
       sourceKind: s['source_kind'] as String?,
       sourceLabel: s['source_label'] as String?,
+      sourceKey: s['source_key'] as String?,
       activeReviewMs: (s['active_review_ms'] as num?)?.toInt() ?? 0,
       appliedReviewMs: (s['applied_review_ms'] as num?)?.toInt() ?? 0,
       completedCounted: (s['completed_counted'] as int? ?? 0) == 1,
@@ -1597,7 +2249,22 @@ class WhittleDatabase implements FileHashCache {
     );
   }
 
+  /// The row of a file without a mark.
+  static Map<String, Object?> _newItemRow(SessionItem item) => {
+    'item_id': item.itemId,
+    'session_id': item.sessionId,
+    'order_index': item.orderIndex,
+    ..._fileColumns(item.file, item.copies),
+    'decision': DecisionType.unmarked.name,
+    'execution_status': ExecutionStatus.pending.name,
+    'applied': 0,
+  };
+
   SessionItem _rowToSessionItem(Map<String, Object?> row) {
+    DateTime? time(String column) => switch (row[column]) {
+      final int at => DateTime.fromMillisecondsSinceEpoch(at),
+      _ => null,
+    };
     final fileMap =
         jsonDecode(row['file_json'] as String) as Map<String, dynamic>;
     return SessionItem(
@@ -1615,39 +2282,48 @@ class WhittleDatabase implements FileHashCache {
       lastError: row['last_error'] as String?,
       conflictResolution: row['conflict_resolution'] as String?,
       applied: (row['applied'] as int) == 1,
+      skipped: (row['skipped'] as int? ?? 0) == 1,
+      decidedAt: time('decided_at'),
+      addedAt: time('added_at'),
+      movedAt: time('moved_at'),
+      movedTo: row['moved_to'] as String?,
+      markSessionId: row['mark_session_id'] as String?,
+      markedIn: row['marked_in'] as String?,
+      copies: _decodeCopies(row['copies_json']),
     );
   }
 
-  /// Execution fields to write when an item's decision changes. An item whose
-  /// last apply had an uncertain outcome keeps `needsInspection` (and its
-  /// error) so it is never silently re-queued and applied twice.
-  Future<Map<String, Object?>> _resetExecutionFields(
-    Transaction txn,
-    String itemId,
-  ) async {
-    final rows = await txn.query(
-      'session_items',
-      columns: ['execution_status'],
-      where: 'item_id = ?',
-      whereArgs: [itemId],
-      limit: 1,
-    );
-    final current = rows.isEmpty ? null : rows.first['execution_status'];
-    if (current == ExecutionStatus.needsInspection.name) {
-      return const {};
-    }
-    return {
-      'execution_status': ExecutionStatus.pending.name,
-      'last_error': null,
-      'conflict_resolution': null,
-    };
-  }
+  static List<FileEntry> _decodeCopies(Object? json) => [
+    if (json is String)
+      for (final f in jsonDecode(json) as List<dynamic>)
+        FileEntry.fromJson(f as Map<String, dynamic>),
+  ];
+
+  static Map<String, Object?> _fileColumns(
+    FileEntry file,
+    List<FileEntry> copies,
+  ) => {
+    'file_json': jsonEncode(file.toJson()),
+    'size_bytes': file.sizeBytes < 0 ? 0 : file.sizeBytes,
+    ..._keyColumns(file),
+    if (copies.isNotEmpty)
+      'copies_json': jsonEncode([for (final f in copies) f.toJson()]),
+  };
 
   /// Atomically records a decision change, its previous state for Undo, and
-  /// the new review position inside a single SQLite transaction.
+  /// the new review position inside a single SQLite transaction. [skipped]
+  /// says that the file was left for later instead of marked.
+  ///
+  /// The mark is the same in every cleanup that has the file, unless
+  /// [onlyHere]. Skipping is not shared, but the mark it clears is. Where
+  /// another cleanup has a different mark, from before they were shared, only
+  /// a new mark replaces it.
+  ///
+  /// A file that was kept or moved needs no new Keep, so that only takes back
+  /// the mark it got since.
   Future<void> recordDecisionAtomic({
     required String sessionId,
-    required SessionItem previousItem,
+    required String itemId,
     required DecisionType newDecision,
     required int previousPosition,
     required int newPosition,
@@ -1655,37 +2331,71 @@ class WhittleDatabase implements FileHashCache {
     String? destinationLabel,
     String? destinationUri,
     bool recordUndo = true,
+    bool skipped = false,
+    bool onlyHere = false,
   }) async {
     final db = await database;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final moves = newDecision == DecisionType.move;
     await db.transaction((txn) async {
-      await txn.update(
-        'session_items',
+      final row = await _itemRow(txn, itemId);
+      // Another cleanup removed or deleted the file meanwhile.
+      if (row == null) return;
+      final applied = row['applied'] == 1;
+      if (applied && row['decision'] == DecisionType.discard.name) return;
+      final clears =
+          newDecision == DecisionType.unmarked ||
+          (newDecision == DecisionType.keep &&
+              _wasReviewed(row) &&
+              row['execution_status'] != ExecutionStatus.needsInspection.name);
+      if (applied && clears) {
+        await txn.update(
+          'sessions',
+          {'current_index': newPosition, 'updated_at': nowMs},
+          where: 'id = ?',
+          whereArgs: [sessionId],
+        );
+        return;
+      }
+      final others = [
+        if (!onlyHere)
+          for (final other in await _sameFileElsewhere(txn, row))
+            if (!clears || _sameMark(other, row)) other['item_id']! as String,
+      ];
+      await _writeMark(
+        txn,
+        [itemId, ...others],
         {
-          'decision': newDecision.name,
-          'destination_preset_id': newDecision == DecisionType.move
-              ? destinationPresetId
-              : null,
-          'destination_label': newDecision == DecisionType.move
-              ? destinationLabel
-              : null,
-          'destination_uri': newDecision == DecisionType.move
-              ? destinationUri
-              : null,
-          ...await _resetExecutionFields(txn, previousItem.itemId),
+          'decision': (clears ? DecisionType.unmarked : newDecision).name,
+          'decided_at': clears ? null : nowMs,
+          'mark_session_id': clears ? null : sessionId,
+          'destination_preset_id': moves ? destinationPresetId : null,
+          'destination_label': moves ? destinationLabel : null,
+          'destination_uri': moves ? destinationUri : null,
+          if (!clears) 'skipped': 0,
         },
-        where: 'item_id = ?',
-        whereArgs: [previousItem.itemId],
       );
+      if (clears) {
+        await txn.update(
+          'session_items',
+          {'skipped': skipped ? 1 : 0},
+          where: 'item_id = ? AND applied = 0',
+          whereArgs: [itemId],
+        );
+      }
+      // Undo there would bring back a choice from before this one.
+      await _deleteUndo(txn, others);
 
       if (recordUndo) {
+        final before = applied ? _noMark : row;
         await txn.insert('undo_entries', {
           'session_id': sessionId,
-          'item_id': previousItem.itemId,
-          'previous_decision': previousItem.decision.name,
-          'previous_dest_preset_id': previousItem.destinationPresetId,
-          'previous_dest_label': previousItem.destinationLabel,
-          'previous_dest_uri': previousItem.destinationUri,
+          'item_id': itemId,
+          'previous_decision': before['decision'],
+          'previous_dest_preset_id': before['destination_preset_id'],
+          'previous_dest_label': before['destination_label'],
+          'previous_dest_uri': before['destination_uri'],
+          'previous_mark_session_id': before['mark_session_id'],
           'previous_position': previousPosition,
           'retired': 0,
         });
@@ -1701,7 +2411,8 @@ class WhittleDatabase implements FileHashCache {
   }
 
   /// Atomically pops the latest unretired undo entry and restores both the
-  /// previous decision/move destination and review position.
+  /// previous decision/move destination, in every cleanup that shares the
+  /// mark, and the review position.
   Future<UndoEntry?> popUndoAtomic(String sessionId) async {
     final db = await database;
     UndoEntry? restored;
@@ -1731,18 +2442,38 @@ class WhittleDatabase implements FileHashCache {
         previousPosition: u['previous_position'] as int,
       );
 
-      await txn.update(
-        'session_items',
-        {
-          'decision': entry.previousDecision.name,
-          'destination_preset_id': entry.previousDestPresetId,
-          'destination_label': entry.previousDestLabel,
-          'destination_uri': entry.previousDestUri,
-          ...await _resetExecutionFields(txn, entry.itemId),
-        },
-        where: 'item_id = ?',
-        whereArgs: [entry.itemId],
-      );
+      final row = await _itemRow(txn, entry.itemId);
+      if (row != null) {
+        // The cleanup the mark came from can be done by now.
+        final from = await txn.query(
+          'sessions',
+          columns: ['id'],
+          where: 'id = ?',
+          whereArgs: [u['previous_mark_session_id'] ?? ''],
+        );
+        final owner = from.firstOrNull?['id'];
+        final others = [
+          for (final other in await _sameFileElsewhere(txn, row))
+            if (_sameMark(other, row) ||
+                (row['applied'] == 1 && other['applied'] == 1))
+              other['item_id']! as String,
+        ];
+        await _writeMark(
+          txn,
+          [entry.itemId, ...others],
+          {
+            'decision': entry.previousDecision.name,
+            'decided_at': null,
+            'mark_session_id': entry.previousDecision == DecisionType.unmarked
+                ? null
+                : owner ?? sessionId,
+            'skipped': 0,
+            'destination_preset_id': entry.previousDestPresetId,
+            'destination_label': entry.previousDestLabel,
+            'destination_uri': entry.previousDestUri,
+          },
+        );
+      }
 
       await txn.delete(
         'undo_entries',
@@ -1776,11 +2507,14 @@ class WhittleDatabase implements FileHashCache {
     );
   }
 
+  /// Saves how applying an item went. What that says about a mark holds in
+  /// every cleanup that shares it, and an [applied] file is done in all of
+  /// them, whatever its mark was there.
   Future<void> updateItemExecution({
     required String itemId,
     required ExecutionStatus status,
     String? lastError,
-    bool? applied,
+    bool applied = false,
     FileEntry? refreshedFile,
     String? newDestinationUri,
     String? newDestinationLabel,
@@ -1789,57 +2523,141 @@ class WhittleDatabase implements FileHashCache {
   }) async {
     final db = await database;
     await db.transaction((txn) async {
-      final values = <String, Object?>{
+      final row = await _itemRow(txn, itemId);
+      if (row == null) return;
+      final shared = <String, Object?>{
         'execution_status': status.name,
         'last_error': lastError,
+        'destination_uri': ?newDestinationUri,
+        'destination_label': ?newDestinationLabel,
+        'conflict_resolution': ?conflictResolution,
       };
-      if (applied != null) values['applied'] = applied ? 1 : 0;
-      if (refreshedFile != null) {
-        values['file_json'] = jsonEncode(refreshedFile.toJson());
-        values['size_bytes'] = refreshedFile.sizeBytes < 0
-            ? 0
-            : refreshedFile.sizeBytes;
-      }
-      if (newDestinationUri != null) {
-        values['destination_uri'] = newDestinationUri;
-      }
-      if (newDestinationLabel != null) {
-        values['destination_label'] = newDestinationLabel;
-      }
-      if (conflictResolution != null) {
-        values['conflict_resolution'] = conflictResolution;
-      }
       await txn.update(
         'session_items',
-        values,
+        {
+          ...shared,
+          if (applied) ...{
+            'applied': 1,
+            'mark_session_id': row['session_id'],
+            'reviewed_decision': null,
+            'reviewed_label': null,
+          },
+          if (refreshedFile != null) ..._fileColumns(refreshedFile, const []),
+        },
         where: 'item_id = ?',
         whereArgs: [itemId],
       );
-
-      if (retireUndo) {
-        // An applied item's undo steps can never be popped again.
-        await txn.delete(
-          'undo_entries',
+      final others = await _sameFileElsewhere(txn, row);
+      for (final other in others) {
+        final values = {
+          if (other['applied'] == 1 &&
+              (!applied || row['decision'] == DecisionType.keep.name))
+            // It was kept or moved there, and that still holds.
+            ...const <String, Object?>{}
+          else if (applied) ...{
+            for (final column in _markColumns) column: row[column],
+            ...shared,
+            'last_error': row['decision'] == DecisionType.discard.name
+                ? SessionItem.alreadyDeleted
+                : null,
+            'mark_session_id': row['session_id'],
+            'applied': 1,
+            'skipped': 0,
+            'reviewed_decision': null,
+            'reviewed_label': null,
+          } else if (row['decision'] != DecisionType.unmarked.name &&
+              _sameMark(other, row))
+            ...shared,
+          if (refreshedFile != null) ..._refreshed(other, row, refreshedFile),
+        };
+        if (values.isEmpty) continue;
+        await txn.update(
+          'session_items',
+          values,
           where: 'item_id = ?',
-          whereArgs: [itemId],
+          whereArgs: [other['item_id']],
         );
+      }
+
+      // An applied item's undo steps can never be popped again.
+      if (retireUndo) {
+        await _deleteUndo(txn, [
+          itemId,
+          if (applied)
+            for (final other in others) other['item_id']! as String,
+        ]);
       }
     });
   }
 
-  Future<void> removeItemFromSession(String sessionId, String itemId) async {
+  /// What [file], now saved for [row], changes about the same file in another
+  /// cleanup. That one can have it by its path, or as the media library knows
+  /// it.
+  static Map<String, Object?> _refreshed(
+    Map<String, Object?> other,
+    Map<String, Object?> row,
+    FileEntry file,
+  ) {
+    final [there, before] = [
+      for (final r in [other, row])
+        _decodeFiles([r['file_json']! as String]).firstOrNull,
+    ];
+    if (there == null || before == null) return const {};
+    if (there.uri == before.uri) return _fileColumns(file, const []);
+    // Found in another place, which that cleanup finds out on its own.
+    if (before.uri != file.uri) return const {};
+    return _fileColumns(
+      there.copyWith(
+        physicalKey: file.physicalKey,
+        sizeBytes: file.sizeBytes,
+        modifiedAt: file.modifiedAt,
+      ),
+      const [],
+    );
+  }
+
+  static Future<void> _deleteItems(
+    Transaction txn,
+    List<String> itemIds,
+  ) async {
+    for (var i = 0; i < itemIds.length; i += _maxIn) {
+      final some = itemIds.sublist(i, min(i + _maxIn, itemIds.length));
+      final marks = List.filled(some.length, '?').join(',');
+      for (final table in const ['session_items', 'undo_entries']) {
+        await txn.delete(table, where: 'item_id IN ($marks)', whereArgs: some);
+      }
+    }
+  }
+
+  Future<void> removeItemFromSession(String sessionId, String itemId) =>
+      removeItemsFromSession(sessionId, [itemId]);
+
+  Future<void> removeItemsFromSession(
+    String sessionId,
+    List<String> itemIds,
+  ) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete(
+      // A mark that was set here belongs to the other cleanups from now on.
+      final removed = itemIds.toSet();
+      final marked = await txn.query(
         'session_items',
-        where: 'item_id = ?',
-        whereArgs: [itemId],
+        where: "session_id = ? AND applied = 0 AND decision != 'unmarked'",
+        whereArgs: [sessionId],
       );
-      await txn.delete(
-        'undo_entries',
-        where: 'item_id = ?',
-        whereArgs: [itemId],
-      );
+      for (final row in marked) {
+        if (!removed.contains(row['item_id'])) continue;
+        for (final other in await _sameFileElsewhere(txn, row)) {
+          if (other['mark_session_id'] != sessionId) continue;
+          await txn.update(
+            'session_items',
+            {'mark_session_id': null},
+            where: 'item_id = ?',
+            whereArgs: [other['item_id']],
+          );
+        }
+      }
+      await _deleteItems(txn, itemIds);
       await txn.update(
         'sessions',
         {'updated_at': DateTime.now().millisecondsSinceEpoch},
@@ -1849,9 +2667,265 @@ class WhittleDatabase implements FileHashCache {
     });
   }
 
+  /// Points cleanups that are not applied yet, the saved copies of duplicates,
+  /// and Keeps at files that were renamed or moved. The same file can be saved
+  /// in another form, by the media library for example, so [resolve] says what
+  /// each saved one becomes. With [movedTo], the name of their new folder, the
+  /// items say that the file was moved since it was marked. A renamed file is
+  /// still where it was.
+  Future<void> followFiles(
+    List<MovedFile> moves, {
+    String? movedTo,
+    required Future<FileEntry> Function(FileEntry saved, MovedFile move)
+    resolve,
+  }) async {
+    final byKey = {
+      for (final m in moves)
+        for (final key in {m.from.uri, ...m.from.reviewKeys}) key: m,
+    };
+    if (byKey.isEmpty) return;
+    final db = await database;
+    const columns = ['item_id', 'file_json', 'copies_json', 'applied'];
+    const open = "(applied = 0 OR decision IN ('keep', 'move'))";
+    final keys = byKey.keys.toList();
+    final rows = [
+      // Saved copies have no key of their own to look for.
+      ...await db.query(
+        'session_items',
+        columns: columns,
+        where: 'copies_json IS NOT NULL AND $open',
+      ),
+      for (var i = 0; i < keys.length; i += _maxIn ~/ 2)
+        ...await _itemsByKey(
+          db,
+          keys.sublist(i, min(i + _maxIn ~/ 2, keys.length)),
+          columns: columns,
+          where: 'copies_json IS NULL AND $open',
+        ),
+    ];
+    final hits = await _itemsWithFiles(rows, byKey.keys.toSet());
+    final applied = {
+      for (final r in rows)
+        if (r['applied'] == 1) r['item_id'],
+    };
+
+    MovedFile? moveOf(FileEntry f) =>
+        byKey[f.uri] ?? f.reviewKeys.map((k) => byKey[k]).nonNulls.firstOrNull;
+
+    Future<FileEntry> follow(FileEntry f) async {
+      final move = moveOf(f);
+      return move == null ? f : await resolve(f, move);
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final values = {
+      for (final hit in hits)
+        hit.id: {
+          ..._fileColumns(await follow(hit.file), [
+            for (final f in hit.copies) await follow(f),
+          ]),
+          if (movedTo != null &&
+              !applied.contains(hit.id) &&
+              moveOf(hit.file) != null) ...{
+            'moved_at': now,
+            'moved_to': movedTo,
+          },
+        },
+    };
+    final kept = await keptTimes([for (final m in moves) m.from]);
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      values.forEach(
+        (id, row) => batch.update(
+          'session_items',
+          row,
+          where: 'item_id = ?',
+          whereArgs: [id],
+        ),
+      );
+      for (final m in moves) {
+        for (final key in m.from.reviewKeys) {
+          batch.delete(
+            'applied_reviewed_files',
+            where: 'file_key = ?',
+            whereArgs: [key],
+          );
+        }
+      }
+      for (final m in moves) {
+        final at = kept[m.from.uri];
+        if (at == null) continue;
+        // A moved file can carry the time of the move. It is still the one
+        // that was kept.
+        final changed = m.to.modifiedAt;
+        for (final key in m.to.reviewKeys) {
+          batch.insert('applied_reviewed_files', {
+            'file_key': key,
+            'applied_at':
+                (changed.isAfter(at) ? changed : at).millisecondsSinceEpoch,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  static Future<List<Map<String, Object?>>> _itemsByKey(
+    DatabaseExecutor db,
+    List<String> keys, {
+    required List<String> columns,
+    required String where,
+  }) {
+    final places = List.filled(keys.length, '?').join(',');
+    return db.query(
+      'session_items',
+      columns: columns,
+      where: '(uri_key IN ($places) OR physical_key IN ($places)) AND $where',
+      whereArgs: [...keys, ...keys],
+    );
+  }
+
+  /// The [rows] of session items with a file or a saved copy in [keys]. On its
+  /// own, so that only [keys] is sent along to the other isolate.
+  static Future<List<({String id, FileEntry file, List<FileEntry> copies})>>
+  _itemsWithFiles(List<Map<String, Object?>> rows, Set<String> keys) =>
+      _offUiThread(rows, (rows) {
+        bool moved(FileEntry f) =>
+            keys.contains(f.uri) || f.reviewKeys.any(keys.contains);
+        return [
+          for (final r in rows)
+            if ((
+                  id: r['item_id']! as String,
+                  file: _decodeFiles([r['file_json']! as String]).single,
+                  copies: _decodeCopies(r['copies_json']),
+                )
+                case final hit when moved(hit.file) || hit.copies.any(moved))
+              hit,
+        ];
+      });
+
+  /// The same for the index of the library. A folder does not say when a photo
+  /// was taken, so that date is carried over too.
+  Future<void> followLibraryFiles(
+    List<MovedFile> moves, {
+    required String storageRoot,
+  }) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final last = await txn.rawQuery(
+        'SELECT COALESCE(MAX(scan_id), 0) AS id FROM library_files',
+      );
+      final scanId = (last.first['id']! as num).toInt();
+      for (var i = 0; i < moves.length; i += _maxIn) {
+        final some = moves.sublist(i, min(i + _maxIn, moves.length));
+        final indexed = <FileEntry>[];
+        for (final m in some) {
+          const where = 'uri = ? OR physical_key = ?';
+          final args = [m.from.uri, _physicalKey(m.from)];
+          final rows = await txn.query(
+            'library_files',
+            columns: ['file_json'],
+            where: where,
+            whereArgs: args,
+          );
+          if (rows.isEmpty) continue;
+          await txn.delete('library_files', where: where, whereArgs: args);
+          final saved = _decodeFiles([
+            for (final r in rows) r['file_json']! as String,
+          ]);
+          indexed.add(
+            m.to.takenAt != null
+                ? m.to
+                : m.to.copyWith(
+                    takenAt: saved.map((f) => f.takenAt).nonNulls.firstOrNull,
+                  ),
+          );
+        }
+        if (indexed.isEmpty) continue;
+        await _saveLibraryRows(
+          txn,
+          _libraryRows(indexed, scanId, storageRoot),
+          scanId,
+        );
+      }
+    });
+  }
+
+  /// Adds [files] at the end of a session, except ones it already has.
+  Future<void> addFilesToSession(
+    String sessionId,
+    List<FileEntry> files,
+  ) async {
+    final db = await database;
+    final has = await fileKeysInSessions([sessionId]);
+    final now = DateTime.now();
+    await db.transaction((txn) async {
+      final rows = await txn.rawQuery(
+        'SELECT MAX(order_index) AS last FROM session_items '
+        'WHERE session_id = ?',
+        [sessionId],
+      );
+      var next = ((rows.first['last'] as num?)?.toInt() ?? -1) + 1;
+      final marks = await _savedMarks(txn);
+      final batch = txn.batch();
+      for (final file in files) {
+        if (file.reviewKeys.any(has.contains)) continue;
+        batch.insert('session_items', {
+          ..._newItemRow(
+            SessionItem(
+              // Not the same as a removed file, which can still come back.
+              itemId: '${sessionId}_item_${now.microsecondsSinceEpoch}_$next',
+              sessionId: sessionId,
+              orderIndex: next,
+              file: file,
+            ),
+          ),
+          ...?_markFor(marks, file.reviewKeys),
+          'added_at': now.millisecondsSinceEpoch,
+        });
+        next++;
+      }
+      batch.update(
+        'sessions',
+        {'updated_at': now.millisecondsSinceEpoch},
+        where: 'id = ?',
+        whereArgs: [sessionId],
+      );
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// Ends a session. Marks that were set in it are cleared in the others too.
   Future<void> deleteSession(String sessionId) async {
     final db = await database;
     await db.transaction((txn) async {
+      final marked = await txn.query(
+        'session_items',
+        columns: ['item_id'],
+        where: 'mark_session_id = ? AND session_id != ? AND applied = 0',
+        whereArgs: [sessionId, sessionId],
+      );
+      for (var i = 0; i < marked.length; i += _maxIn) {
+        final some = [
+          for (final r in marked.sublist(i, min(i + _maxIn, marked.length)))
+            r['item_id']! as String,
+        ];
+        await _writeMark(txn, some, _noMark);
+        await _deleteUndo(txn, some);
+      }
+      // Undo in another cleanup does not bring one back either.
+      await txn.update(
+        'undo_entries',
+        {
+          'previous_decision': DecisionType.unmarked.name,
+          'previous_dest_preset_id': null,
+          'previous_dest_label': null,
+          'previous_dest_uri': null,
+          'previous_mark_session_id': null,
+        },
+        where: 'previous_mark_session_id = ? AND session_id != ?',
+        whereArgs: [sessionId, sessionId],
+      );
       await txn.delete(
         'undo_entries',
         where: 'session_id = ?',
@@ -1864,6 +2938,76 @@ class WhittleDatabase implements FileHashCache {
       );
       await txn.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
     });
+  }
+
+  /// Removes sessions with nothing left to do: every file is applied, or no
+  /// files remain. The app can be closed on the result screen, which would
+  /// otherwise leave one behind. History and totals are stored separately.
+  ///
+  /// Checks [only] these sessions when given, never one of [except], and
+  /// returns the removed ones.
+  Future<List<String>> deleteFinishedSessions({
+    Set<String>? only,
+    Set<String> except = const {},
+  }) => _deleteSessionsWhere(
+    '''
+    NOT EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_items.session_id = sessions.id AND applied = 0
+    )
+    ''',
+    only: only,
+    except: except,
+  );
+
+  /// Removes sessions in which no file was marked, skipped or applied, so they
+  /// start again from their group or suggestion. What other cleanups did does
+  /// not count, as it is saved there. Files [picked] by hand are not in a group,
+  /// so those sessions only go when the caller still has the files.
+  Future<List<String>> deleteUntouchedSessions({
+    bool picked = false,
+    Set<String>? only,
+    Set<String> except = const {},
+  }) => _deleteSessionsWhere(
+    '''
+    ${picked ? '' : 'source_key IS NOT NULL AND'} NOT EXISTS (
+      SELECT 1 FROM session_items
+      WHERE session_items.session_id = sessions.id
+        AND (skipped = 1 OR (
+          (applied = 1 OR decision != 'unmarked')
+          AND COALESCE(mark_session_id, session_id) = session_id
+        ))
+    )
+    ''',
+    only: only,
+    except: except,
+  );
+
+  Future<List<String>> _deleteSessionsWhere(
+    String where, {
+    required Set<String>? only,
+    required Set<String> except,
+  }) async {
+    final db = await database;
+    final removed = <String>[];
+    await db.transaction((txn) async {
+      final rows = await txn.query('sessions', columns: ['id'], where: where);
+      for (final row in rows) {
+        final id = row['id']! as String;
+        if (except.contains(id) || (only != null && !only.contains(id))) {
+          continue;
+        }
+        removed.add(id);
+        for (final (table, column) in const [
+          ('undo_entries', 'session_id'),
+          ('session_items', 'session_id'),
+          ('sessions', 'id'),
+        ]) {
+          await txn.delete(table, where: '$column = ?', whereArgs: [id]);
+        }
+      }
+    });
+    return removed;
   }
 
   // ---------------- Quick Move Presets & Folders ----------------

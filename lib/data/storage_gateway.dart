@@ -34,7 +34,17 @@ class TextExcerptPage {
   final int totalBytes;
 }
 
-enum IdentityState { verified, relocated, unavailable, accessLost }
+enum IdentityState {
+  verified,
+  relocated,
+
+  /// Still there, but edited: the size or the date is not the same.
+  changed,
+
+  /// Not found. Only [StorageGateway.missingFiles] says it is gone for sure.
+  unavailable,
+  accessLost,
+}
 
 class IdentityCheckResult {
   const IdentityCheckResult({
@@ -167,9 +177,41 @@ abstract class StorageGateway {
     bool excludeProtected = true,
   });
 
+  /// Only these [files] of the folder [folderUri], each with the uri or the
+  /// name it has there. Faster than listing the folder, which also counts what
+  /// is in every subfolder.
+  Future<List<FileEntry>> entriesIn(
+    String folderUri,
+    Iterable<({String? uri, String? name})> files,
+  ) async {
+    final uris = {for (final f in files) ?f.uri};
+    final names = {for (final f in files) ?f.name};
+    final all = await listDirectory(folderUri, excludeProtected: false);
+    return [
+      for (final f in all)
+        if (uris.contains(f.uri) || names.contains(f.name)) f,
+    ];
+  }
+
   Future<List<FileEntry>> listAllAccessibleFiles({
     bool excludeProtected = true,
   });
+
+  /// Lists every accessible file in pages, photos and videos first, so the
+  /// first ones can be used while the rest are still being found. Ends only
+  /// when everything was listed; a failure is thrown.
+  ///
+  /// [savedFiles] returns what is already known about some uris, which saves
+  /// opening a file again when it has not changed.
+  Stream<List<FileEntry>> scanFiles({
+    Future<Map<String, FileEntry>> Function(List<String> uris)? savedFiles,
+  }) async* {
+    const pageSize = 500;
+    final files = await listAllAccessibleFiles();
+    for (var i = 0; i < files.length; i += pageSize) {
+      yield files.skip(i).take(pageSize).toList();
+    }
+  }
 
   Future<Uint8List?> getThumbnail(
     FileEntry file, {
@@ -243,6 +285,10 @@ abstract class StorageGateway {
   static const int _defaultChunk = 256 * 1024;
 
   Future<IdentityCheckResult> verifyFileIdentity(FileEntry file);
+
+  /// The uris of [files] that are certainly gone. Files that changed, or that
+  /// cannot be seen right now, are never in here.
+  Future<Set<String>> missingFiles(List<FileEntry> files) async => const {};
 
   Future<bool> checkDestinationAvailable(String destinationUri);
 

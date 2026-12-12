@@ -12,6 +12,7 @@ import '../design/design.dart';
 import 'file_thumbnail.dart';
 import 'preview_image_cache.dart';
 import 'tab_visibility.dart';
+import 'video_player_slot.dart';
 
 /// Modular preview surface decoupled from browsing/review/deletion logic.
 /// Corrupted, unreadable, or unsupported files gracefully fall back to a
@@ -52,7 +53,8 @@ class FilePreviewSurface extends StatefulWidget {
   State<FilePreviewSurface> createState() => _FilePreviewSurfaceState();
 }
 
-class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
+class _FilePreviewSurfaceState extends State<FilePreviewSurface>
+    with WidgetsBindingObserver {
   ImageProvider? _imageProvider;
   Uint8List? _placeholderThumbBytes;
   Uint8List? _videoPosterBytes;
@@ -64,10 +66,27 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   bool _videoFailed = false;
   bool _initializedDeps = false;
   bool _tabActive = true;
+  bool _appVisible = true;
   int _loadGen = 0;
   Timer? _videoDebounceTimer;
   VideoPlayerController? _videoController;
+
+  /// Where playback was when the player was released, to reopen there.
+  Duration _resumeAt = Duration.zero;
   FileMetadata? _lazyMeta;
+
+  bool get _canPlay =>
+      widget.isActive &&
+      _tabActive &&
+      _appVisible &&
+      widget.file.isAccessible &&
+      widget.file.previewCapability == PreviewCapability.video;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void didChangeDependencies() {
@@ -82,20 +101,29 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       return;
     }
 
-    if (tabChanged) {
-      if (!_tabActive) {
-        _videoDebounceTimer?.cancel();
-        _videoDebounceTimer = null;
-        if (_videoController?.value.isPlaying == true) {
-          _videoController!.pause();
-        }
-      } else if (widget.isActive &&
-          widget.file.isAccessible &&
-          widget.file.previewCapability == PreviewCapability.video &&
-          _videoController == null &&
-          !_videoFailed) {
-        _scheduleVideoInit(_loadGen);
-      }
+    if (tabChanged) _syncVideo();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Inactive alone is a dialog or the notification shade: still on screen.
+    final visible =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (visible == _appVisible) return;
+    setState(() {
+      _appVisible = visible;
+      _syncVideo();
+    });
+  }
+
+  /// Holds a player only while this card can be seen. A hidden card lets go
+  /// of its decoder, and reopens at the same position when it returns.
+  void _syncVideo() {
+    if (!_canPlay) {
+      _releaseVideo();
+    } else if (_videoController == null && !_videoFailed) {
+      _scheduleVideoInit(_loadGen);
     }
   }
 
@@ -107,35 +135,29 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
         oldWidget.file.uri != widget.file.uri ||
         oldWidget.interactive != widget.interactive;
     if (fileChanged) {
-      _disposeVideo();
+      _releaseVideo();
+      _resumeAt = Duration.zero;
       _loadPreview();
       return;
     }
-    if (oldWidget.isActive != widget.isActive &&
-        widget.file.previewCapability == PreviewCapability.video) {
-      if (!widget.isActive) {
-        _disposeVideo();
-      } else if (_tabActive &&
-          widget.file.isAccessible &&
-          _videoController == null &&
-          !_videoFailed) {
-        _scheduleVideoInit(_loadGen);
-      }
-    }
+    if (oldWidget.isActive != widget.isActive) _syncVideo();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _loadGen++;
-    _disposeVideo();
+    _releaseVideo();
     super.dispose();
   }
 
-  void _disposeVideo() {
+  void _releaseVideo() {
     _videoDebounceTimer?.cancel();
     _videoDebounceTimer = null;
-    _videoController?.dispose();
+    final position = _videoController?.value.position;
+    if (position != null) _resumeAt = position;
     _videoController = null;
+    VideoPlayerSlot.instance.close(this);
   }
 
   Future<void> _loadPreview() async {
@@ -217,9 +239,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
             setState(() => _loading = false);
           }
           unawaited(_loadVideoStillFrame(file, target, gen));
-          if (widget.isActive && _tabActive) {
-            _scheduleVideoInit(gen);
-          }
+          if (_canPlay) _scheduleVideoInit(gen);
         case PreviewCapability.metadataCard:
           if (mounted && gen == _loadGen) setState(() => _loading = false);
           await _loadMetadataIfNeeded();
@@ -261,9 +281,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
       return;
     }
     _videoDebounceTimer = Timer(widget.videoInitDelay, () {
-      if (!mounted || gen != _loadGen || !widget.isActive || !_tabActive) {
-        return;
-      }
+      if (!mounted || gen != _loadGen || !_canPlay) return;
       unawaited(_initVideo(gen));
     });
   }
@@ -287,32 +305,36 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
   }
 
   Future<void> _initVideo(int gen) async {
-    VideoPlayerController? ctrl;
+    final path = widget.file.localPath;
+    final local = path != null && File(path).existsSync() ? File(path) : null;
+    final uri = widget.file.uri;
+    if (local == null && !uri.startsWith('content://')) {
+      setState(() => _videoFailed = true);
+      return;
+    }
     try {
-      if (widget.file.localPath != null &&
-          File(widget.file.localPath!).existsSync()) {
-        ctrl = VideoPlayerController.file(File(widget.file.localPath!));
-      } else if (widget.file.uri.startsWith('content://')) {
-        ctrl = VideoPlayerController.contentUri(Uri.parse(widget.file.uri));
-      }
-      if (ctrl == null) {
-        if (mounted && gen == _loadGen) {
-          setState(() => _videoFailed = true);
-        }
-        return;
-      }
-      await ctrl.initialize();
-      if (!mounted || gen != _loadGen || !widget.isActive) {
-        await ctrl.dispose();
-        return;
+      final player = await VideoPlayerSlot.instance.open(
+        owner: this,
+        create: () => local != null
+            ? VideoPlayerController.file(local)
+            : VideoPlayerController.contentUri(Uri.parse(uri)),
+        onTaken: () {
+          if (mounted) setState(_releaseVideo);
+        },
+      );
+      // Null means the card was left while the video was opening, which is
+      // not a failure: it opens again when the card returns.
+      if (player == null) return;
+      if (_resumeAt > Duration.zero) {
+        await player.seekTo(_resumeAt);
+        if (!mounted || !VideoPlayerSlot.instance.holds(player)) return;
       }
       setState(() {
-        _videoController = ctrl;
+        _videoController = player;
         _videoFailed = false;
       });
     } catch (_) {
-      await ctrl?.dispose();
-      if (!mounted || gen != _loadGen) return;
+      if (!mounted || gen != _loadGen || !_canPlay) return;
       setState(() => _videoFailed = true);
     }
   }
@@ -488,7 +510,7 @@ class _FilePreviewSurfaceState extends State<FilePreviewSurface> {
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
-                child: _videoFailed || !widget.isActive
+                child: _videoFailed || !_canPlay
                     ? Icon(
                         Symbols.play_arrow_rounded,
                         fill: 1,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -5,28 +7,25 @@ import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
 import '../../domain/cleanup_grouping.dart';
 import '../../domain/file_classifier.dart';
+import '../../domain/library_reviews.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
+import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
-import '../../widgets/file_thumbnail.dart';
+import '../../widgets/cleanup_thumbnail.dart';
+import '../../widgets/library_scan_line.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../home/start_session.dart';
 import '../shell/app_shell.dart';
 
 /// Group Cleanup screen: browse files grouped by Folder, File type,
-/// or Date range with search, shared Simple/Advanced filters, item count limits,
-/// 9-option sorting, and zero-drift reviewed progress.
+/// or Month with search, shared Simple/Advanced filters, item count limits,
+/// sorting, and what is left to review.
 class GroupCleanupScreen extends StatefulWidget {
-  const GroupCleanupScreen({
-    super.key,
-    this.showBackButton = true,
-    this.onStartSession,
-  });
+  const GroupCleanupScreen({super.key, this.showBackButton = true});
 
   final bool showBackButton;
-  final Future<void> Function(String title, List<FileEntry> files)?
-  onStartSession;
 
   @override
   State<GroupCleanupScreen> createState() => _GroupCleanupScreenState();
@@ -36,7 +35,15 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   CleanupGroupBy _groupBy = CleanupGroupBy.folder;
-  CleanupGroupSort _sort = CleanupGroupSort.largestSize;
+  CleanupGroupSort? _pickedSort;
+
+  /// Months start with the newest one, like a calendar. The other groups
+  /// start where the most space is.
+  CleanupGroupSort get _sort =>
+      _pickedSort ??
+      (_groupBy == CleanupGroupBy.month
+          ? CleanupGroupSort.newest
+          : CleanupGroupSort.largestSize);
   FilterSelection _filterSelection = FilterSelection.all();
   CleanupItemLimit _itemLimit = CleanupItemLimit.all;
   bool _includeSubfolders = false;
@@ -44,47 +51,95 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   CleanupMinSizeFilter _minSizeFilter = CleanupMinSizeFilter.any;
 
   List<FileEntry> _allFiles = const [];
-  Set<String> _appliedKeys = const {};
-  Set<String> _pendingKeys = const {};
+  LibraryReviews _reviews = const LibraryReviews();
   bool _loading = true;
   bool _starting = false;
   String _searchQuery = '';
+  Timer? _searchWait;
+
+  /// Grouping every file takes long with many files, so it runs only when
+  /// something it uses changes, and not for each letter of a search.
+  List<CleanupGroup> _grouped = const [];
+  Object? _groupedFor;
+  List<CleanupGroup> _found = const [];
+  Object? _foundFor;
+
+  late final LibraryIndex _index = WhittleScope.read(context).libraryIndex;
+  int _shownRevision = -1;
+  int _shownReviews = -1;
+  Future<void>? _reading;
+  bool _readAgain = false;
+  bool _askedForScan = false;
 
   @override
   void initState() {
     super.initState();
     _searchController.addListener(() {
-      if (_searchQuery != _searchController.text) {
-        setState(() => _searchQuery = _searchController.text);
-      }
+      final text = _searchController.text;
+      _searchWait?.cancel();
+      if (text == _searchQuery) return;
+      // Typing goes on undisturbed, and a cleared search shows at once.
+      _searchWait = Timer(
+        text.isEmpty ? Duration.zero : const Duration(milliseconds: 250),
+        () {
+          if (mounted) setState(() => _searchQuery = text);
+        },
+      );
     });
+    _index.addListener(_onIndexChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  void _onIndexChanged() {
+    if (_index.revision != _shownRevision ||
+        _index.reviewRevision != _shownReviews) {
+      _loadData();
+    }
   }
 
   @override
   void dispose() {
+    _index.removeListener(_onIndexChanged);
+    _searchWait?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    final state = WhittleScope.read(context);
-    setState(() => _loading = true);
-    try {
-      await state.libraryIndex.settled;
-      var files = await state.libraryIndex.allFiles();
-      if (files.isEmpty) {
-        await state.libraryIndex.refresh();
-        files = await state.libraryIndex.allFiles();
+  /// Shows the saved files, without waiting for a scan. Runs again when the
+  /// files change, keeping the list on screen meanwhile.
+  Future<void> _loadData() {
+    _readAgain = true;
+    return _reading ??= () async {
+      while (_readAgain && mounted) {
+        _readAgain = false;
+        await _readFiles();
       }
-      final progress = await state.db.loadReviewedProgressKeys();
+    }().whenComplete(() => _reading = null);
+  }
+
+  Future<void> _readFiles() async {
+    final state = WhittleScope.read(context);
+    try {
+      await _index.saved;
+      final revision = _index.revision;
+      final reviewRevision = _index.reviewRevision;
+      // Marking files changes what is left, not the files themselves.
+      final files = revision == _shownRevision
+          ? _allFiles
+          : await _index.allFiles();
+      final reviews = await state.db.loadLibraryReviews();
       if (!mounted) return;
       setState(() {
+        _shownRevision = revision;
         _allFiles = files;
-        _appliedKeys = progress.appliedKeys;
-        _pendingKeys = progress.pendingKeys;
+        _shownReviews = reviewRevision;
+        _reviews = reviews;
         _loading = false;
       });
+      if (files.isEmpty && !_askedForScan) {
+        _askedForScan = true;
+        unawaited(_index.refresh());
+      }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -117,7 +172,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                 CleanupGroupBy.folder => 'Group files by their folder',
                 CleanupGroupBy.fileType =>
                   'Images, videos, documents, and more',
-                CleanupGroupBy.dateRange => 'Group files by month and year',
+                CleanupGroupBy.month => 'By the date taken, or last changed',
               },
               trailing: mode == _groupBy
                   ? Icon(Symbols.check_rounded, color: c.ink)
@@ -152,7 +207,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
       ),
     );
     if (picked != null && picked != _sort && mounted) {
-      setState(() => _sort = picked);
+      setState(() => _pickedSort = picked);
     }
   }
 
@@ -180,8 +235,6 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
             includeSubfolders: draftSubfolders,
             ageFilter: draftAge,
             minSizeFilter: draftMinSize,
-            appliedKeys: _appliedKeys,
-            pendingKeys: _pendingKeys,
           ).fold<int>(0, (sum, g) => sum + g.totalCount);
 
           return Column(
@@ -423,19 +476,32 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
     if (_starting) return;
     setState(() => _starting = true);
     try {
-      final files = group.filesForSession(_itemLimit);
-      if (widget.onStartSession != null) {
-        await widget.onStartSession!(group.title, files);
-      } else {
-        await startCleanupSession(
-          context,
-          title: group.title,
-          files: files,
-          startInIndividual: true,
-          sourceKind: CleanupSourceKind.groupCleanup,
-          sourceLabel: 'Group cleanup',
-        );
-      }
+      await chooseCleanup(
+        context,
+        title: group.title,
+        files: group.files,
+        matching: switch (group.matching) {
+          final found? => (files: found, query: _searchQuery),
+          null => null,
+        },
+        limit: _itemLimit.maxCount,
+        source: CleanupSource(
+          kind: CleanupSourceKind.groupCleanup,
+          key: group.id,
+          filter: describeCleanupFilters(
+            filterSelection: _filterSelection,
+            ageFilter: _ageFilter,
+            minSizeFilter: _minSizeFilter,
+            itemLimit: _itemLimit,
+          ),
+          filterKey: cleanupFilterKey(
+            filterSelection: _filterSelection,
+            ageFilter: _ageFilter,
+            minSizeFilter: _minSizeFilter,
+            itemLimit: _itemLimit,
+          ),
+        ),
+      );
       if (mounted) await _loadData();
     } finally {
       if (mounted) setState(() => _starting = false);
@@ -445,25 +511,46 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
   static IconData _iconForGroupBy(CleanupGroupBy mode) => switch (mode) {
     CleanupGroupBy.folder => Symbols.folder_rounded,
     CleanupGroupBy.fileType => Symbols.category_rounded,
-    CleanupGroupBy.dateRange => Symbols.calendar_month_rounded,
+    CleanupGroupBy.month => Symbols.calendar_month_rounded,
   };
+
+  List<CleanupGroup> get _groups {
+    final groupedFor = (
+      _allFiles,
+      _reviews,
+      _groupBy,
+      _filterSelection,
+      _sort,
+      _includeSubfolders,
+      _ageFilter,
+      _minSizeFilter,
+    );
+    if (groupedFor != _groupedFor) {
+      _groupedFor = groupedFor;
+      _grouped = buildCleanupGroups(
+        files: _allFiles,
+        groupBy: _groupBy,
+        filterSelection: _filterSelection,
+        sort: _sort,
+        includeSubfolders: _includeSubfolders,
+        ageFilter: _ageFilter,
+        minSizeFilter: _minSizeFilter,
+        reviews: _reviews,
+      );
+    }
+    final foundFor = (_grouped, _searchQuery);
+    if (foundFor != _foundFor) {
+      _foundFor = foundFor;
+      _found = searchCleanupGroups(_grouped, _searchQuery);
+    }
+    return _found;
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = WColors.of(context);
     final state = WhittleScope.of(context);
-    final groups = buildCleanupGroups(
-      files: _allFiles,
-      groupBy: _groupBy,
-      filterSelection: _filterSelection,
-      sort: _sort,
-      searchQuery: _searchQuery,
-      includeSubfolders: _includeSubfolders,
-      ageFilter: _ageFilter,
-      minSizeFilter: _minSizeFilter,
-      appliedKeys: _appliedKeys,
-      pendingKeys: _pendingKeys,
-    );
+    final groups = _groups;
     final filterCount = _activeFilterCount;
     final shell = AppShellScope.maybeOf(context);
 
@@ -649,10 +736,15 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                 ),
               ),
             ),
+            LibraryScanLine(index: _index),
             // Group cards list
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
+                  : _allFiles.isEmpty && _index.refreshing
+                  ? const WEmptyState(
+                      message: 'Groups appear here as files are found.',
+                    )
                   : groups.isEmpty
                   ? WEmptyState(
                       message: filterCount > 0 || _searchQuery.isNotEmpty
@@ -672,14 +764,14 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                             _minSizeFilter = CleanupMinSizeFilter.any;
                           });
                         } else {
-                          _loadData();
+                          _index.refresh();
                         }
                       },
                     )
                   : RefreshIndicator(
                       color: c.ink,
                       onRefresh: () async {
-                        await state.libraryIndex.refresh();
+                        await _index.refresh();
                         await _loadData();
                       },
                       child: ListView.separated(
@@ -696,6 +788,7 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                           final g = groups[i];
                           return _GroupCard(
                             group: g,
+                            inProgress: state.sessionsFrom(g.id),
                             itemLimit: _itemLimit,
                             gateway: state.gateway,
                             onTap: () => _openGroup(g),
@@ -770,12 +863,16 @@ class _DropdownPill extends StatelessWidget {
 class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.group,
+    required this.inProgress,
     required this.itemLimit,
     required this.gateway,
     required this.onTap,
   });
 
   final CleanupGroup group;
+
+  /// Unfinished cleanups of this group, whatever their filters were.
+  final List<SessionSummary> inProgress;
   final CleanupItemLimit itemLimit;
   final StorageGateway gateway;
   final VoidCallback onTap;
@@ -785,9 +882,7 @@ class _GroupCard extends StatelessWidget {
     final c = WColors.of(context);
     final completed = group.isCompleted;
     final cap = itemLimit.maxCount;
-    final sessionCount = cap == null || group.totalCount <= cap
-        ? group.totalCount
-        : cap;
+    final status = SessionSummary.statusOf(inProgress);
 
     return WCard(
       padding: EdgeInsets.zero,
@@ -798,19 +893,18 @@ class _GroupCard extends StatelessWidget {
           padding: const EdgeInsets.all(WSpace.sm),
           child: Row(
             children: [
-              // Leading representative thumbnail
-              ClipRRect(
-                borderRadius: WRadius.mdAll,
-                child: SizedBox(
-                  width: 64,
-                  height: 64,
-                  child: FileThumbnail(
-                    entry: group.representativeFile,
-                    gateway: gateway,
-                    size: 64,
-                    borderRadius: 0,
-                  ),
+              CleanupThumbnail(
+                files: CleanupThumbnail.pick(
+                  group.left.isEmpty ? group.files : group.left,
                 ),
+                gateway: gateway,
+                size: 64,
+                // Several at once have no single progress to show.
+                progress: switch (inProgress.length) {
+                  0 => completed ? 1 : null,
+                  1 => inProgress.single.progress,
+                  _ => null,
+                },
               ),
               const SizedBox(width: WSpace.sm),
               Expanded(
@@ -831,10 +925,12 @@ class _GroupCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Row(
                       children: [
-                        Text(
-                          '${group.reviewedCount}/${group.totalCount} reviewed',
-                          style: WType.figures(WType.caption)
-                              .copyWith(color: c.inkMuted),
+                        Flexible(
+                          child: Text(
+                            group.statusLabel,
+                            style: WType.figures(WType.caption)
+                                .copyWith(color: c.inkMuted),
+                          ),
                         ),
                         const SizedBox(width: WSpace.xs),
                         Text(
@@ -844,10 +940,18 @@ class _GroupCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (cap != null && group.totalCount > cap) ...[
+                    if (status != null) ...[
                       const SizedBox(height: 2),
                       Text(
-                        'Opens newest $sessionCount files',
+                        status,
+                        style: WType.figures(WType.caption)
+                            .copyWith(color: c.ink),
+                      ),
+                    ],
+                    if (cap != null && group.left.length > cap) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Opens newest $cap files',
                         style: WType.caption.copyWith(
                           color: c.inkSubtle,
                           fontSize: 11,

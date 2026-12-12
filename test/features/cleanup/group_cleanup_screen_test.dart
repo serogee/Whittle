@@ -30,11 +30,14 @@ void main() {
         await appState.libraryIndex.load();
       });
 
+      // Each database read needs its own turn.
       Future<void> settle() async {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 100)),
-        );
-        await tester.pump(const Duration(milliseconds: 250));
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
       }
 
       await tester.pumpWidget(
@@ -102,23 +105,36 @@ void main() {
       await settle();
       expect(find.text('Filters (1)'), findsOneWidget);
 
-      // Switch Grouping to Date range while preserving the active filter badge.
+      // Switch Grouping to Month while preserving the active filter badge.
       await tester.tap(find.text('File type'));
       await settle();
-      await tapSheetRow('Date range');
-      expect(find.text('Date range'), findsOneWidget);
+      await tapSheetRow('Month');
+      expect(find.text('Month'), findsOneWidget);
+      expect(find.text('Newest'), findsOneWidget);
       expect(find.text('Filters (1)'), findsOneWidget);
 
       // Change Sort to Alphabetical (A-Z).
-      await tester.tap(find.text('Largest size'));
+      await tester.tap(find.text('Newest'));
       await settle();
       await tapSheetRow('Alphabetical (A-Z)');
       expect(find.text('Alphabetical (A-Z)'), findsOneWidget);
 
-      // Tapping a group card opens directly in Individual Review (showing Grid pill).
-      await tester.tap(find.text('Date range'));
+      // Search waits for a pause in typing, then shows the groups it finds.
+      await tester.tap(find.text('Month'));
       await settle();
       await tapSheetRow('Folder');
+      expect(find.text('Camera'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'sunset');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Downloads'), findsOneWidget, reason: 'still typing');
+      await settle();
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.text('Downloads'), findsNothing);
+      await tester.enterText(find.byType(TextField), '');
+      await settle();
+      expect(find.text('Downloads'), findsOneWidget);
+
+      // Tapping a group card opens directly in Individual Review (showing Grid pill).
       await tester.tap(find.byType(WCard).first);
       for (var i = 0; i < 4; i++) {
         await settle();

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 
@@ -157,22 +158,133 @@ class AndroidStorageGateway extends StorageGateway {
       'uri': directoryUri,
       'recursive': recursive,
     });
-    return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
+    return _parsePage(
+      raw ?? const [],
+      known: const {},
+      excludeProtected: excludeProtected,
+      supportsAvif: _sdkInt >= 31,
+    );
+  }
+
+  @override
+  Future<List<FileEntry>> entriesIn(
+    String folderUri,
+    Iterable<({String? uri, String? name})> files,
+  ) async {
+    final raw = await _channel.invokeListMethod<dynamic>('entriesIn', {
+      'folder': folderUri,
+      'files': [
+        for (final f in files) {'uri': f.uri, 'name': f.name},
+      ],
+    });
+    return _parsePage(
+      raw ?? const [],
+      known: const {},
+      excludeProtected: false,
+      supportsAvif: _sdkInt >= 31,
+    );
   }
 
   @override
   Future<List<FileEntry>> listAllAccessibleFiles({
     bool excludeProtected = true,
   }) async {
-    final raw = await _channel.invokeListMethod<dynamic>(
-      'listAllAccessibleFiles',
-    );
-    return _parseEntries(raw ?? const [], excludeProtected: excludeProtected);
+    return [
+      await for (final page in _scan(excludeProtected: excludeProtected))
+        ...page,
+    ];
   }
 
-  List<FileEntry> _parseEntries(
+  @override
+  Stream<List<FileEntry>> scanFiles({
+    Future<Map<String, FileEntry>> Function(List<String> uris)? savedFiles,
+  }) => _scan(excludeProtected: true, savedFiles: savedFiles);
+
+  Stream<List<FileEntry>> _scan({
+    required bool excludeProtected,
+    Future<Map<String, FileEntry>> Function(List<String> uris)? savedFiles,
+  }) async* {
+    final scan = await _channel.invokeMethod<int>('startScan');
+    try {
+      while (true) {
+        final raw = await _channel.invokeListMethod<dynamic>('nextScanPage', {
+          'scan': scan,
+        });
+        if (raw == null) return;
+        final known = await _addHeaders(raw, savedFiles);
+        yield await _parsePage(
+          raw,
+          known: known,
+          excludeProtected: excludeProtected,
+          supportsAvif: _sdkInt >= 31,
+        );
+      }
+    } finally {
+      await _channel.invokeMethod<void>('endScan', {'scan': scan});
+    }
+  }
+
+  /// A `.ts` or `.webp` file needs its first bytes to tell what it is. Reads
+  /// them only for new and changed files, and returns the saved entries of
+  /// the others.
+  Future<Map<String, FileEntry>> _addHeaders(
+    List<dynamic> raw,
+    Future<Map<String, FileEntry>> Function(List<String> uris)? savedFiles,
+  ) async {
+    final byUri = <String, Map<dynamic, dynamic>>{
+      for (final m in raw.whereType<Map<dynamic, dynamic>>())
+        if (_needsHeader(m['name'] as String? ?? '')) m['uri'] as String: m,
+    };
+    if (byUri.isEmpty) return const {};
+    final known = <String, FileEntry>{
+      ...?await savedFiles?.call(byUri.keys.toList()),
+    };
+    known.removeWhere((uri, f) {
+      final m = byUri[uri]!;
+      return f.name != m['name'] ||
+          f.sizeBytes != m['sizeBytes'] ||
+          f.modifiedAt.millisecondsSinceEpoch != m['modifiedAt'];
+    });
+    final unread = [
+      for (final uri in byUri.keys)
+        if (!known.containsKey(uri)) uri,
+    ];
+    if (unread.isEmpty) return known;
+    final headers = await _channel.invokeListMethod<Uint8List?>('readHeaders', {
+      'uris': unread,
+    });
+    for (final (i, uri) in unread.indexed) {
+      byUri[uri]!['headerBytes'] = headers?[i];
+    }
+    return known;
+  }
+
+  static bool _needsHeader(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.ts') || lower.endsWith('.webp');
+  }
+
+  /// Parses a page in another isolate, unless it is too small to matter.
+  static Future<List<FileEntry>> _parsePage(
+    List<dynamic> raw, {
+    required Map<String, FileEntry> known,
+    required bool excludeProtected,
+    required bool supportsAvif,
+  }) async {
+    List<FileEntry> parse() => _parseEntries(
+      raw,
+      known: known,
+      excludeProtected: excludeProtected,
+      supportsAvif: supportsAvif,
+    );
+    return raw.length < 100 ? parse() : await Isolate.run(parse);
+  }
+
+  static List<FileEntry> _parseEntries(
     List<dynamic> raw, {
     required bool excludeProtected,
+    required bool supportsAvif,
+    Map<String, FileEntry> known = const {},
   }) {
     final entries = <FileEntry>[];
     for (final item in raw) {
@@ -189,6 +301,7 @@ class AndroidStorageGateway extends StorageGateway {
       final header = m['headerBytes'] as Uint8List?;
       final mime = m['mimeType'] as String?;
 
+      final saved = known[m['uri']];
       final classification = isDir
           ? const ClassificationResult(
               category: FileCategory.other,
@@ -196,15 +309,23 @@ class AndroidStorageGateway extends StorageGateway {
               safetyWarning: SafetyWarningLevel.none,
               extension: '',
             )
+          : saved != null
+          ? ClassificationResult(
+              category: saved.category,
+              previewCapability: saved.previewCapability,
+              safetyWarning: saved.safetyWarning,
+              extension: saved.extension,
+            )
           : FileClassifier.classify(
               filename: name,
               sizeBytes: sizeBytes,
               parentPath: parentPath,
               headerBytes: header,
               mimeType: mime,
-              supportsAvif: _sdkInt >= 31,
+              supportsAvif: supportsAvif,
             );
 
+      final takenAt = (m['takenAt'] as num?)?.toInt() ?? 0;
       Map<String, String>? extraMeta;
       final rawMeta = m['extraMeta'];
       if (rawMeta is Map) {
@@ -243,6 +364,9 @@ class AndroidStorageGateway extends StorageGateway {
           localPath: m['localPath'] as String?,
           extraMeta: extraMeta,
           childCount: (m['childCount'] as num?)?.toInt(),
+          takenAt: takenAt > 0
+              ? DateTime.fromMillisecondsSinceEpoch(takenAt)
+              : null,
         ),
       );
     }
@@ -413,6 +537,24 @@ class AndroidStorageGateway extends StorageGateway {
             name: newName,
             parentPath: newParentPath,
             parentName: newParentName,
+            physicalKey: file.physicalKey.isEmpty
+                ? null
+                : '${file.physicalKey.split('/').first}/'
+                          '$newParentPath/$newName:${file.sizeBytes}'
+                      .toLowerCase(),
+          ),
+        );
+      case 'changed':
+        return IdentityCheckResult(
+          state: IdentityState.changed,
+          refreshedFile: file.edited(
+            sizeBytes: (map?['sizeBytes'] as num?)?.toInt() ?? file.sizeBytes,
+            modifiedAt: switch ((map?['modifiedAt'] as num?)?.toInt()) {
+              final int at when at > 0 => DateTime.fromMillisecondsSinceEpoch(
+                at,
+              ),
+              _ => file.modifiedAt,
+            },
           ),
         );
       case 'accessLost':
@@ -426,6 +568,16 @@ class AndroidStorageGateway extends StorageGateway {
           reason: reason ?? 'File unavailable.',
         );
     }
+  }
+
+  @override
+  Future<Set<String>> missingFiles(List<FileEntry> files) async {
+    final uris = await _channel.invokeListMethod<String>('missingFiles', {
+      'files': [
+        for (final f in files) {'uri': f.uri, 'physicalKey': f.physicalKey},
+      ],
+    });
+    return {...?uris};
   }
 
   @override

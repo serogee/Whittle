@@ -1,7 +1,7 @@
 name: whittle
 description: "Offline Android file manager built around calm, reversible cleanup."
 publish_to: 'none'
-version: 0.2.0+2000
+version: 0.3.0+3000
 
 environment:
   sdk: ^3.13.1
@@ -24,6 +24,8 @@ dev_dependencies:
   integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  # Lets tests stand in for the phone's video player.
+  video_player_platform_interface: ^6.9.0
 
 flutter:
   uses-material-design: true

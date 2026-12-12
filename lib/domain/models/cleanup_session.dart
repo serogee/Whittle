@@ -23,6 +23,9 @@ enum ExecutionStatus {
   succeeded,
   failed,
   unavailable,
+
+  /// Edited since it was listed, so the mark may not be right any more.
+  changed,
   conflict,
   needsInspection,
   trashUnavailable;
@@ -382,6 +385,14 @@ class SessionItem {
     this.lastError,
     this.conflictResolution,
     this.applied = false,
+    this.skipped = false,
+    this.decidedAt,
+    this.addedAt,
+    this.movedAt,
+    this.movedTo,
+    this.markSessionId,
+    this.markedIn,
+    this.copies = const [],
   });
 
   final String itemId;
@@ -397,7 +408,50 @@ class SessionItem {
   final String? conflictResolution;
   final bool applied;
 
+  /// Skipped while reviewing: seen, and left for later. Marking the file
+  /// clears it.
+  final bool skipped;
+
+  /// When the current mark was made. Null when that is not known: a mark from
+  /// an older version, or one that Undo brought back.
+  final DateTime? decidedAt;
+
+  /// When the file joined, if that was after its cleanup started.
+  final DateTime? addedAt;
+
+  /// When Whittle moved the file after it was marked, and the name of the
+  /// folder it went to. A new mark clears both.
+  final DateTime? movedAt;
+  final String? movedTo;
+
+  /// The cleanup where the current mark was set, and its name. All cleanups
+  /// that have the file share its mark. Null when it was set in this one
+  /// before marks were shared.
+  final String? markSessionId;
+  final String? markedIn;
+
+  /// The other copies a duplicate scan found of this file.
+  final List<FileEntry> copies;
+
+  /// [lastError] of a Discard that counts as done because the file was already
+  /// deleted.
+  static const String alreadyDeleted = 'Already deleted.';
+
+  bool get wasAlreadyDeleted => applied && lastError == alreadyDeleted;
+
   bool get hasPendingDecision => !applied && decision != DecisionType.unmarked;
+
+  /// Marked, not applied yet, and the mark was set in another cleanup.
+  bool get markedElsewhere =>
+      hasPendingDecision && markSessionId != null && markSessionId != sessionId;
+
+  /// Kept or moved, so the file is still there and can get a new mark.
+  bool get canMarkAgain =>
+      applied &&
+      (decision == DecisionType.keep || decision == DecisionType.move);
+
+  /// Applied or marked, so nothing is left to choose.
+  bool get isDecided => applied || decision != DecisionType.unmarked;
 
   SessionItem copyWith({
     String? itemId,
@@ -414,6 +468,10 @@ class SessionItem {
     bool clearError = false,
     String? conflictResolution,
     bool? applied,
+    bool? skipped,
+    DateTime? decidedAt,
+    DateTime? addedAt,
+    List<FileEntry>? copies,
   }) {
     return SessionItem(
       itemId: itemId ?? this.itemId,
@@ -434,9 +492,20 @@ class SessionItem {
       lastError: clearError ? null : (lastError ?? this.lastError),
       conflictResolution: conflictResolution ?? this.conflictResolution,
       applied: applied ?? this.applied,
+      skipped: skipped ?? this.skipped,
+      decidedAt: decidedAt ?? this.decidedAt,
+      addedAt: addedAt ?? this.addedAt,
+      movedAt: movedAt,
+      movedTo: movedTo,
+      markSessionId: markSessionId,
+      markedIn: markedIn,
+      copies: copies ?? this.copies,
     );
   }
 }
+
+/// Whole percent, rounded down so 100% only ever means all of it.
+int percentOf(int part, int total) => total == 0 ? 0 : part * 100 ~/ total;
 
 @immutable
 class UndoEntry {
@@ -478,6 +547,7 @@ class CleanupSession {
     this.recursive = false,
     this.sourceKind,
     this.sourceLabel,
+    this.sourceKey,
     this.activeReviewMs = 0,
     this.appliedReviewMs = 0,
     this.completedCounted = false,
@@ -495,6 +565,9 @@ class CleanupSession {
   final bool recursive;
   final String? sourceKind;
   final String? sourceLabel;
+
+  /// See [SessionSummary.sourceKey].
+  final String? sourceKey;
   final int activeReviewMs;
   final int appliedReviewMs;
   final bool completedCounted;
@@ -514,8 +587,19 @@ class CleanupSession {
   int get pendingCount =>
       pendingMoves.length + pendingDiscards.length + pendingKeeps.length;
 
+  /// Files that were not marked, skipped or applied.
+  int get unseenCount => items.where((i) => !i.isDecided && !i.skipped).length;
+
+  int get decidedCount => items.where((i) => i.isDecided).length;
+
+  int get skippedCount => items.where((i) => i.skipped && !i.isDecided).length;
+
   int get pendingDiscardBytes => pendingDiscards
-      .where((item) => item.executionStatus != ExecutionStatus.unavailable)
+      .where(
+        (item) =>
+            item.executionStatus != ExecutionStatus.unavailable &&
+            item.executionStatus != ExecutionStatus.changed,
+      )
       .fold(
         0,
         (sum, item) =>
@@ -527,6 +611,7 @@ class CleanupSession {
         !i.applied &&
         (i.executionStatus == ExecutionStatus.failed ||
             i.executionStatus == ExecutionStatus.unavailable ||
+            i.executionStatus == ExecutionStatus.changed ||
             i.executionStatus == ExecutionStatus.conflict ||
             i.executionStatus == ExecutionStatus.needsInspection ||
             i.executionStatus == ExecutionStatus.trashUnavailable),
@@ -562,6 +647,7 @@ class CleanupSession {
       recursive: recursive ?? this.recursive,
       sourceKind: sourceKind ?? this.sourceKind,
       sourceLabel: sourceLabel ?? this.sourceLabel,
+      sourceKey: sourceKey,
       activeReviewMs: activeReviewMs ?? this.activeReviewMs,
       appliedReviewMs: appliedReviewMs ?? this.appliedReviewMs,
       completedCounted: completedCounted ?? this.completedCounted,
@@ -593,12 +679,16 @@ class SessionSummary {
     required this.currentIndex,
     required this.totalCount,
     required this.reviewedCount,
+    this.skippedCount = 0,
     required this.discardCount,
     required this.discardBytes,
     required this.moveCount,
     required this.keepCount,
     required this.issueCount,
     this.kind,
+    this.sourceKey,
+    this.sourceFilter,
+    this.filterKey,
     this.previewFiles = const [],
   });
 
@@ -608,8 +698,22 @@ class SessionSummary {
   final DateTime updatedAt;
   final int currentIndex;
   final String? kind;
+
+  /// The suggestion or group this came from. Missing for files picked by
+  /// hand, and for sessions from before this was saved.
+  final String? sourceKey;
+
+  /// The filters it was started with, ready to show.
+  final String? sourceFilter;
+
+  /// The same filters in an exact form, to compare. Missing without filters,
+  /// and for sessions from before this was saved.
+  final String? filterKey;
   final int totalCount;
   final int reviewedCount;
+
+  /// Files skipped while reviewing, still without a choice.
+  final int skippedCount;
   final int discardCount;
   final int discardBytes;
   final int moveCount;
@@ -617,7 +721,47 @@ class SessionSummary {
   final int issueCount;
   final List<FileEntry> previewFiles;
 
+  /// Whether it was started with exactly these filters.
+  bool hasFilter(String? key) =>
+      key == filterKey && (key != null || sourceFilter == null);
+
   int get pendingCount => discardCount + moveCount + keepCount;
   double get progress => totalCount == 0 ? 0 : reviewedCount / totalCount;
+  int get percent => percentOf(reviewedCount, totalCount);
   bool get isComplete => totalCount > 0 && reviewedCount >= totalCount;
+
+  /// "Ready to check" once every file is marked, unless changes did not go
+  /// through.
+  String get completeLabel => _problems ?? 'Ready to check';
+
+  String? get _problems => issueCount == 0
+      ? null
+      : '${formatCount(issueCount)} ${issueCount == 1 ? 'needs' : 'need'} '
+            'a look';
+
+  /// What still needs attention: "2 skipped", "3 need a look".
+  List<String> get remarks => [
+    if (skippedCount > 0) '${formatCount(skippedCount)} skipped',
+    ?_problems,
+  ];
+
+  /// "In progress, 40%", or "95%, 2 skipped"
+  String get statusLabel => _status('$percent%');
+
+  /// The same with "49 of 50", so a cleanup of some files is not taken for one
+  /// of the whole group.
+  String get _coverage =>
+      _status('${formatCount(reviewedCount)} of ${formatCount(totalCount)}');
+
+  String _status(String soFar) => isComplete
+      ? completeLabel
+      : [if (remarks.isEmpty) 'In progress', soFar, ...remarks].join(', ');
+
+  /// One line for all unfinished cleanups of a group or suggestion.
+  static String? statusOf(List<SessionSummary> sessions) =>
+      switch (sessions.length) {
+        0 => null,
+        1 => sessions.single._coverage,
+        final n => '$n in progress',
+      };
 }

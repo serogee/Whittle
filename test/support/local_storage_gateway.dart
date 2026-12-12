@@ -807,24 +807,25 @@ class LocalTestStorageGateway extends StorageGateway {
       );
     }
     final stat = await f.stat();
-    if (stat.size != file.sizeBytes) {
-      return const IdentityCheckResult(
-        state: IdentityState.unavailable,
-        reason: 'File size changed since it was queued.',
-      );
-    }
-    final diffMs =
-        (stat.modified.millisecondsSinceEpoch -
-                file.modifiedAt.millisecondsSinceEpoch)
-            .abs();
-    if (diffMs > 2000) {
-      return const IdentityCheckResult(
-        state: IdentityState.unavailable,
-        reason: 'File was modified externally.',
+    final diff = stat.modified.difference(file.modifiedAt).abs();
+    if (stat.size != file.sizeBytes || diff.inMilliseconds > 2000) {
+      return IdentityCheckResult(
+        state: IdentityState.changed,
+        refreshedFile: file.edited(
+          sizeBytes: stat.size,
+          modifiedAt: stat.modified,
+        ),
       );
     }
     return const IdentityCheckResult(state: IdentityState.verified);
   }
+
+  @override
+  Future<Set<String>> missingFiles(List<FileEntry> files) async => {
+    for (final f in files)
+      // Files of the media library are made up by tests, not on disk.
+      if (!f.uri.startsWith('content://') && !await File(f.uri).exists()) f.uri,
+  };
 
   @override
   Future<bool> checkDestinationAvailable(String destinationUri) async {
@@ -971,6 +972,7 @@ class LocalTestStorageGateway extends StorageGateway {
       );
     }
     if (deleteSource) {
+      await destFile.setLastModified(await srcFile.lastModified());
       await srcFile.delete();
     }
     return FileOperationResult(

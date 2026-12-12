@@ -8,6 +8,8 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/suggestion_rules.dart';
 import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/cleanup_thumbnail.dart';
+import '../../widgets/library_scan_line.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../duplicates/duplicate_images_screen.dart';
 import '../files/files_screen.dart';
@@ -61,16 +63,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onDrawer: AppShellScope.maybeOf(context)?.openDrawer,
                     onMore: () => _showMenu(context, state),
                   ),
-                  if (index.refreshing && index.status == LibraryStatus.ready)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        WSpace.gutter,
-                        WSpace.xs,
-                        WSpace.gutter,
-                        WSpace.xs,
-                      ),
-                      child: _IndexingProgressCard(index: index),
-                    ),
+                  if (index.status == LibraryStatus.ready)
+                    LibraryScanLine(index: index),
                   if (sessions.isNotEmpty) ...[
                     WSectionHeader(
                       title: 'In progress',
@@ -93,7 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: WSpace.gutter,
                     ),
-                    child: _buildSuggestions(context, index),
+                    child: _buildSuggestions(context, state),
                   ),
                   WSectionHeader(title: 'More ways to clean'),
                   Padding(
@@ -123,7 +117,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           WListRow(
                             leading: const WRowIcon(Symbols.tune_rounded),
                             title: 'Group cleanup',
-                            subtitle: 'Group by folder, type, or date',
+                            subtitle: 'Group by folder, type, or month',
                             chevron: true,
                             onTap: () {
                               final shell = AppShellScope.maybeOf(context);
@@ -196,11 +190,20 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSuggestions(BuildContext context, LibraryIndex index) {
+  Widget _buildSuggestions(BuildContext context, WhittleAppState state) {
+    final index = state.libraryIndex;
     switch (index.status) {
       case LibraryStatus.empty:
       case LibraryStatus.scanning:
-        return _IndexingProgressCard(index: index);
+        return Column(
+          children: [
+            _IndexingProgressCard(index: index),
+            if (index.suggestions.isNotEmpty) ...[
+              const SizedBox(height: WSpace.xs),
+              _suggestionList(context, state),
+            ],
+          ],
+        );
       case LibraryStatus.failed:
         return WCard(
           child: _InlineStatus(
@@ -219,31 +222,34 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
         }
-        return WCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              for (final s in index.suggestions)
-                WListRow(
-                  leading: WRowIcon(_iconFor(s.rule)),
-                  title: s.rule.title,
-                  subtitle: s.rule.blurb,
-                  value: '${s.count} (${formatBytes(s.bytes)})',
-                  chevron: _startingRuleId != s.rule.id,
-                  trailing: _startingRuleId == s.rule.id
-                      ? const SizedBox.square(
-                          dimension: WSize.iconSmall,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : null,
-                  enabled: _startingRuleId == null,
-                  onTap: () => _startSuggestion(context, index, s),
-                ),
-            ],
-          ),
-        );
+        return _suggestionList(context, state);
     }
   }
+
+  Widget _suggestionList(BuildContext context, WhittleAppState state) => WCard(
+    padding: EdgeInsets.zero,
+    child: Column(
+      children: [
+        for (final s in state.libraryIndex.suggestions)
+          WListRow(
+            leading: WRowIcon(_iconFor(s.rule)),
+            title: s.rule.title,
+            subtitle: '${s.rule.blurb}, ${formatBytes(s.bytes)}',
+            note: SessionSummary.statusOf(state.sessionsFrom(s.rule.sourceKey)),
+            value: '${formatCount(s.count)} left',
+            chevron: _startingRuleId != s.rule.id,
+            trailing: _startingRuleId == s.rule.id
+                ? const SizedBox.square(
+                    dimension: WSize.iconSmall,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            enabled: _startingRuleId == null,
+            onTap: () => _startSuggestion(context, state.libraryIndex, s),
+          ),
+      ],
+    ),
+  );
 
   Future<void> _startSuggestion(
     BuildContext context,
@@ -255,12 +261,14 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final files = await index.filesFor(s.rule);
       if (!context.mounted) return;
-      await startCleanupSession(
+      await chooseCleanup(
         context,
         title: s.rule.title,
         files: files,
-        sourceKind: CleanupSourceKind.suggested,
-        sourceLabel: 'Suggested cleanup',
+        source: CleanupSource(
+          kind: CleanupSourceKind.suggested,
+          key: s.rule.sourceKey,
+        ),
       );
     } finally {
       if (mounted) setState(() => _startingRuleId = null);
@@ -404,7 +412,7 @@ class _Header extends StatelessWidget {
                 const SizedBox(height: WSpace.xxs),
                 Text(
                   ready
-                      ? '${index.totalCount} '
+                      ? '${formatCount(index.totalCount)} '
                             '${index.totalCount == 1 ? 'file' : 'files'}, '
                             '${formatBytes(index.totalBytes)} Whittle can see'
                       : 'Offline. Nothing leaves your phone.',
@@ -435,7 +443,13 @@ class _ResumeCard extends StatelessWidget {
     final c = WColors.of(context);
     final done = summary.isComplete;
     final detail = [
-      '${summary.reviewedCount} of ${summary.totalCount} reviewed',
+      if (done)
+        summary.completeLabel
+      else ...[
+        '${summary.percent}%',
+        '${summary.reviewedCount} of ${summary.totalCount} reviewed',
+        ...summary.remarks,
+      ],
       if (summary.discardBytes > 0)
         '${formatBytes(summary.discardBytes)} to free',
     ].join(', ');
@@ -443,22 +457,40 @@ class _ResumeCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            summary.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: WType.title.copyWith(color: c.ink),
+          Row(
+            children: [
+              CleanupThumbnail(
+                files: CleanupThumbnail.pick(summary.previewFiles),
+                gateway: WhittleScope.of(context).gateway,
+                size: 64,
+              ),
+              const SizedBox(width: WSpace.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      summary.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WType.title.copyWith(color: c.ink),
+                    ),
+                    const SizedBox(height: WSpace.xxs),
+                    Text(
+                      detail,
+                      style: WType.figures(WType.caption)
+                          .copyWith(color: c.inkMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: WSpace.xs),
+          const SizedBox(height: WSpace.sm),
           WProgressBar(
             value: summary.progress,
             semanticLabel: 'Review progress',
-            semanticValue: detail,
-          ),
-          const SizedBox(height: WSpace.xs),
-          Text(
-            detail,
-            style: WType.figures(WType.caption).copyWith(color: c.inkMuted),
+            semanticValue: '${summary.percent}%',
           ),
           const SizedBox(height: WSpace.md),
           WButton.primary(
@@ -486,11 +518,6 @@ class _IndexingProgressCard extends StatelessWidget {
     final label = stage == LibraryScanStage.idle
         ? 'Looking through your files…'
         : stage.label;
-    final double? value = switch (stage) {
-      LibraryScanStage.updatingIndex => 0.6,
-      LibraryScanStage.computingSuggestions => 0.88,
-      _ => null,
-    };
     final count = index.scannedFileCount;
     return WCard(
       child: Column(
@@ -506,14 +533,21 @@ class _IndexingProgressCard extends StatelessWidget {
               ),
               if (count > 0)
                 Text(
-                  '$count ${count == 1 ? 'file' : 'files'}',
+                  '${formatCount(count)} ${count == 1 ? 'file' : 'files'}',
                   style: WType.figures(WType.caption)
                       .copyWith(color: c.inkMuted),
                 ),
             ],
           ),
           const SizedBox(height: WSpace.xs),
-          WProgressBar(value: value, semanticLabel: 'Indexing files'),
+          const WProgressBar(value: null, semanticLabel: 'Indexing files'),
+          if (index.isPartial) ...[
+            const SizedBox(height: WSpace.xs),
+            Text(
+              'You can start now. More may appear.',
+              style: WType.caption.copyWith(color: c.inkMuted),
+            ),
+          ],
         ],
       ),
     );

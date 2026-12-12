@@ -1,3 +1,4 @@
+import 'models/cleanup_session.dart' show SessionSummary;
 import 'models/file_entry.dart';
 
 /// One ready-made cleanup shown on Home ("Screenshots, 212, 340 MB").
@@ -19,6 +20,9 @@ class SuggestionRule {
   final String id;
   final String title;
 
+  /// Finds the cleanups this rule started, see [SessionSummary.sourceKey].
+  String get sourceKey => 'suggestion:$id';
+
   /// Short reason shown under the title.
   final String blurb;
 
@@ -33,7 +37,7 @@ class SuggestionRule {
   final bool Function(FileEntry f, DateTime now) matches;
 }
 
-/// A rule's current size on this device.
+/// What a rule has left to review on this device.
 class Suggestion {
   const Suggestion({
     required this.rule,
@@ -42,6 +46,8 @@ class Suggestion {
   });
 
   final SuggestionRule rule;
+
+  /// Files that are not kept, and not marked in an unfinished cleanup.
   final int count;
   final int bytes;
 }

@@ -109,7 +109,7 @@ void main() {
     );
     Future<void> mark(int i, DecisionType d) => db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[i],
+      itemId: s.items[i].itemId,
       newDecision: d,
       previousPosition: 0,
       newPosition: i,
@@ -125,7 +125,68 @@ void main() {
     expect(sum.discardBytes, 350);
     expect(sum.keepCount, 1);
     expect(sum.pendingCount, 3);
-    expect(sum.previewFiles, hasLength(3));
+    expect(sum.percent, 75);
+    expect(sum.skippedCount, 0);
+    await db.recordDecisionAtomic(
+      sessionId: s.id,
+      itemId: s.items[3].itemId,
+      newDecision: DecisionType.unmarked,
+      previousPosition: 0,
+      newPosition: 3,
+      skipped: true,
+    );
+    final skipped = (await db.loadSessionSummaries()).single;
+    expect(skipped.skippedCount, 1);
+    expect(skipped.reviewedCount, 3, reason: 'a skipped file is not decided');
+    expect(skipped.isComplete, isFalse);
+    expect(sum.previewFiles, hasLength(4));
+    await db.close();
+  });
+
+  test('100% only ever means every file', () {
+    expect(percentOf(999, 1000), 99);
+    expect(percentOf(1000, 1000), 100);
+    expect(percentOf(0, 0), 0);
+  });
+
+  test('only sessions with nothing left to do are cleaned up', () async {
+    final db = WhittleDatabase(inMemory: true);
+    FileEntry f(String name) => FileEntry.fromJson({
+      'id': name,
+      'uri': 'content://x/$name',
+      'name': '$name.jpg',
+      'sizeBytes': 1,
+      'modifiedAt': 1,
+    });
+    Future<void> session(String id, int files, {required int applied}) async {
+      final s = await db.createSession(
+        id: id,
+        title: id,
+        subtitle: '',
+        files: [for (var i = 0; i < files; i++) f('$id$i')],
+      );
+      for (final item in s.items.take(applied)) {
+        await db.updateItemExecution(
+          itemId: item.itemId,
+          status: ExecutionStatus.succeeded,
+          applied: true,
+        );
+      }
+    }
+
+    await session('done', 2, applied: 2);
+    await session('empty', 0, applied: 0);
+    await session('half', 2, applied: 1);
+    await session('new', 1, applied: 0);
+
+    await db.deleteFinishedSessions();
+    final left = [for (final s in await db.loadSessionSummaries()) s.id];
+    expect(left, unorderedEquals(['half', 'new']));
+    final raw = await db.database;
+    expect(
+      await raw.query('session_items', where: "session_id = 'done'"),
+      isEmpty,
+    );
     await db.close();
   });
 
@@ -225,6 +286,409 @@ void main() {
     await db.close();
   });
 
+  test('v9 database upgrades keeping sessions, marks and undo', () async {
+    final path = p.join(dir.path, 'whittle_v9.db');
+    final v9 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 9,
+        onCreate: (db, _) => WhittleDatabase.createV9SchemaForTest(db),
+      ),
+    );
+    final file = FileEntry.fromJson({
+      'id': 'f1',
+      'uri': 'content://media/external/images/media/1',
+      'physicalKey': 'primary/dcim/a.jpg:4096',
+      'name': 'a.jpg',
+      'sizeBytes': 4096,
+      'modifiedAt': 1000,
+    });
+    await v9.insert('sessions', {
+      'id': 's9',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    await v9.insert('session_items', {
+      'item_id': 'i1',
+      'session_id': 's9',
+      'order_index': 0,
+      'file_json': jsonEncode(file.toJson()),
+      'size_bytes': 4096,
+      'decision': 'discard',
+    });
+    await v9.insert('undo_entries', {
+      'session_id': 's9',
+      'item_id': 'i1',
+      'previous_decision': 'unmarked',
+      'previous_position': 0,
+      'retired': 0,
+    });
+    await v9.insert('library_files', {
+      'uri': file.uri,
+      'name': file.name,
+      'ext': 'jpg',
+      'parent_path': 'DCIM',
+      'parent_rel': 'dcim',
+      'physical_key': file.physicalKey,
+      'size_bytes': 4096,
+      'modified_at': 1000,
+      'category': 'images',
+      'file_json': jsonEncode(file.toJson()),
+    });
+    await v9.insert('library_meta', {'key': 'indexed_at', 'value': '5000'});
+    await v9.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final raw = await db.database;
+    expect(await raw.getVersion(), WhittleDatabase.schemaVersion);
+    final session = (await db.loadSession('s9'))!;
+    expect(session.items.single.decision, DecisionType.discard);
+    expect(session.activeUndoCount, 1);
+    expect((await raw.query('session_items')).single['skipped'], 0);
+    expect((await raw.query('sessions')).single['source_key'], isNull);
+    // The saved files still show until the next scan ends.
+    expect(await db.libraryFiles(), hasLength(1));
+    expect(await db.libraryIndexedAt(), isNotNull);
+    expect(await db.nextLibraryScanId(), 1);
+    await db.close();
+  });
+
+  test('v10 database upgrades to v11 keeping marks and kept files', () async {
+    final path = p.join(dir.path, 'whittle_v10.db');
+    final v10 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 10,
+        onCreate: (db, _) => WhittleDatabase.createV10SchemaForTest(db),
+      ),
+    );
+    final file = FileEntry.fromJson({
+      'id': 'f1',
+      'uri': 'content://media/external/images/media/1',
+      'physicalKey': 'primary/dcim/a.jpg:4096',
+      'name': 'a.jpg',
+      'sizeBytes': 4096,
+      'modifiedAt': 1000,
+    });
+    await v10.insert('sessions', {
+      'id': 's10',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+      'source_key': 'folder:DCIM',
+      'source_filter': 'Videos',
+    });
+    await v10.insert('session_items', {
+      'item_id': 'i1',
+      'session_id': 's10',
+      'order_index': 0,
+      'file_json': jsonEncode(file.toJson()),
+      'size_bytes': 4096,
+      'decision': 'discard',
+    });
+    await v10.insert('undo_entries', {
+      'session_id': 's10',
+      'item_id': 'i1',
+      'previous_decision': 'unmarked',
+      'previous_position': 0,
+      'retired': 0,
+    });
+    await v10.insert('applied_reviewed_files', {
+      'file_key': file.uri,
+      'applied_at': 2000,
+    });
+    await v10.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final raw = await db.database;
+    expect(await raw.getVersion(), WhittleDatabase.schemaVersion);
+    final session = (await db.loadSession('s10'))!;
+    expect(session.items.single.decision, DecisionType.discard);
+    // Not known, so a kept file asks before it is discarded.
+    expect(session.items.single.decidedAt, isNull);
+    expect(session.activeUndoCount, 1);
+    expect((await raw.query('sessions')).single['source_filter'], 'Videos');
+    expect((await raw.query('sessions')).single['filter_key'], isNull);
+    expect(
+      (await db.keptTimes([file])).values.single,
+      DateTime.fromMillisecondsSinceEpoch(2000),
+    );
+    await db.close();
+  });
+
+  test('v11 database upgrades to v12 keeping marks and their time', () async {
+    final path = p.join(dir.path, 'whittle_v11.db');
+    final v11 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 11,
+        onCreate: (db, _) => WhittleDatabase.createV11SchemaForTest(db),
+      ),
+    );
+    await v11.insert('sessions', {
+      'id': 's11',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    await v11.insert('session_items', {
+      'item_id': 'i1',
+      'session_id': 's11',
+      'order_index': 0,
+      'file_json': jsonEncode({
+        'id': 'f1',
+        'uri': 'content://media/external/images/media/1',
+        'physicalKey': 'primary/dcim/a.jpg:4096',
+        'name': 'a.jpg',
+        'sizeBytes': 4096,
+        'modifiedAt': 1000,
+      }),
+      'size_bytes': 4096,
+      'decision': 'discard',
+      'decided_at': 3000,
+    });
+    await v11.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    expect(
+      await (await db.database).getVersion(),
+      WhittleDatabase.schemaVersion,
+    );
+    final item = (await db.loadSession('s11'))!.items.single;
+    expect(item.decision, DecisionType.discard);
+    expect(item.decidedAt, DateTime.fromMillisecondsSinceEpoch(3000));
+    expect(item.movedAt, isNull);
+    await db.close();
+  });
+
+  test('v13 database upgrades to v14 without changes to cleanups', () async {
+    final path = p.join(dir.path, 'whittle_v13.db');
+    final v13 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 13,
+        onCreate: (db, _) => WhittleDatabase.createV13SchemaForTest(db),
+      ),
+    );
+    await v13.insert('sessions', {
+      'id': 's',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 1,
+      'updated_at': 2,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    for (final (i, (decision, applied)) in const [
+      ('keep', 1),
+      ('discard', 0),
+    ].indexed) {
+      await v13.insert('session_items', {
+        'item_id': 'i$i',
+        'session_id': 's',
+        'order_index': i,
+        'file_json': jsonEncode({
+          'id': '$i',
+          'uri': '/x/$i.jpg',
+          'name': '$i.jpg',
+          'sizeBytes': 1,
+        }),
+        'uri_key': '/x/$i.jpg',
+        'size_bytes': 1,
+        'decision': decision,
+        'applied': applied,
+      });
+    }
+    await v13.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    var items = (await db.loadSession('s'))!.items;
+    expect([for (final i in items) i.applied], [true, false]);
+    // A file that was kept before can be marked again too.
+    await db.recordDecisionAtomic(
+      sessionId: 's',
+      itemId: 'i0',
+      newDecision: DecisionType.discard,
+      previousPosition: 0,
+      newPosition: 0,
+    );
+    await db.popUndoAtomic('s');
+    items = (await db.loadSession('s'))!.items;
+    expect(items[0].applied, isTrue);
+    expect(items[0].decision, DecisionType.keep);
+    await db.close();
+  });
+
+  test('v12 files kept since a cleanup started are done after v13', () async {
+    final path = p.join(dir.path, 'whittle_v12_kept.db');
+    final v12 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 12,
+        onCreate: (db, _) => WhittleDatabase.createV12SchemaForTest(db),
+      ),
+    );
+    await v12.insert('sessions', {
+      'id': 's',
+      'title': 'Camera',
+      'subtitle': '',
+      'created_at': 5000,
+      'updated_at': 5000,
+      'current_index': 0,
+      'recursive': 0,
+    });
+    for (final (i, (name, modified, at, added)) in const [
+      ('kept', 1000, 6000, null),
+      ('keptBefore', 1000, 4000, null),
+      ('editedAfter', 7000, 6000, null),
+      ('joinedAfter', 1000, 6000, 6500),
+      ('open', 1000, null, null),
+    ].indexed) {
+      await v12.insert('session_items', {
+        'item_id': name,
+        'session_id': 's',
+        'order_index': i,
+        'file_json': jsonEncode({
+          'id': name,
+          'uri': '/storage/emulated/0/DCIM/$name.jpg',
+          'physicalKey': 'primary/DCIM/$name.jpg:1',
+          'name': '$name.jpg',
+          'sizeBytes': 1,
+          'modifiedAt': modified,
+        }),
+        'size_bytes': 1,
+        'decision': 'unmarked',
+        'added_at': added,
+      });
+      if (at == null) continue;
+      await v12.insert('applied_reviewed_files', {
+        'file_key': 'primary/dcim/${name.toLowerCase()}.jpg:1',
+        'applied_at': at,
+      });
+    }
+    await v12.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    final items = (await db.loadSession('s'))!.items;
+    expect(
+      [
+        for (final i in items)
+          if (i.applied) i.itemId,
+      ],
+      ['kept'],
+    );
+    expect(items.first.decision, DecisionType.keep);
+    await db.close();
+  });
+
+  test('v12 database upgrades to v13 sharing marks that agree', () async {
+    final path = p.join(dir.path, 'whittle_v12.db');
+    final v12 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 12,
+        onCreate: (db, _) => WhittleDatabase.createV12SchemaForTest(db),
+      ),
+    );
+    Map<String, Object?> file(String name, {bool byPath = false}) => {
+      'id': name,
+      'uri': byPath
+          ? '/storage/emulated/0/DCIM/$name.jpg'
+          : 'content://media/external/images/media/$name',
+      'physicalKey': 'primary/DCIM/$name.jpg:4096',
+      'name': '$name.jpg',
+      'sizeBytes': 4096,
+      'modifiedAt': 1000,
+    };
+    final batch = v12.batch();
+    Future<void> session(
+      String id,
+      List<(Map<String, Object?>, String)> files,
+    ) async {
+      batch.insert('sessions', {
+        'id': id,
+        'title': id,
+        'subtitle': '',
+        'created_at': 1,
+        'updated_at': 2,
+        'current_index': 0,
+        'recursive': 0,
+      });
+      for (final (i, (file, decision)) in files.indexed) {
+        batch.insert('session_items', {
+          'item_id': '$id $i',
+          'session_id': id,
+          'order_index': i,
+          'file_json': jsonEncode(file),
+          'size_bytes': 4096,
+          'decision': decision,
+        });
+      }
+    }
+
+    const unmarked = 'unmarked';
+    await session('A', [
+      (file('agreed'), 'discard'),
+      (file('differs'), 'keep'),
+      (file('open'), unmarked),
+      for (var i = 0; i < 2500; i++) (file('a$i'), unmarked),
+    ]);
+    await session('B', [
+      (file('agreed', byPath: true), unmarked),
+      (file('differs'), 'discard'),
+      (file('open'), unmarked),
+      for (var i = 0; i < 2500; i++) (file('a$i', byPath: true), unmarked),
+    ]);
+    await session('C', [
+      (file('differs'), unmarked),
+      for (var i = 2400; i < 2500; i++) (file('a$i'), 'keep'),
+    ]);
+    batch.insert('undo_entries', {
+      'session_id': 'A',
+      'item_id': 'A 0',
+      'previous_decision': 'unmarked',
+      'previous_position': 0,
+      'retired': 0,
+    });
+    await batch.commit(noResult: true);
+    await v12.close();
+
+    final db = WhittleDatabase(pathOverride: path);
+    expect(
+      await (await db.database).getVersion(),
+      WhittleDatabase.schemaVersion,
+    );
+    Future<List<SessionItem>> items(String id) async =>
+        (await db.loadSession(id))!.items;
+    final [a, b, c] = [await items('A'), await items('B'), await items('C')];
+    expect(b.first.decision, DecisionType.discard);
+    expect(b.first.markedIn, 'A');
+    expect(a.first.markedElsewhere, isFalse);
+    // Nobody knows which of two marks is the right one.
+    expect(a[1].decision, DecisionType.keep);
+    expect(b[1].decision, DecisionType.discard);
+    expect(c.first.decision, DecisionType.unmarked);
+    expect(a[2].decision, DecisionType.unmarked);
+    // All of a large cleanup is done.
+    expect(a.last.decision, DecisionType.keep);
+    expect(b.last.markedIn, 'C');
+
+    // Undo still works, and takes the shared mark back too.
+    await db.popUndoAtomic('A');
+    expect((await items('B')).first.decision, DecisionType.unmarked);
+    await db.close();
+  });
+
   test('proceedInTopBar defaults to false and persists in settings', () async {
     final db = WhittleDatabase(inMemory: true);
     final initial = await db.loadSettings();
@@ -298,58 +762,55 @@ void main() {
       kind: 'real',
     );
 
-    // Pending decisions appear in pendingKeys only (not appliedKeys).
+    await db.replaceLibrary([f1, f2], DateTime(2026));
+
+    // Marks count as marked, not as kept.
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[0],
+      itemId: s.items[0].itemId,
       newDecision: DecisionType.keep,
       previousPosition: 0,
       newPosition: 1,
     );
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[1],
+      itemId: s.items[1].itemId,
       newDecision: DecisionType.discard,
       previousPosition: 1,
       newPosition: 1,
     );
-    var progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.appliedKeys, isEmpty);
-    expect(
-      progress.pendingKeys,
-      containsAll([
-        WhittleDatabase.reviewedFileKey(f1),
-        WhittleDatabase.reviewedFileKey(f2),
-      ]),
-    );
+    var reviews = await db.loadLibraryReviews();
+    expect(reviews.keptAt, isEmpty);
+    expect(reviews.markedKeys, {...f1.reviewKeys, ...f2.reviewKeys});
+    expect(reviews.isMarked(f2), isTrue);
 
-    // Undo immediately removes f2 from pendingKeys.
+    // Undo clears the mark right away.
     await db.popUndoAtomic(s.id);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, WhittleDatabase.reviewedFileKeys(f1));
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, f1.reviewKeys);
 
-    // Removing f1 from session clears it from pendingKeys too.
+    // So does removing the file from the session.
     await db.removeItemFromSession(s.id, s.items[0].itemId);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, isEmpty);
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, isEmpty);
 
-    // Deleting an abandoned session with pending decisions never leaks into appliedKeys.
+    // A Keep in an abandoned session was never applied.
     await db.recordDecisionAtomic(
       sessionId: s.id,
-      previousItem: s.items[1],
+      itemId: s.items[1].itemId,
       newDecision: DecisionType.keep,
       previousPosition: 0,
       newPosition: 0,
     );
     await db.deleteSession(s.id);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.pendingKeys, isEmpty);
-    expect(progress.appliedKeys, isEmpty);
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.markedKeys, isEmpty);
+    expect(reviews.keptAt, isEmpty);
 
-    // Applied Keep persists in applied_reviewed_files even after session delete.
+    // An applied Keep outlives its session.
     await db.markFilesAppliedReviewed([f1]);
-    progress = await db.loadReviewedProgressKeys(kind: 'real');
-    expect(progress.appliedKeys, WhittleDatabase.reviewedFileKeys(f1));
+    reviews = await db.loadLibraryReviews();
+    expect(reviews.keptAt.keys, [f1.uri]);
     await db.close();
   });
 
@@ -426,11 +887,15 @@ void main() {
     await v6.close();
 
     final db = WhittleDatabase(pathOverride: path);
-    final progress = await db.loadReviewedProgressKeys();
-    expect(
-      progress.appliedKeys,
-      contains('content://media/external/images/media/42'),
-    );
+    final kept = FileEntry.fromJson({
+      'id': 'm42',
+      'uri': 'content://media/external/images/media/42',
+      'name': 'a.jpg',
+      'sizeBytes': 100,
+      'modifiedAt': 1000,
+    });
+    await db.replaceLibrary([kept], DateTime(2026));
+    expect((await db.loadLibraryReviews()).isKept(kept), isTrue);
 
     final batch = HistoryBatch(
       id: 'hist_1',

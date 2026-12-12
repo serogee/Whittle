@@ -132,6 +132,7 @@ class FileEntry {
     this.localPath,
     this.extraMeta,
     this.childCount,
+    this.takenAt,
   });
 
   final String id;
@@ -156,6 +157,30 @@ class FileEntry {
   final Map<String, String>? extraMeta;
   final int? childCount;
 
+  /// When a photo or video was taken, if the phone knows. Only for showing
+  /// and grouping: [modifiedAt] is what identifies a file.
+  final DateTime? takenAt;
+
+  /// When this was taken, or last changed if the phone does not know. A date
+  /// in the future comes from a camera with a wrong clock.
+  DateTime takenOrModified(DateTime now) {
+    final taken = takenAt;
+    return taken == null ||
+            taken.millisecondsSinceEpoch <= 0 ||
+            taken.isAfter(now)
+        ? modifiedAt
+        : taken;
+  }
+
+  /// What identifies this file across cleanups. Files opened by path and the
+  /// same files in the media library share their [physicalKey].
+  Set<String> get reviewKeys => {?uriKey, ?pathKey};
+
+  /// The two [reviewKeys]. At least one is always there.
+  String? get uriKey =>
+      uri.startsWith('content://media/') || physicalKey.isEmpty ? uri : null;
+  String? get pathKey => physicalKey.isEmpty ? null : physicalKey.toLowerCase();
+
   String get fullLocation =>
       parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name';
 
@@ -174,6 +199,20 @@ class FileEntry {
           category == FileCategory.audio;
     }
     return false;
+  }
+
+  /// The same file with other contents. [physicalKey] ends with the size, so
+  /// it changes too.
+  FileEntry edited({required int sizeBytes, required DateTime modifiedAt}) {
+    final old = ':${this.sizeBytes}';
+    return copyWith(
+      sizeBytes: sizeBytes,
+      modifiedAt: modifiedAt,
+      physicalKey: physicalKey.endsWith(old)
+          ? '${physicalKey.substring(0, physicalKey.length - old.length)}'
+                ':$sizeBytes'
+          : physicalKey,
+    );
   }
 
   FileEntry copyWith({
@@ -198,6 +237,7 @@ class FileEntry {
     String? localPath,
     Map<String, String>? extraMeta,
     int? childCount,
+    DateTime? takenAt,
   }) {
     return FileEntry(
       id: id ?? this.id,
@@ -222,6 +262,7 @@ class FileEntry {
       localPath: localPath ?? this.localPath,
       extraMeta: extraMeta ?? this.extraMeta,
       childCount: childCount ?? this.childCount,
+      takenAt: takenAt ?? this.takenAt,
     );
   }
 
@@ -247,10 +288,12 @@ class FileEntry {
     'localPath': localPath,
     'extraMeta': extraMeta,
     'childCount': childCount,
+    'takenAt': ?takenAt?.millisecondsSinceEpoch,
   };
 
   factory FileEntry.fromJson(Map<String, dynamic> json) {
     final rawMeta = json['extraMeta'];
+    final takenAt = (json['takenAt'] as num?)?.toInt();
     return FileEntry(
       id: json['id'] as String,
       uri: json['uri'] as String,
@@ -283,6 +326,9 @@ class FileEntry {
           ? rawMeta.map((k, v) => MapEntry(k.toString(), v.toString()))
           : null,
       childCount: (json['childCount'] as num?)?.toInt(),
+      takenAt: takenAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(takenAt),
     );
   }
 }
@@ -347,6 +393,13 @@ String formatBytes(int bytes) {
       ? '${value.toStringAsFixed(0)} ${units[unitIndex]}'
       : '${value.toStringAsFixed(1)} ${units[unitIndex]}';
 }
+
+/// A file that was renamed or moved: how it was, and how it is now.
+typedef MovedFile = ({FileEntry from, FileEntry to});
+
+/// "12,400"
+String formatCount(int n) =>
+    n.toString().replaceAllMapped(RegExp(r'(?<=\d)(?=(\d{3})+$)'), (_) => ',');
 
 String formatDurationMs(int ms) {
   final totalSeconds = (ms / 1000).round();

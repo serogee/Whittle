@@ -215,6 +215,9 @@ class FolderTabState {
   int loadGeneration = 0;
   int metricsGeneration = 0;
   String? loadError;
+
+  /// [entries] can be out of date, so the folder is read again when shown.
+  bool needsReload = false;
   String searchQuery = '';
   final Set<String> selectedUris = {};
 }
@@ -355,7 +358,10 @@ class WhittleAppState extends ChangeNotifier {
     await _gateway.initialize();
     _sessionEngine = SessionEngine(db: db, gateway: _gateway);
 
+    await db.deleteFinishedSessions();
     await refreshAccessAndData();
+    final untouched = await db.deleteUntouchedSessions(except: _sessionsInTabs);
+    if (untouched.isNotEmpty) sessions = await db.loadSessionSummaries();
     lifetimeStats = await db.loadLifetimeStats();
     historyBatchCount = await db.countHistoryBatches();
     libraryIndex.addListener(_onLibraryIndexChanged);
@@ -958,6 +964,15 @@ class WhittleAppState extends ChangeNotifier {
     (t) => t.kind == WorkspaceTabKind.review && t.sessionId == sessionId,
   );
 
+  /// Sessions shown in a tab, or one Back away in it.
+  Set<String> get _sessionsInTabs => {
+    for (final t in workspaceTabs) ...[
+      if (t.kind == WorkspaceTabKind.review) ?t.sessionId,
+      for (final p in t.backStack)
+        if (p.kind == WorkspaceTabKind.review) ?p.sessionId,
+    ],
+  };
+
   void closeWorkspaceTabsForSession(String sessionId) {
     // Strip any finished session from back stacks first so Back never returns
     // to a session that was already deleted.
@@ -1141,12 +1156,13 @@ class WhittleAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Goes back to a folder tab, which then reads its folder again.
   void restoreTabById(String? tabId) {
     if (tabId == null) return;
     final idx = folderTabs.indexWhere((t) => t.id == tabId);
     if (idx >= 0) {
       activeTabIndex = idx;
-      loadTabEntries(idx);
+      folderTabs[idx].needsReload = true;
       notifyListeners();
     }
   }
@@ -1412,6 +1428,7 @@ class WhittleAppState extends ChangeNotifier {
     final tab = folderTabs[tabIndex];
     final generation = ++tab.loadGeneration;
     final uri = tab.currentUri;
+    tab.needsReload = false;
     if (forceMetrics) {
       invalidateFolderMetrics(uri);
     }
@@ -1495,6 +1512,14 @@ class WhittleAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Selects [uris] in a tab that still shows [folder].
+  void selectInTab(String tabId, String folder, Iterable<String> uris) {
+    final tab = folderTabs.where((t) => t.id == tabId).firstOrNull;
+    if (tab == null || tab.currentUri != folder) return;
+    tab.selectedUris.addAll(uris);
+    notifyListeners();
+  }
+
   void clearTabSelection(int tabIndex) {
     folderTabs[tabIndex].selectedUris.clear();
     notifyListeners();
@@ -1543,6 +1568,10 @@ class WhittleAppState extends ChangeNotifier {
     bool recursive = false,
     CleanupSourceKind? sourceKind,
     String? sourceLabel,
+    String? sourceKey,
+    String? sourceFilter,
+    String? filterKey,
+    Map<String, List<FileEntry>> copies = const {},
   }) async {
     final id = 'sess_${DateTime.now().microsecondsSinceEpoch}';
     final session = await db.createSession(
@@ -1555,6 +1584,10 @@ class WhittleAppState extends ChangeNotifier {
       kind: 'real',
       sourceKind: sourceKind?.name,
       sourceLabel: sourceLabel ?? sourceKind?.defaultLabel,
+      sourceKey: sourceKey,
+      sourceFilter: sourceFilter,
+      filterKey: filterKey,
+      copies: copies,
     );
     await refreshSessions();
     return session;
@@ -1576,29 +1609,234 @@ class WhittleAppState extends ChangeNotifier {
     await refreshHistorySummary();
   }
 
-  /// After an apply: refresh session cards, history totals, and drop removed
-  /// or moved files from the index so Home stops suggesting them.
-  Future<void> afterApply(CleanupSession session) async {
+  /// After an apply: refresh session cards and history totals, end cleanups
+  /// with nothing left to do, and drop removed files from the index, so
+  /// nothing offers them again. The index follows a moved file.
+  Future<void> afterApply(
+    CleanupSession session, {
+    List<ItemApplyOutcome> outcomes = const [],
+  }) async {
     invalidateFolderMetrics();
+    final deleted = [
+      for (final i in session.items)
+        if (i.applied && i.decision == DecisionType.discard) i.file,
+    ];
+    // Only the moves of this apply: another file can be in the old place of an
+    // earlier one by now.
+    final itemsById = {for (final i in session.items) i.itemId: i};
+    final left = <FileEntry>[];
+    final moved = <String, Map<FileEntry, ({String? uri, String? name})>>{};
+    final labels = <String, String>{};
+    for (final o in outcomes) {
+      final item = itemsById[o.itemId];
+      if (item == null ||
+          o.decision != DecisionType.move ||
+          o.status != ExecutionStatus.succeeded) {
+        continue;
+      }
+      left.add(item.file);
+      if (o.movedTo case final to? when item.destinationUri != null) {
+        (moved[item.destinationUri!] ??= {})[item.file] = to;
+        labels[item.destinationUri!] =
+            item.destinationLabel ?? 'another folder';
+      }
+    }
+    // The files are done in other cleanups too, which can leave those with
+    // nothing to do. This one still shows its result.
+    _leaveFolderTabs([...deleted, ...left]);
+    final finished = await db.deleteFinishedSessions(except: {session.id});
+    finished.forEach(closeWorkspaceTabsForSession);
     await refreshSessions();
     await refreshHistorySummary();
+
+    final followed = <String>{
+      for (final MapEntry(key: folder, value: files) in moved.entries)
+        ...await followMoves(
+          files,
+          folder: folder,
+          movedTo: labels[folder],
+          reviewed: true,
+        ),
+    };
     unawaited(
-      libraryIndex.removeUris([
-        for (final i in session.items)
-          if (i.applied && i.decision != DecisionType.keep) i.file.uri,
+      libraryIndex.removeFiles([
+        for (final f in deleted.followedBy(left))
+          if (!followed.contains(f.uri)) f,
       ]),
+    );
+  }
+
+  /// Folder tabs stop listing [files], which are not there anymore. The rest
+  /// of a folder, like its counts, is read again when the tab is shown.
+  void _leaveFolderTabs(List<FileEntry> files) {
+    if (files.isEmpty) return;
+    final gone = {
+      for (final f in files) ...{f.uri, ?f.pathKey},
+    };
+    for (final tab in folderTabs) {
+      tab.entries = [
+        for (final e in tab.entries)
+          if (!gone.contains(e.uri) && !gone.contains(e.pathKey)) e,
+      ];
+      tab.selectedUris.removeAll(gone);
+      tab.needsReload = true;
+    }
+    notifyListeners();
+  }
+
+  /// Whittle renamed or moved these files, and [folder] is where they are now.
+  /// Cleanups, Keeps and the library index follow them. Returns the old uris
+  /// of the files that were found there.
+  ///
+  /// [movedTo] is the name of that folder when the files were moved to it. A
+  /// cleanup that marked one before then asks first. Null after a rename.
+  /// They count as [reviewed] when a cleanup moved them.
+  Future<Set<String>> followMoves(
+    Map<FileEntry, ({String? uri, String? name})> files, {
+    required String folder,
+    String? movedTo,
+    bool reviewed = false,
+  }) async {
+    if (files.isEmpty) return const {};
+    try {
+      final there = await _gateway.entriesIn(folder, files.values);
+      final byUri = {for (final f in there) f.uri: f};
+      final byName = {for (final f in there) f.name: f};
+      final moves = <MovedFile>[];
+      for (final MapEntry(key: from, value: result) in files.entries) {
+        final to = byUri[result.uri] ?? byName[result.name];
+        if (to == null || to.isDirectory != from.isDirectory) continue;
+        if (from.isDirectory) {
+          moves.addAll(await _filesInside(from, to));
+        } else if (to.sizeBytes == from.sizeBytes) {
+          moves.add((from: from, to: to));
+        }
+      }
+      if (moves.isEmpty) return const {};
+      await db.followFiles(moves, movedTo: movedTo, resolve: _nowAt);
+      if (reviewed) {
+        await db.markFilesAppliedReviewed([for (final m in moves) m.to]);
+      }
+      unawaited(libraryIndex.followFiles(moves));
+      await refreshSessions();
+      return {for (final m in moves) m.from.uri};
+    } catch (e) {
+      // The files did move. What still points at the old place says so later.
+      debugPrint('followMoves: $e');
+      return const {};
+    }
+  }
+
+  static bool _sameDate(FileEntry a, FileEntry b) =>
+      a.modifiedAt.difference(b.modifiedAt).abs() <= const Duration(seconds: 2);
+
+  /// What a [saved] file is now. Android keeps its own record of most media
+  /// through a rename, and Trash needs that one.
+  Future<FileEntry> _nowAt(FileEntry saved, MovedFile move) async {
+    final from = move.from;
+    final renamed = from.parentPath == move.to.parentPath;
+    // Edited since it was saved. With its old size and date, it still asks for
+    // a look before anything happens to it.
+    final edited =
+        saved.sizeBytes != from.sizeBytes ||
+        !_sameDate(saved, from) ||
+        (renamed && !_sameDate(from, move.to));
+    final to = edited
+        ? move.to.copyWith(
+            sizeBytes: saved.sizeBytes,
+            modifiedAt: saved.modifiedAt,
+          )
+        : move.to;
+    if (saved.uri == from.uri) return to;
+    final check = await _gateway.verifyFileIdentity(saved);
+    return switch (check.state) {
+      IdentityState.relocated => check.refreshedFile ?? to,
+      // Renamed, but not read again by Android yet.
+      IdentityState.verified when renamed => saved.copyWith(
+        name: to.name,
+        extension: to.extension,
+        physicalKey: to.physicalKey,
+      ),
+      _ => to,
+    };
+  }
+
+  /// The files in a folder that was renamed from [from] to [to].
+  Future<List<MovedFile>> _filesInside(FileEntry from, FileEntry to) async {
+    // Folders the user added have ids that can't be compared.
+    if (to.uri.startsWith('content://')) return const [];
+    final files = await _gateway.listDirectory(
+      to.uri,
+      recursive: true,
+      excludeProtected: false,
+    );
+    return [
+      for (final file in files)
+        if (!file.isDirectory && file.uri.startsWith(to.uri))
+          (from: _beforeRename(file, from, to), to: file),
+    ];
+  }
+
+  static FileEntry _beforeRename(FileEntry file, FileEntry from, FileEntry to) {
+    final inside = file.uri.substring(to.uri.length);
+    final key = file.physicalKey.toLowerCase();
+    final folder = to.name.toLowerCase();
+    final at = key.lastIndexOf('$folder${inside.toLowerCase()}');
+    return file.copyWith(
+      uri: '${from.uri}$inside',
+      physicalKey: at < 0
+          ? key
+          : key.replaceRange(at, at + folder.length, from.name.toLowerCase()),
     );
   }
 
   Future<void> refreshSessions() async {
     sessions = await db.loadSessionSummaries();
     notifyListeners();
+    unawaited(libraryIndex.reviewsChanged());
   }
 
+  /// Unfinished cleanups of one suggestion or group, newest first.
+  List<SessionSummary> sessionsFrom(String sourceKey) => [
+    for (final s in sessions)
+      if (s.sourceKey == sourceKey) s,
+  ];
+
+  /// Its screen was left. Removes the cleanup when there is nothing in it to
+  /// come back to: every file is applied or gone or, when the review was left,
+  /// not one was marked or skipped. Files picked by hand are only let go when
+  /// the caller still has them, with [picked]. Returns whether it was untouched
+  /// and is gone.
+  Future<bool> leftCleanup(
+    String sessionId, {
+    required bool fromReview,
+    bool picked = false,
+  }) async {
+    if (_sessionsInTabs.contains(sessionId)) return false;
+    final only = {sessionId};
+    // Marks set or cleared there can leave others with nothing to do too.
+    final finished = await _endFinishedSessions();
+    final untouched = fromReview
+        ? await db.deleteUntouchedSessions(only: only, picked: picked)
+        : const <String>[];
+    if (finished.isNotEmpty || untouched.isNotEmpty) await refreshSessions();
+    return untouched.isNotEmpty;
+  }
+
+  /// Ends a cleanup. Clearing its marks can leave others with nothing to do,
+  /// which end too.
   Future<void> finishSession(String sessionId) async {
     await db.deleteSession(sessionId);
     closeWorkspaceTabsForSession(sessionId);
+    await _endFinishedSessions();
     await refreshSessions();
+  }
+
+  /// Removes cleanups with nothing left to do, except those open in a tab.
+  Future<List<String>> _endFinishedSessions() async {
+    final finished = await db.deleteFinishedSessions(except: _sessionsInTabs);
+    finished.forEach(closeWorkspaceTabsForSession);
+    return finished;
   }
 
   // ---------------- Quick Move Presets & Settings ----------------

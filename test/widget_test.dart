@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:whittle/app.dart';
 
 import 'support/local_storage_gateway.dart';
+import 'support/unmount.dart';
 
 import 'package:whittle/data/whittle_database.dart';
 import 'package:whittle/features/review/final_review_screen.dart';
@@ -69,7 +70,7 @@ void main() {
     );
     expect(find.text('Browse files'), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {
@@ -135,7 +136,7 @@ void main() {
       expect(find.text('Filters'), findsOneWidget);
       expect(find.text('Largest size'), findsOneWidget);
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         try {
@@ -186,18 +187,27 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 80)),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
+    for (
+      var i = 0;
+      i < 20 && find.text('Demo Review').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 20));
       await tester.pump(const Duration(milliseconds: 260));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 120)),
-      );
-      await tester.pump(const Duration(milliseconds: 300));
+      // Saving a mark takes several steps, and each waits for a frame here.
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+      }
     }
 
     final semantics = tester.ensureSemantics();
@@ -224,7 +234,7 @@ void main() {
     // tile marks Discard.
     await tester.tap(find.text('Grid'));
     await settle();
-    expect(find.text('1 of 3 reviewed'), findsOneWidget);
+    expect(find.text('1 of 3 (33%)'), findsOneWidget);
     expect(find.text('Proceed (1)'), findsOneWidget);
 
     await tester.tap(
@@ -236,7 +246,7 @@ void main() {
 
     semantics.dispose();
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {
@@ -314,22 +324,24 @@ void main() {
     // Demo files may have no Trash: confirm the fallback sheet when shown.
     // The sheet's entrance never ticks under the test clock, so press its
     // buttons through their callbacks.
-    for (final label in ['Discard them too', 'Delete them for good']) {
-      await settle();
-      final btn = find.ancestor(
-        of: find.text(label),
-        matching: find.byType(WButton),
-      );
-      if (btn.evaluate().isNotEmpty) {
-        tester.widget<WButton>(btn.first).onPressed?.call();
-        await settle();
+    final result = find.textContaining('sorted');
+    for (var i = 0; i < 30 && result.evaluate().isEmpty; i++) {
+      for (final label in ['Discard them too', 'Delete them for good']) {
+        final btn = find.ancestor(
+          of: find.text(label),
+          matching: find.byType(WButton),
+        );
+        if (btn.evaluate().isNotEmpty) {
+          tester.widget<WButton>(btn.first).onPressed?.call();
+        }
       }
-    }
-    for (var i = 0; i < 30 && find.text('Done').evaluate().isEmpty; i++) {
       await settle();
     }
-    expect(find.text('Done'), findsOneWidget);
-    expect(find.textContaining('sorted'), findsOneWidget);
+    expect(result, findsOneWidget);
+    // The third file never got a choice, so the session isn't over.
+    expect(find.text('Keep reviewing (1 left)'), findsOneWidget);
+    expect(find.text('Finish session'), findsOneWidget);
+    expect(find.text('Done'), findsNothing);
 
     // Let the library index finish its post-apply update before closing.
     var indexSettled = false;
@@ -338,7 +350,7 @@ void main() {
       await settle();
     }
     expect(indexSettled, isTrue);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await unmountApp(tester);
     await tester.runAsync(() async {
       await db.close();
       try {

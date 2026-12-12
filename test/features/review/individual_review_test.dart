@@ -9,6 +9,7 @@ import 'package:whittle/features/review/review_screen.dart';
 import 'package:whittle/state/whittle_app_state.dart';
 
 import '../../support/local_storage_gateway.dart';
+import '../../support/unmount.dart';
 
 void main() {
   testWidgets(
@@ -103,7 +104,7 @@ void main() {
       // Switch to Grid using the top-right swap pill.
       await tester.tap(find.text('Grid'));
       await settle();
-      expect(find.text('0 of 4 reviewed'), findsOneWidget);
+      expect(find.text('0 of 4 (0%)'), findsOneWidget);
       expect(find.text('Individual'), findsOneWidget);
       expect(find.text('Proceed'), findsOneWidget);
       // Grid shows Undo in the top bar directly to the left of the swap pill.
@@ -190,7 +191,7 @@ void main() {
       expect(find.text('Add Quick Move folder'), findsOneWidget);
 
       semantics.dispose();
-      await tester.pumpWidget(const SizedBox.shrink());
+      await unmountApp(tester);
       await tester.runAsync(() async {
         await db.close();
         try {

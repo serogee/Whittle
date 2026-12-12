@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import '../data/whittle_database.dart';
+import 'library_reviews.dart';
 import 'models/cleanup_session.dart';
 import 'models/file_entry.dart';
 import 'search_query.dart';
@@ -8,7 +8,7 @@ import 'search_query.dart';
 enum CleanupGroupBy {
   folder('Folder'),
   fileType('File type'),
-  dateRange('Date range');
+  month('Month');
 
   const CleanupGroupBy(this.label);
   final String label;
@@ -23,7 +23,7 @@ enum CleanupGroupSort {
   smallestSize('Smallest size'),
   newest('Newest'),
   oldest('Oldest'),
-  leastReviewed('Least reviewed');
+  mostLeft('Most left to review');
 
   const CleanupGroupSort(this.label);
   final String label;
@@ -69,44 +69,115 @@ class CleanupGroup {
     required this.title,
     required this.subtitle,
     required this.files,
+    required this.left,
     required this.totalBytes,
-    required this.reviewedCount,
-    required this.appliedCount,
-    required this.newestModifiedAt,
-    required this.oldestModifiedAt,
-    required this.representativeFile,
+    required this.lastKeptAt,
+    required this.newestAt,
+    required this.oldestAt,
+    required this.isCompleted,
+    this.matching,
     this.category,
   });
 
   final String id;
   final String title;
   final String subtitle;
+
+  /// Every file of the group, newest first.
   final List<FileEntry> files;
+
+  /// The files with a name that the search found, when those are only some of
+  /// [files]. Null without a search, and when it found the group by its name.
+  final List<FileEntry>? matching;
+
+  /// The files to review: not kept, and not marked in another cleanup.
+  final List<FileEntry> left;
   final int totalBytes;
-  final int reviewedCount;
-  final int appliedCount;
-  final DateTime newestModifiedAt;
-  final DateTime oldestModifiedAt;
-  final FileEntry representativeFile;
+
+  /// When a file of this group was last kept.
+  final DateTime? lastKeptAt;
+
+  /// Dates of the newest and oldest file, see [FileEntry.takenOrModified].
+  final DateTime newestAt;
+  final DateTime oldestAt;
   final FileCategory? category;
 
   int get totalCount => files.length;
 
-  /// Strikethrough activates strictly when all remaining files in the group
-  /// have confirmed/applied decisions, never for unapplied pending marks.
-  bool get isCompleted => files.isNotEmpty && appliedCount >= files.length;
+  CleanupGroup _withMatching(List<FileEntry>? matching) => CleanupGroup(
+    id: id,
+    title: title,
+    subtitle: subtitle,
+    files: files,
+    left: left,
+    totalBytes: totalBytes,
+    lastKeptAt: lastKeptAt,
+    newestAt: newestAt,
+    oldestAt: oldestAt,
+    isCompleted: isCompleted,
+    matching: matching,
+    category: category,
+  );
 
-  double get reviewedFraction =>
-      files.isEmpty ? 0.0 : (reviewedCount / files.length).clamp(0.0, 1.0);
+  /// Every file was kept. Marks that are not applied yet do not count.
+  final bool isCompleted;
 
-  /// Returns files ordered newest first, capped post-filter by [limit].
-  List<FileEntry> filesForSession(CleanupItemLimit limit) {
-    final sorted = List<FileEntry>.from(files)
-      ..sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
-    final cap = limit.maxCount;
-    if (cap == null || sorted.length <= cap) return sorted;
-    return sorted.sublist(0, cap);
+  /// "8 left to review", or "5 new" when the rest came after the last review.
+  String get statusLabel {
+    if (isCompleted) return 'All reviewed';
+    if (left.isEmpty) return 'All marked, not applied yet';
+    final last = lastKeptAt;
+    final onlyNew =
+        last != null && left.every((f) => f.modifiedAt.isAfter(last));
+    return '${formatCount(left.length)} ${onlyNew ? 'new' : 'left to review'}';
   }
+}
+
+/// The filters in use as one short line, such as "Videos, over 50 MB", or
+/// null when nothing is filtered.
+String? describeCleanupFilters({
+  required FilterSelection filterSelection,
+  required CleanupAgeFilter ageFilter,
+  required CleanupMinSizeFilter minSizeFilter,
+  required CleanupItemLimit itemLimit,
+}) {
+  final types = [
+    for (final c in FileCategory.values)
+      if (filterSelection.stateForCategory(c) != CategorySelectionState.none)
+        c.label,
+  ];
+  final parts = [
+    if (!filterSelection.allTypesSelected)
+      types.length <= 2 ? types.join(' and ') : '${types.length} file types',
+    if (ageFilter.olderThan != null)
+      'older than ${ageFilter.label.replaceAll('+', '')}',
+    if (minSizeFilter.minBytes > 0)
+      'over ${minSizeFilter.label.replaceAll('+', '')}',
+    if (itemLimit.maxCount != null) 'newest ${itemLimit.maxCount}',
+  ];
+  if (parts.isEmpty) return null;
+  final line = parts.join(', ');
+  return line[0].toUpperCase() + line.substring(1);
+}
+
+/// The filters in use, exactly, or null when nothing is filtered. The line of
+/// [describeCleanupFilters] can be the same for different filters, so it
+/// can't tell whether two cleanups cover the same files.
+String? cleanupFilterKey({
+  required FilterSelection filterSelection,
+  required CleanupAgeFilter ageFilter,
+  required CleanupMinSizeFilter minSizeFilter,
+  required CleanupItemLimit itemLimit,
+}) {
+  final formats = filterSelection.selectedFormats.toList()..sort();
+  final parts = [
+    if (!filterSelection.allTypesSelected)
+      'types=${[...formats, if (filterSelection.includeOtherCategory) 'other'].join(',')}',
+    if (ageFilter.olderThan != null) 'age=${ageFilter.name}',
+    if (minSizeFilter.minBytes > 0) 'size=${minSizeFilter.name}',
+    if (itemLimit.maxCount != null) 'limit=${itemLimit.name}',
+  ];
+  return parts.isEmpty ? null : parts.join(';');
 }
 
 /// Groups, filters, searches, and sorts indexed files for Group Cleanup.
@@ -119,15 +190,14 @@ List<CleanupGroup> buildCleanupGroups({
   bool includeSubfolders = false,
   CleanupAgeFilter ageFilter = CleanupAgeFilter.any,
   CleanupMinSizeFilter minSizeFilter = CleanupMinSizeFilter.any,
-  Set<String> appliedKeys = const {},
-  Set<String> pendingKeys = const {},
+  LibraryReviews reviews = const LibraryReviews(),
   DateTime? now,
 }) {
   final current = now ?? DateTime.now();
   final cutoff = ageFilter.olderThan == null
       ? null
       : current.subtract(ageFilter.olderThan!);
-  final matcher = SearchMatcher.parse(searchQuery);
+  DateTime dateOf(FileEntry f) => f.takenOrModified(current);
 
   // 1. Filter files by type/format selection, age, and minimum size.
   final filtered = <FileEntry>[];
@@ -136,7 +206,7 @@ List<CleanupGroup> buildCleanupGroups({
       continue;
     }
     if (!filterSelection.matches(file)) continue;
-    if (cutoff != null && file.modifiedAt.isAfter(cutoff)) continue;
+    if (cutoff != null && dateOf(file).isAfter(cutoff)) continue;
     if (minSizeFilter.minBytes > 0 && file.sizeBytes < minSizeFilter.minBytes) {
       continue;
     }
@@ -151,7 +221,7 @@ List<CleanupGroup> buildCleanupGroups({
     final bucket = switch (groupBy) {
       CleanupGroupBy.folder => _folderBucket(file, includeSubfolders),
       CleanupGroupBy.fileType => _typeBucket(file),
-      CleanupGroupBy.dateRange => _monthBucket(file),
+      CleanupGroupBy.month => _monthBucket(dateOf(file)),
     };
     buckets
         .putIfAbsent(
@@ -167,31 +237,25 @@ List<CleanupGroup> buildCleanupGroups({
         .add(file);
   }
 
-  // 3. Build immutable CleanupGroup models and apply search query.
-  // Search filters which groups are shown without mutating a group's files,
-  // total size, reviewed count, or completion strikethrough state.
+  // 3. Build immutable CleanupGroup models.
   final groups = <CleanupGroup>[];
   for (final acc in buckets.values) {
-    if (!matcher.isEmpty) {
-      final matchesHeader = matcher.matchesAny([acc.title, acc.subtitle]);
-      final matchesAnyFile =
-          matchesHeader ||
-          acc.files.any(
-            (f) => matcher.matchesAny([f.name, acc.title, acc.subtitle]),
-          );
-      if (!matchesAnyFile) continue;
-    }
-
-    acc.files.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    acc.files.sort((a, b) => dateOf(b).compareTo(dateOf(a)));
     var totalBytes = 0;
-    var reviewedCount = 0;
-    var appliedCount = 0;
+    final left = <FileEntry>[];
+    var keptCount = 0;
+    DateTime? lastKeptAt;
     for (final f in acc.files) {
       if (f.sizeBytes > 0) totalBytes += f.sizeBytes;
-      final keys = WhittleDatabase.reviewedFileKeys(f);
-      final isApplied = keys.any(appliedKeys.contains);
-      if (isApplied) appliedCount++;
-      if (isApplied || keys.any(pendingKeys.contains)) reviewedCount++;
+      final keptAt = reviews.keptAt[f.uri];
+      if (keptAt != null) {
+        keptCount++;
+        if (lastKeptAt == null || keptAt.isAfter(lastKeptAt)) {
+          lastKeptAt = keptAt;
+        }
+      } else if (!reviews.isMarked(f)) {
+        left.add(f);
+      }
     }
 
     groups.add(
@@ -200,45 +264,81 @@ List<CleanupGroup> buildCleanupGroups({
         title: acc.title,
         subtitle: acc.subtitle,
         files: List<FileEntry>.unmodifiable(acc.files),
+        left: List<FileEntry>.unmodifiable(left),
         totalBytes: totalBytes,
-        reviewedCount: reviewedCount,
-        appliedCount: appliedCount,
-        newestModifiedAt: acc.files.first.modifiedAt,
-        oldestModifiedAt: acc.files.last.modifiedAt,
-        representativeFile: acc.files.first,
+        lastKeptAt: lastKeptAt,
+        isCompleted: keptCount == acc.files.length,
+        newestAt: dateOf(acc.files.first),
+        oldestAt: dateOf(acc.files.last),
         category: acc.category,
       ),
     );
   }
 
-  // 4. Sort according to the 9 sort options.
+  // 4. Sort according to the 9 sort options. Months follow the calendar where
+  // other groups follow the alphabet; their ids start with the year.
+  String nameOf(CleanupGroup g) =>
+      groupBy == CleanupGroupBy.month ? g.id : g.title.toLowerCase();
   groups.sort((a, b) {
     final primary = switch (sort) {
-      CleanupGroupSort.alphaAsc => a.title.toLowerCase().compareTo(
-        b.title.toLowerCase(),
-      ),
-      CleanupGroupSort.alphaDesc => b.title.toLowerCase().compareTo(
-        a.title.toLowerCase(),
-      ),
+      CleanupGroupSort.alphaAsc => nameOf(a).compareTo(nameOf(b)),
+      CleanupGroupSort.alphaDesc => nameOf(b).compareTo(nameOf(a)),
       CleanupGroupSort.mostFiles => b.totalCount.compareTo(a.totalCount),
       CleanupGroupSort.fewestFiles => a.totalCount.compareTo(b.totalCount),
       CleanupGroupSort.largestSize => b.totalBytes.compareTo(a.totalBytes),
       CleanupGroupSort.smallestSize => a.totalBytes.compareTo(b.totalBytes),
-      CleanupGroupSort.newest => b.newestModifiedAt.compareTo(
-        a.newestModifiedAt,
-      ),
-      CleanupGroupSort.oldest => a.oldestModifiedAt.compareTo(
-        b.oldestModifiedAt,
-      ),
-      CleanupGroupSort.leastReviewed => a.reviewedFraction.compareTo(
-        b.reviewedFraction,
-      ),
+      CleanupGroupSort.newest => b.newestAt.compareTo(a.newestAt),
+      CleanupGroupSort.oldest => a.oldestAt.compareTo(b.oldestAt),
+      CleanupGroupSort.mostLeft => b.left.length.compareTo(a.left.length),
     };
     if (primary != 0) return primary;
-    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    return nameOf(a).compareTo(nameOf(b));
   });
 
-  return groups;
+  return searchCleanupGroups(groups, searchQuery);
+}
+
+/// File names in lower case, kept for the next letter of a search.
+final _lowerNames = Expando<List<String>>();
+
+/// The [groups] that [searchQuery] finds, by their name or the names of their
+/// files. Search only changes which groups are shown, not a group's files,
+/// total size, files left, or completion state. Much faster than grouping the
+/// files again.
+List<CleanupGroup> searchCleanupGroups(
+  List<CleanupGroup> groups,
+  String searchQuery,
+) {
+  final matcher = SearchMatcher.parse(searchQuery);
+  if (matcher.isEmpty) return groups;
+  final found = <CleanupGroup>[];
+  for (final g in groups) {
+    if (matcher.matchesAny([g.title, g.subtitle])) {
+      found.add(g);
+      continue;
+    }
+    final List<FileEntry> matching;
+    if (matcher.tokensMissingFrom([g.title, g.subtitle]) case final words?) {
+      // A file name needs only the words that the group name does not have.
+      final names = _lowerNames[g.files] ??= [
+        for (final f in g.files) f.name.toLowerCase(),
+      ];
+      matching = [
+        for (final (i, name) in names.indexed)
+          if (matcher.hasAll(name, words)) g.files[i],
+      ];
+    } else {
+      matching = [
+        for (final f in g.files)
+          if (matcher.matchesAny([f.name, g.title, g.subtitle])) f,
+      ];
+    }
+    if (matching.isEmpty) continue;
+    found.add(
+      g._withMatching(matching.length == g.files.length ? null : matching),
+    );
+  }
+  return found;
 }
 
 class _BucketMeta {
@@ -326,8 +426,7 @@ const List<String> _monthNames = [
   'December',
 ];
 
-_BucketMeta _monthBucket(FileEntry file) {
-  final dt = file.modifiedAt;
+_BucketMeta _monthBucket(DateTime dt) {
   final ym = '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
   final label = '${_monthNames[dt.month - 1]} ${dt.year}';
   return _BucketMeta(id: 'date:$ym', title: label, subtitle: '');

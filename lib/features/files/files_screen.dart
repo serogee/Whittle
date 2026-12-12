@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:path/path.dart' as p;
 
 import '../../data/storage_gateway.dart';
 import '../../design/design.dart';
@@ -11,7 +12,9 @@ import '../../domain/models/file_entry.dart';
 import '../../domain/search_query.dart';
 import '../../state/whittle_app_state.dart';
 import '../../widgets/access_resume_observer.dart';
+import '../../widgets/ask_name.dart';
 import '../../widgets/file_thumbnail.dart';
+import '../home/start_session.dart';
 import '../review/review_screen.dart';
 import '../shell/app_shell.dart';
 import 'file_preview_screen.dart';
@@ -132,6 +135,17 @@ class _FilesScreenState extends State<FilesScreen>
       _lastIndexedTabUri = tab.currentUri;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _scheduleIndexedSearch(state, tab, immediate: true);
+      });
+    }
+
+    // Changed while another screen was open.
+    if (tab != null &&
+        tab.needsReload &&
+        (ModalRoute.of(context)?.isCurrent ?? true)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !tab.needsReload) return;
+        unawaited(state.loadTabEntries(tabIdx));
+        _scheduleIndexedSearch(state, tab, immediate: true);
       });
     }
 
@@ -818,15 +832,15 @@ class _FilesScreenState extends State<FilesScreen>
     if (!context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ReviewScreen(sessionId: session.id),
+        builder: (_) => ReviewScreen(
+          sessionId: session.id,
+          // The results are still listed.
+          onUntouched: () {},
+        ),
       ),
     );
     state.restoreTabById(tab.id);
     await state.refreshSessions();
-    await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
-    if (mounted && _isIndexedSearch) {
-      _scheduleIndexedSearch(state, tab, immediate: true);
-    }
   }
 
   List<FileEntry> _selectedEntriesFor(FolderTabState tab) {
@@ -923,7 +937,7 @@ class _FilesScreenState extends State<FilesScreen>
     if (!context.mounted || action == null) return;
     switch (action) {
       case 'folder':
-        final name = await _askName(context, 'New folder', '');
+        final name = await askName(context, title: 'New folder', hint: 'Name');
         if (name == null) return;
         final res = await state.gateway.createFolder(tab.currentUri, name);
         state.invalidateFolderMetrics(tab.currentUri);
@@ -1053,16 +1067,26 @@ class _FilesScreenState extends State<FilesScreen>
       showWSnackbar(context, 'No files to clean in ${tab.title}.');
       return;
     }
-    await _review(
+    await chooseCleanup(
       context,
-      state,
-      tab,
-      files,
-      recursive
-          ? '${files.length} files, with subfolders'
-          : '${files.length} files',
-      recursive: recursive,
+      title: tab.title,
+      files: files,
+      source: CleanupSource(
+        kind: CleanupSourceKind.files,
+        key: 'files:${recursive ? 'tree' : 'folder'}:${tab.currentUri}',
+        label: 'Files browser',
+        originTabId: tab.id,
+        recursive: recursive,
+      ),
+      asPage: true,
     );
+    await _returnTo(state, tab);
+  }
+
+  /// Shows the folder again as it is after a review.
+  Future<void> _returnTo(WhittleAppState state, FolderTabState tab) async {
+    state.restoreTabById(tab.id);
+    await state.refreshSessions();
   }
 
   Future<void> _cleanSelected(
@@ -1086,27 +1110,28 @@ class _FilesScreenState extends State<FilesScreen>
     WhittleAppState state,
     FolderTabState tab,
     List<FileEntry> files,
-    String subtitle, {
-    bool recursive = false,
-  }) async {
+    String subtitle,
+  ) async {
     final session = await state.createSession(
       title: tab.title,
       subtitle: subtitle,
       files: files,
       originTabId: tab.id,
-      recursive: recursive,
       sourceKind: CleanupSourceKind.files,
       sourceLabel: 'Files browser',
     );
     if (!context.mounted) return;
+    final folder = tab.currentUri;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ReviewScreen(sessionId: session.id),
+        builder: (_) => ReviewScreen(
+          sessionId: session.id,
+          onUntouched: () =>
+              state.selectInTab(tab.id, folder, [for (final f in files) f.uri]),
+        ),
       ),
     );
-    state.restoreTabById(tab.id);
-    await state.refreshSessions();
-    await state.loadTabEntries(state.activeTabIndex);
+    await _returnTo(state, tab);
   }
 
   Future<void> _rename(
@@ -1115,9 +1140,26 @@ class _FilesScreenState extends State<FilesScreen>
     FolderTabState tab,
   ) async {
     final entry = _selectedEntriesFor(tab).first;
-    final name = await _askName(context, 'Rename', entry.name);
+    final name = await askName(
+      context,
+      title: 'Rename',
+      initial: entry.name,
+      hint: 'Name',
+    );
     if (name == null || name == entry.name) return;
     final res = await state.gateway.renameEntry(entry, name);
+    if (res.isSuccess) {
+      // A search can list files from other folders than the one of the tab. A
+      // folder the user added has no path to tell which, so the name alone
+      // could find another file there.
+      final byPath = !entry.uri.startsWith('content://');
+      await state.followMoves({
+        entry: (
+          uri: res.resultUri,
+          name: byPath ? res.resultName ?? name : null,
+        ),
+      }, folder: byPath ? p.dirname(entry.uri) : tab.currentUri);
+    }
     state.clearTabSelection(state.activeTabIndex);
     state.invalidateFolderMetrics(tab.currentUri);
     await state.loadTabEntries(state.activeTabIndex, forceMetrics: true);
@@ -1139,7 +1181,7 @@ class _FilesScreenState extends State<FilesScreen>
     final locations = state.accessStatus.locations
         .where((l) => l.isWritable && l.uri != source.currentUri)
         .toList();
-    final dest = await showWBottomSheet<String>(
+    final picked = await showWBottomSheet<({String uri, String label})>(
       context: context,
       title: isMove ? 'Move to' : 'Copy to',
       builder: (ctx) => Column(
@@ -1153,7 +1195,8 @@ class _FilesScreenState extends State<FilesScreen>
                 leading: const WRowIcon(Symbols.tab_rounded),
                 title: t.title,
                 subtitle: t.displayPath,
-                onTap: () => Navigator.of(ctx).pop(t.currentUri),
+                onTap: () =>
+                    Navigator.of(ctx).pop((uri: t.currentUri, label: t.title)),
               ),
             const SizedBox(height: WSpace.sm),
           ],
@@ -1163,33 +1206,41 @@ class _FilesScreenState extends State<FilesScreen>
               leading: const WRowIcon(Symbols.folder_rounded),
               title: l.label,
               subtitle: l.displayPath,
-              onTap: () => Navigator.of(ctx).pop(l.uri),
+              onTap: () => Navigator.of(ctx).pop((uri: l.uri, label: l.label)),
             ),
         ],
       ),
     );
-    if (dest == null || !context.mounted) return;
+    if (picked == null || !context.mounted) return;
+    final dest = picked.uri;
 
     final entries = _selectedEntriesFor(source)
         .where((e) => !e.isDirectory)
         .toList();
     var done = 0;
+    final moved = <FileEntry, ({String? uri, String? name})>{};
     ConflictStrategy? forAll;
     for (final entry in entries) {
       Future<FileOperationResult> run(ConflictStrategy s) => isMove
           ? state.gateway.moveEntry(entry, dest, conflict: s)
           : state.gateway.copyEntry(entry, dest, conflict: s);
-      var res = await run(forAll ?? ConflictStrategy.ask);
+      var strategy = forAll ?? ConflictStrategy.ask;
+      var res = await run(strategy);
       if (res.outcome == FileOpOutcome.nameConflict && context.mounted) {
         final choice = await _askConflict(context, entry.name);
         if (choice == null) break;
         if (choice.applyToAll) forAll = choice.strategy;
-        if (choice.strategy != ConflictStrategy.skip) {
-          res = await run(choice.strategy);
-        }
+        strategy = choice.strategy;
+        if (strategy != ConflictStrategy.skip) res = await run(strategy);
       }
-      if (res.isSuccess) done++;
+      if (!res.isSuccess) continue;
+      done++;
+      // With "skip", success can also mean that the file stayed.
+      if (isMove && strategy != ConflictStrategy.skip) {
+        moved[entry] = (uri: res.resultUri, name: res.resultName);
+      }
     }
+    await state.followMoves(moved, folder: dest, movedTo: picked.label);
 
     state.clearTabSelection(state.activeTabIndex);
     state.invalidateFolderMetrics(source.currentUri);
@@ -1267,31 +1318,6 @@ class _FilesScreenState extends State<FilesScreen>
         },
       ),
     );
-  }
-
-  Future<String?> _askName(BuildContext context, String title, String initial) {
-    final controller = TextEditingController(text: initial);
-    return showWBottomSheet<String>(
-      context: context,
-      title: title,
-      scrollable: false,
-      builder: (ctx) => TextField(
-        controller: controller,
-        autofocus: true,
-        style: WType.body.copyWith(color: WColors.of(ctx).ink),
-        decoration: const InputDecoration(hintText: 'Name'),
-        onSubmitted: (v) =>
-            Navigator.of(ctx).pop(v.trim().isEmpty ? null : v.trim()),
-      ),
-      footer: (ctx) => WButton.primary(
-        label: 'Save',
-        expand: true,
-        onPressed: () {
-          final v = controller.text.trim();
-          Navigator.of(ctx).pop(v.isEmpty ? null : v);
-        },
-      ),
-    ).whenComplete(controller.dispose);
   }
 }
 

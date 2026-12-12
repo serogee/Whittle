@@ -5,9 +5,11 @@ import '../../design/design.dart';
 import '../../domain/models/cleanup_session.dart';
 import '../../domain/models/file_entry.dart';
 import '../../state/whittle_app_state.dart';
+import '../../widgets/cleanup_thumbnail.dart';
 import '../../widgets/whittle_rive_art.dart';
 import '../home/start_session.dart';
 import '../review/final_review_screen.dart';
+import '../review/finish_cleanup.dart';
 import '../shell/app_shell.dart';
 
 /// Every unfinished cleanup, newest first. Tap to pick up where you left
@@ -133,31 +135,22 @@ class _SessionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = WColors.of(context);
     final s = summary;
     final detail = [
-      '${s.reviewedCount} of ${s.totalCount}',
-      if (s.discardBytes > 0) '${formatBytes(s.discardBytes)} to free',
+      if (s.isComplete)
+        s.completeLabel
+      else ...[
+        '${s.reviewedCount} of ${s.totalCount}',
+        ...s.remarks,
+      ],
       formatShortDate(s.updatedAt),
     ].join(', ');
     return WListRow(
-      leading: SizedBox.square(
-        dimension: WSize.leading,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            CircularProgressIndicator(
-              value: s.progress,
-              strokeWidth: 3,
-              color: c.ink,
-              backgroundColor: c.sunken,
-              semanticsLabel: 'Review progress',
-              semanticsValue: '${(s.progress * 100).round()}%',
-            ),
-            if (s.isComplete)
-              Icon(Symbols.check_rounded, size: WSize.iconSmall, color: c.ink),
-          ],
-        ),
+      leading: CleanupThumbnail(
+        files: CleanupThumbnail.pick(s.previewFiles),
+        gateway: WhittleScope.of(context).gateway,
+        size: 48,
+        progress: s.progress,
       ),
       title: s.title,
       subtitle: detail,
@@ -214,35 +207,7 @@ class _SessionRow extends StatelessWidget {
         );
         await state.refreshSessions();
       case 'finish':
-        if (pending > 0) {
-          final sure = await showWBottomSheet<bool>(
-            context: context,
-            title: 'Finish without applying?',
-            builder: (ctx) => Text(
-              '$pending ${pending == 1 ? 'choice' : 'choices'} will be '
-              'dropped. No files change.',
-              style: WType.body.copyWith(color: WColors.of(ctx).inkMuted),
-            ),
-            footer: (ctx) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                WButton.primary(
-                  label: 'Finish',
-                  expand: true,
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                ),
-                WButton.text(
-                  label: 'Keep it',
-                  expand: true,
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                ),
-              ],
-            ),
-          );
-          if (sure != true) return;
-        }
-        await state.finishSession(s.id);
+        await finishCleanup(context, s.id);
     }
   }
 }

@@ -3,11 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
-import '../../data/whittle_database.dart';
 import '../../design/design.dart';
 import '../../domain/models/cleanup_history.dart';
 import '../../domain/models/file_entry.dart';
 import '../../domain/statistics_engine.dart';
+import '../../state/library_index.dart';
 import '../../state/whittle_app_state.dart';
 import '../cleanup/group_cleanup_screen.dart';
 import '../history/history_screen.dart';
@@ -32,12 +32,28 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   int _libraryTotal = 0;
   bool _loading = true;
   int _lastHistoryRevision = -1;
+  late final LibraryIndex _index = WhittleScope.read(context).libraryIndex;
+  int _shownRevision = -1;
   int? _selectedBarIndex;
 
   @override
   void initState() {
     super.initState();
+    _index.addListener(_onIndexChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  /// Reads the file totals again once a scan ends, not for each part of it.
+  void _onIndexChanged() {
+    if (_index.isPartial || _index.revision == _shownRevision) return;
+    _shownRevision = _index.revision;
+    _loadData();
+  }
+
+  @override
+  void dispose() {
+    _index.removeListener(_onIndexChanged);
+    super.dispose();
   }
 
   @override
@@ -54,22 +70,15 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   Future<void> _loadData() async {
     final state = WhittleScope.read(context);
     try {
-      await state.libraryIndex.settled;
+      await _index.saved;
+      _shownRevision = _index.revision;
       final batches = await state.db.loadHistoryBatches();
       final lifetime = await state.db.loadLifetimeStats();
-      final allFiles = await state.libraryIndex.allFiles();
-      final progress = await state.db.loadReviewedProgressKeys();
-      final allReviewedKeys = {
-        ...progress.appliedKeys,
-        ...progress.pendingKeys,
-      };
-      var reviewedCount = 0;
-      for (final f in allFiles) {
-        final keys = WhittleDatabase.reviewedFileKeys(f);
-        if (keys.any(allReviewedKeys.contains)) {
-          reviewedCount++;
-        }
-      }
+      final allFiles = await _index.allFiles();
+      final reviews = await state.db.loadLibraryReviews();
+      final reviewedCount = allFiles
+          .where((f) => reviews.isKept(f) || reviews.isMarked(f))
+          .length;
       if (!mounted) return;
       setState(() {
         _batches = batches;
