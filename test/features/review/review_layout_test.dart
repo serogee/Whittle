@@ -33,6 +33,11 @@ void main() {
         await gateway.seedTestPresets(appState);
         await appState.completeOnboarding();
         await db.saveSetting('coach_cards_seen', 'true');
+        // A short name leaves room that must not push Proceed in.
+        await appState.renameQuickMovePreset(
+          appState.activeQuickMovePreset!.id,
+          'A',
+        );
         final files = (await gateway.listAllAccessibleFiles()).take(4).toList();
         sessionId = (await appState.createSession(
           title: 'Layout',
@@ -80,6 +85,12 @@ void main() {
         isTrue,
         reason: 'Keep is below or beside the preview',
       );
+      final proceed = tester.getRect(
+        find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == '_ProceedPill',
+        ),
+      );
+      expect(proceed.right, greaterThan(size.width - 24), reason: 'at the end');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.runAsync(() async {

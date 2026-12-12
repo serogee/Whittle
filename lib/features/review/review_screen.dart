@@ -1420,8 +1420,10 @@ class _IndividualViewState extends State<_IndividualView>
       (false, false) => 34.0,
     };
     final actionRowBottom = collapsedDockH + WSpace.xs;
+    // Fits the 48dp Undo and Skip circles with their labels at 1.5x text.
+    const actionRowHeight = 76.0;
     // Resting preview bottom extends behind the top ~1/3 of the 60dp buttons.
-    final restingPreviewBottom = actionRowBottom + 42.0;
+    final restingPreviewBottom = actionRowBottom + actionRowHeight / 2 + 10;
 
     void handleVerticalDragEnd(DragEndDetails details) {
       final vy = details.primaryVelocity ?? 0;
@@ -1448,7 +1450,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: () => _decide(DecisionType.discard, throwDir: -1),
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.undo_rounded,
           label: 'Undo',
           showLabel: true,
@@ -1460,7 +1462,7 @@ class _IndividualViewState extends State<_IndividualView>
           onTap: c.canUndo ? c.undo : null,
         ),
         _DockButton(
-          size: 36,
+          size: 48,
           icon: Symbols.skip_next_rounded,
           label: 'Skip',
           showLabel: true,
@@ -1537,21 +1539,18 @@ class _IndividualViewState extends State<_IndividualView>
               ),
             ),
 
-            // 2. Stationary 4-Button Action Row (behind scrim while hovered)
-            Positioned(
-              left: side > 0
-                  ? constraints.maxWidth - side + WSpace.gutter
-                  : WSpace.gutter,
-              right: WSpace.gutter,
-              bottom: actionRowBottom,
-              height: 64,
-              child: AnimatedBuilder(
-                animation: _hoverAnim,
-                builder: (context, child) =>
-                    _hoverAnim.value > 0.001 ? child! : const SizedBox.shrink(),
+            // 2. Stationary 4-Button Action Row, behind the scrim while Quick
+            // Move is open or opening.
+            if (_quickMoveExpanded)
+              Positioned(
+                left: side > 0
+                    ? constraints.maxWidth - side + WSpace.gutter
+                    : WSpace.gutter,
+                right: WSpace.gutter,
+                bottom: actionRowBottom,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
-            ),
 
             // 3. Animated Backdrop Scrim (covers Filmstrip & stationary buttons)
             Positioned.fill(
@@ -1717,22 +1716,19 @@ class _IndividualViewState extends State<_IndividualView>
               ),
             ),
 
-            // 5. Stationary 4-Button Action Row (in front of resting preview edge)
-            Positioned(
-              left: side > 0
-                  ? constraints.maxWidth - side + WSpace.gutter
-                  : WSpace.gutter,
-              right: WSpace.gutter,
-              bottom: actionRowBottom,
-              height: 64,
-              child: AnimatedBuilder(
-                animation: _hoverAnim,
-                builder: (context, child) => _hoverAnim.value <= 0.001
-                    ? child!
-                    : const SizedBox.shrink(),
+            // 5. Stationary 4-Button Action Row, in front of the resting
+            // preview edge. It comes forward as soon as Quick Move starts to
+            // close, so the closing dock uncovers it as it will stay.
+            if (!_quickMoveExpanded)
+              Positioned(
+                left: side > 0
+                    ? constraints.maxWidth - side + WSpace.gutter
+                    : WSpace.gutter,
+                right: WSpace.gutter,
+                bottom: actionRowBottom,
+                height: actionRowHeight,
                 child: buildActionRow(),
               ),
-            ),
 
             // 6. Anchored Quick Move Dock (smooth AnimatedSize expand/retract)
             Positioned(
@@ -2382,34 +2378,37 @@ class _QuickMoveDock extends StatelessWidget {
             if (!proceedInTopBar)
               Row(
                 children: [
-                  Flexible(
-                    child: WPressable(
-                      borderRadius: WRadius.smAll,
-                      onTap: onToggleExpand,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: WSpace.xs,
-                          vertical: WSpace.xxs,
-                        ),
-                        child: Text(
-                          expanded
-                              ? 'Collapse'
-                              : activePreset == null
-                              ? 'Quick Move'
-                              : pinned.isEmpty
-                              ? activePreset!.name
-                              : overflow.isEmpty
-                              ? activePreset!.name
-                              : '${activePreset!.name} (+${overflow.length})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WType.caption.copyWith(color: c.inkMuted),
+                  // Takes the free space, so Proceed stays at the end.
+                  Expanded(
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: WPressable(
+                        borderRadius: WRadius.smAll,
+                        onTap: onToggleExpand,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: WSpace.xs,
+                            vertical: WSpace.xxs,
+                          ),
+                          child: Text(
+                            expanded
+                                ? 'Collapse'
+                                : activePreset == null
+                                ? 'Quick Move'
+                                : pinned.isEmpty
+                                ? activePreset!.name
+                                : overflow.isEmpty
+                                ? activePreset!.name
+                                : '${activePreset!.name} (+${overflow.length})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: WType.caption.copyWith(color: c.inkMuted),
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: WSpace.xs),
-                  const Spacer(),
                   _ProceedPill(
                     pendingCount: pendingCount,
                     onProceed: onProceed,
