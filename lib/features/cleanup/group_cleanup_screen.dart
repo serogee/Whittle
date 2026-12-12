@@ -770,10 +770,13 @@ class _GroupCleanupScreenState extends State<GroupCleanupScreen> {
                     )
                   : RefreshIndicator(
                       color: c.ink,
-                      onRefresh: () async {
-                        await _index.refresh();
-                        await _loadData();
-                      },
+                      // The Updating line shows the scan, so the pull lets
+                      // go at once.
+                      onRefresh: () async => unawaited(
+                        _index.refresh().then((_) {
+                          if (mounted) return _loadData();
+                        }),
+                      ),
                       child: ListView.separated(
                         padding: EdgeInsets.fromLTRB(
                           WSpace.gutter,

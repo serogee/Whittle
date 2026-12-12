@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -48,7 +50,8 @@ class _HomeScreenState extends State<HomeScreen> {
         bottom: false,
         child: RefreshIndicator(
           color: c.ink,
-          onRefresh: state.libraryIndex.refresh,
+          // The Updating line shows the scan, so the pull lets go at once.
+          onRefresh: () async => unawaited(state.libraryIndex.refresh()),
           child: ListenableBuilder(
             listenable: state.libraryIndex,
             builder: (context, _) {
