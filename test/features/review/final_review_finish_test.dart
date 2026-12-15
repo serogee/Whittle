@@ -668,4 +668,81 @@ void main() {
     });
     await close(tester);
   });
+
+  /// Opens Final Review with one photo and one file Android has no Trash for,
+  /// both marked Discard. Returns them as (photo, noTrash).
+  Future<(FileEntry, FileEntry)> openNoTrash(WidgetTester tester) async {
+    late FileEntry photo;
+    late FileEntry noTrash;
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('whittle_notrash_');
+      await tempDir.delete(recursive: true);
+      gateway = ScriptedGateway(customRoot: tempDir);
+      db = WhittleDatabase(inMemory: true);
+      appState = WhittleAppState(database: db, gatewayOverride: gateway);
+      await appState.initialize();
+      final files = await gateway.listAllAccessibleFiles();
+      photo = files.firstWhere((f) => f.isTrashSupported);
+      noTrash = files.firstWhere(
+        (f) => !f.isTrashSupported && !f.safetyWarning.requiresExtraWarning,
+      );
+      var session = await appState.createSession(
+        title: 'No Trash',
+        subtitle: '',
+        files: [photo, noTrash],
+      );
+      for (final item in session.items) {
+        session = await appState.sessionEngine
+            .updatePendingDecisionFromFinalReview(
+              session: session,
+              itemId: item.itemId,
+              newDecision: DecisionType.discard,
+            );
+      }
+      sessionId = session.id;
+    });
+    await show(tester);
+    final cta = find.byWidgetPredicate(
+      (w) =>
+          w is WButton &&
+          (w.label.startsWith('Free ') || w.label.startsWith('Apply ')),
+    );
+    await waitFor(tester, cta);
+    tester.widget<WButton>(cta.first).onPressed!();
+    await waitFor(tester, find.text('No Trash for 1 file'));
+    return (photo, noTrash);
+  }
+
+  testWidgets('closing the No Trash question changes nothing', (tester) async {
+    final (photo, noTrash) = await openNoTrash(tester);
+
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    for (var i = 0; i < 5; i++) {
+      await settle(tester);
+    }
+
+    expect(find.textContaining('sorted'), findsNothing);
+    expect(gateway.calls, isEmpty);
+    await tester.runAsync(() async {
+      expect(await File(photo.uri).exists(), isTrue);
+      expect(await File(noTrash.uri).exists(), isTrue);
+    });
+    await close(tester);
+  });
+
+  testWidgets('files left out of a No Trash delete are set aside, not failed', (
+    tester,
+  ) async {
+    final (photo, noTrash) = await openNoTrash(tester);
+
+    await press(tester, 'Leave them out');
+    await applied(tester);
+
+    expect(find.textContaining('need a look'), findsNothing);
+    expect(gateway.calls, ['trash:${photo.name}']);
+    await tester.runAsync(() async {
+      expect(await File(noTrash.uri).exists(), isTrue);
+    });
+    await close(tester);
+  });
 }

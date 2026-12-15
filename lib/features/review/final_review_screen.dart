@@ -302,14 +302,25 @@ class _FinalReviewScreenState extends State<FinalReviewScreen> {
               'No Trash for ${noTrash.length} '
               '${noTrash.length == 1 ? 'file' : 'files'}',
           body:
-              'Android has no Trash for files in folders you added. '
-              'They would be deleted for good. Leave them out to keep them.',
+              'Android has no Trash for '
+              '${noTrash.length == 1 ? 'this file' : 'these files'}, so '
+              '${noTrash.length == 1 ? 'it' : 'they'} would be deleted for '
+              'good. Leave ${noTrash.length == 1 ? 'it' : 'them'} out to keep '
+              '${noTrash.length == 1 ? 'it' : 'them'}.',
           confirm: 'Delete them for good',
           cancel: 'Leave them out',
           destructive: true,
         );
-        if (!mounted) return;
-        if (ok == true) _permanentOk.addAll(noTrash.map((e) => e.itemId));
+        // Closing the sheet means not now, like the other questions here.
+        if (ok == null || !mounted) return;
+        if (ok) {
+          _permanentOk.addAll(noTrash.map((e) => e.itemId));
+        } else {
+          await _skip(noTrash);
+          final left = {for (final i in noTrash) i.itemId};
+          ready.removeWhere((i) => left.contains(i.itemId));
+          if (ready.isEmpty || !mounted) return;
+        }
       }
     }
 

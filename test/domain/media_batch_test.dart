@@ -66,51 +66,56 @@ void main() {
   Future<({CleanupSession session, ApplyBatchSummary summary})> apply(
     CleanupSession session, {
     bool Function()? isCancelled,
-  }) =>
-      engine.applyChanges(
-        session: session,
-        deletionPreference: DeletionPreference.permanentlyDelete,
-        confirmedPermanentFallbackIds: const {},
-        isCancelled: isCancelled,
-      );
+  }) => engine.applyChanges(
+    session: session,
+    deletionPreference: DeletionPreference.permanentlyDelete,
+    confirmedPermanentFallbackIds: const {},
+    isCancelled: isCancelled,
+  );
 
   SessionItem itemFor(CleanupSession s, FileEntry f) =>
       s.items.firstWhere((i) => i.file.name == f.name);
 
-  test('consent given: one dialog for discards, one for moved originals',
-      () async {
-    final res = await apply(await mixedSession());
+  test(
+    'consent given: one dialog for discards, one for moved originals',
+    () async {
+      final res = await apply(await mixedSession());
 
-    expect(gateway.batchCalls, ['delete:2', 'delete:2']);
-    expect(res.summary.succeededCount, 4);
-    expect(res.summary.failedCount, 0);
-    expect(res.summary.reclaimedBytes,
-        files[0].sizeBytes + files[1].sizeBytes);
-    for (final f in files) {
-      expect(await File(f.uri).exists(), isFalse, reason: f.name);
-      expect(itemFor(res.session, f).applied, isTrue);
-    }
-    for (final f in files.sublist(2)) {
-      expect(await File(p.join(dest.path, f.name)).exists(), isTrue);
-    }
-  });
+      expect(gateway.batchCalls, ['delete:2', 'delete:2']);
+      expect(res.summary.succeededCount, 4);
+      expect(res.summary.failedCount, 0);
+      expect(
+        res.summary.reclaimedBytes,
+        files[0].sizeBytes + files[1].sizeBytes,
+      );
+      for (final f in files) {
+        expect(await File(f.uri).exists(), isFalse, reason: f.name);
+        expect(itemFor(res.session, f).applied, isTrue);
+      }
+      for (final f in files.sublist(2)) {
+        expect(await File(p.join(dest.path, f.name)).exists(), isTrue);
+      }
+    },
+  );
 
-  test('consent denied: nothing removed, copies rolled back, all retryable',
-      () async {
-    gateway.consentGiven = false;
-    final res = await apply(await mixedSession());
+  test(
+    'consent denied: nothing removed, copies rolled back, all retryable',
+    () async {
+      gateway.consentGiven = false;
+      final res = await apply(await mixedSession());
 
-    expect(res.summary.succeededCount, 0);
-    expect(res.summary.failedCount, 4);
-    for (final f in files) {
-      expect(await File(f.uri).exists(), isTrue, reason: f.name);
-      final item = itemFor(res.session, f);
-      expect(item.applied, isFalse);
-      expect(item.executionStatus, ExecutionStatus.failed);
-    }
-    // No duplicate left behind in the destination.
-    expect(await dest.list().toList(), isEmpty);
-  });
+      expect(res.summary.succeededCount, 0);
+      expect(res.summary.failedCount, 4);
+      for (final f in files) {
+        expect(await File(f.uri).exists(), isTrue, reason: f.name);
+        final item = itemFor(res.session, f);
+        expect(item.applied, isFalse);
+        expect(item.executionStatus, ExecutionStatus.failed);
+      }
+      // No duplicate left behind in the destination.
+      expect(await dest.list().toList(), isEmpty);
+    },
+  );
 
   test('partial consent: refused files settle individually', () async {
     gateway.batchRefuses.addAll([files[1].name, files[3].name]);
@@ -118,11 +123,15 @@ void main() {
 
     expect(res.summary.succeededCount, 2);
     expect(itemFor(res.session, files[0]).applied, isTrue);
-    expect(itemFor(res.session, files[1]).executionStatus,
-        ExecutionStatus.failed);
+    expect(
+      itemFor(res.session, files[1]).executionStatus,
+      ExecutionStatus.failed,
+    );
     expect(itemFor(res.session, files[2]).applied, isTrue);
-    expect(itemFor(res.session, files[3]).executionStatus,
-        ExecutionStatus.failed);
+    expect(
+      itemFor(res.session, files[3]).executionStatus,
+      ExecutionStatus.failed,
+    );
     expect(await File(files[3].uri).exists(), isTrue);
     expect(await File(p.join(dest.path, files[3].name)).exists(), isFalse);
     expect(res.summary.reclaimedBytes, files[0].sizeBytes);
@@ -162,19 +171,23 @@ void main() {
     expect(after.executionStatus, ExecutionStatus.succeeded);
   });
 
-  test('resume: interrupted move with original intact needs inspection',
-      () async {
-    final session = await mixedSession();
-    final item = itemFor(session, files[2]);
-    await db.updateItemExecution(
-      itemId: item.itemId,
-      status: ExecutionStatus.inProgress,
-    );
+  test(
+    'resume: interrupted move with original intact needs inspection',
+    () async {
+      final session = await mixedSession();
+      final item = itemFor(session, files[2]);
+      await db.updateItemExecution(
+        itemId: item.itemId,
+        status: ExecutionStatus.inProgress,
+      );
 
-    final reconciled = await engine.reconcileOnResume(
-      (await db.loadSession(session.id))!,
-    );
-    expect(itemFor(reconciled, files[2]).executionStatus,
-        ExecutionStatus.needsInspection);
-  });
+      final reconciled = await engine.reconcileOnResume(
+        (await db.loadSession(session.id))!,
+      );
+      expect(
+        itemFor(reconciled, files[2]).executionStatus,
+        ExecutionStatus.needsInspection,
+      );
+    },
+  );
 }
