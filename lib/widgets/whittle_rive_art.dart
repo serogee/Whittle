@@ -82,9 +82,7 @@ class _WhittleBirdMascotState extends State<WhittleBirdMascot> {
         : SizedBox(
             width: widget.size,
             height: widget.size,
-            child: CustomPaint(
-              painter: _StaticBirdPainter(mood: widget.mood),
-            ),
+            child: CustomPaint(painter: _StaticBirdPainter(mood: widget.mood)),
           );
 
     // The bird is drawn in near-black; on a dark page it sits on a light
