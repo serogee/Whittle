@@ -939,7 +939,9 @@ class _FilesScreenState extends State<FilesScreen>
       case 'folder':
         final name = await askName(context, title: 'New folder', hint: 'Name');
         if (name == null) return;
-        final res = await state.gateway.createFolder(tab.currentUri, name);
+        final res = await _guard(
+          () => state.gateway.createFolder(tab.currentUri, name),
+        );
         state.invalidateFolderMetrics(tab.currentUri);
         await state.loadTabEntries(tabIdx, forceMetrics: true);
         if (context.mounted && !res.isSuccess) {
@@ -1147,7 +1149,7 @@ class _FilesScreenState extends State<FilesScreen>
       hint: 'Name',
     );
     if (name == null || name == entry.name) return;
-    final res = await state.gateway.renameEntry(entry, name);
+    final res = await _guard(() => state.gateway.renameEntry(entry, name));
     if (res.isSuccess) {
       // A search can list files from other folders than the one of the tab. A
       // folder the user added has no path to tell which, so the name alone
@@ -1220,10 +1222,15 @@ class _FilesScreenState extends State<FilesScreen>
     var done = 0;
     final moved = <FileEntry, ({String? uri, String? name})>{};
     ConflictStrategy? forAll;
+    // Android 11+ media: the copy is in place, and removing the original
+    // needs one system consent for the whole batch.
+    final pending = <FileEntry, FileOperationResult>{};
     for (final entry in entries) {
-      Future<FileOperationResult> run(ConflictStrategy s) => isMove
-          ? state.gateway.moveEntry(entry, dest, conflict: s)
-          : state.gateway.copyEntry(entry, dest, conflict: s);
+      Future<FileOperationResult> run(ConflictStrategy s) => _guard(
+        () => isMove
+            ? state.gateway.moveEntry(entry, dest, conflict: s)
+            : state.gateway.copyEntry(entry, dest, conflict: s),
+      );
       var strategy = forAll ?? ConflictStrategy.ask;
       var res = await run(strategy);
       if (res.outcome == FileOpOutcome.nameConflict && context.mounted) {
@@ -1233,6 +1240,11 @@ class _FilesScreenState extends State<FilesScreen>
         strategy = choice.strategy;
         if (strategy != ConflictStrategy.skip) res = await run(strategy);
       }
+      if (res.outcome == FileOpOutcome.copiedPendingSourceRemoval &&
+          res.resultUri != null) {
+        pending[entry] = res;
+        continue;
+      }
       if (!res.isSuccess) continue;
       done++;
       // With "skip", success can also mean that the file stayed.
@@ -1240,6 +1252,7 @@ class _FilesScreenState extends State<FilesScreen>
         moved[entry] = (uri: res.resultUri, name: res.resultName);
       }
     }
+    done += await _removeMovedOriginals(state, pending, moved);
     await state.followMoves(moved, folder: dest, movedTo: picked.label);
 
     state.clearTabSelection(state.activeTabIndex);
@@ -1255,6 +1268,66 @@ class _FilesScreenState extends State<FilesScreen>
         done == entries.length
             ? '$verb ${_files(done)}'
             : '$verb $done of ${_files(entries.length)}',
+      );
+    }
+  }
+
+  /// Removes the originals of moves whose copies are in place, behind one
+  /// consent dialog per batch. Where Android refuses, the copy is removed
+  /// again so nothing ends up twice. Returns how many moves finished.
+  Future<int> _removeMovedOriginals(
+    WhittleAppState state,
+    Map<FileEntry, FileOperationResult> pending,
+    Map<FileEntry, ({String? uri, String? name})> moved,
+  ) async {
+    var finished = 0;
+    final entries = pending.keys.toList();
+    const chunk = 400;
+    for (var i = 0; i < entries.length; i += chunk) {
+      final part = entries.sublist(
+        i,
+        i + chunk > entries.length ? entries.length : i + chunk,
+      );
+      Map<String, FileOperationResult> outcomes = const {};
+      try {
+        final batch = await state.gateway.mediaBatch(MediaBatchOp.delete, [
+          for (final e in part) e.uri,
+        ]);
+        outcomes = batch.outcomes;
+      } catch (_) {
+        outcomes = const {};
+      }
+      for (final entry in part) {
+        final copy = pending[entry]!;
+        if (outcomes[entry.uri]?.outcome == FileOpOutcome.succeeded) {
+          moved[entry] = (uri: copy.resultUri, name: copy.resultName);
+          finished++;
+        } else {
+          await _guard(
+            () => state.gateway.deleteEntryPermanently(
+              entry.copyWith(
+                uri: copy.resultUri!,
+                name: copy.resultName ?? entry.name,
+              ),
+            ),
+          );
+        }
+      }
+    }
+    return finished;
+  }
+
+  /// Runs one storage call. A platform error becomes a failed result, so one
+  /// file can't stop the rest or fail without a message.
+  static Future<FileOperationResult> _guard(
+    Future<FileOperationResult> Function() op,
+  ) async {
+    try {
+      return await op();
+    } catch (_) {
+      return const FileOperationResult(
+        outcome: FileOpOutcome.failed,
+        message: "Android couldn't do that here.",
       );
     }
   }

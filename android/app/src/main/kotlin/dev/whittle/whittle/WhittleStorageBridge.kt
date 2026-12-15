@@ -3,6 +3,7 @@ package dev.whittle.whittle
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -1999,37 +2000,91 @@ class WhittleStorageBridge(
     }
 
     private fun renameEntry(uriStr: String, newName: String): Map<String, Any?> {
-        if (isPlainPath(uriStr)) {
-            val file = toPlainFile(uriStr)
-            if (!file.exists()) {
-                return mapOf("outcome" to "failed", "message" to "File no longer exists.")
-            }
-            val parent = file.parentFile
-                ?: return mapOf("outcome" to "failed", "message" to "Parent folder unavailable.")
-            val target = File(parent, newName)
-            if (target.exists()) {
-                return mapOf("outcome" to "nameConflict", "message" to "$newName already exists.")
-            }
-            val oldPath = file.absolutePath
-            val ok = file.renameTo(target)
-            return if (ok) {
-                rescanPaths(oldPath, target.absolutePath)
-                mapOf(
-                    "outcome" to "succeeded",
-                    "resultName" to target.name,
-                    "resultUri" to target.absolutePath
-                )
-            } else {
-                mapOf("outcome" to "failed", "message" to "Could not rename this file.")
-            }
+        if (isPlainPath(uriStr)) return renamePlainFile(toPlainFile(uriStr), newName)
+        val uri = Uri.parse(uriStr)
+        if (uriStr.startsWith("content://media/")) return renameMediaEntry(uri, newName)
+        // A single-document DocumentFile cannot rename, so ask the provider.
+        return try {
+            val renamed = DocumentsContract.renameDocument(activity.contentResolver, uri, newName)
+                ?: return mapOf("outcome" to "failed", "message" to "Android rejected the rename request.")
+            val actualName = DocumentFile.fromSingleUri(activity, renamed)?.name ?: newName
+            mapOf("outcome" to "succeeded", "resultName" to actualName, "resultUri" to renamed.toString())
+        } catch (e: IllegalStateException) {
+            mapOf("outcome" to "nameConflict", "message" to "$newName already exists.")
+        } catch (e: SecurityException) {
+            mapOf("outcome" to "accessLost", "message" to "Whittle can no longer change this folder.")
+        } catch (e: Exception) {
+            mapOf("outcome" to "failed", "message" to "This file can't be renamed here.")
         }
-        val doc = DocumentFile.fromSingleUri(activity, Uri.parse(uriStr))
-            ?: return mapOf("outcome" to "failed", "message" to "File cannot be renamed here.")
-        val ok = doc.renameTo(newName)
+    }
+
+    private fun renamePlainFile(file: File, newName: String): Map<String, Any?> {
+        if (!file.exists()) {
+            return mapOf("outcome" to "failed", "message" to "File no longer exists.")
+        }
+        val parent = file.parentFile
+            ?: return mapOf("outcome" to "failed", "message" to "Parent folder unavailable.")
+        val target = File(parent, newName)
+        if (target.exists()) {
+            return mapOf("outcome" to "nameConflict", "message" to "$newName already exists.")
+        }
+        val oldPath = file.absolutePath
+        val ok = try {
+            file.renameTo(target)
+        } catch (_: SecurityException) {
+            false
+        }
         return if (ok) {
-            mapOf("outcome" to "succeeded", "resultName" to newName, "resultUri" to doc.uri.toString())
+            rescanPaths(oldPath, target.absolutePath)
+            mapOf(
+                "outcome" to "succeeded",
+                "resultName" to target.name,
+                "resultUri" to target.absolutePath
+            )
         } else {
-            mapOf("outcome" to "failed", "message" to "Android rejected the rename request.")
+            mapOf("outcome" to "failed", "message" to "Could not rename this file.")
+        }
+    }
+
+    /** Renames a MediaStore item, keeping its URI where Android allows it. */
+    private fun renameMediaEntry(uri: Uri, newName: String): Map<String, Any?> {
+        @Suppress("DEPRECATION")
+        val path = try {
+            activity.contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        } catch (_: Exception) {
+            null
+        }
+        val file = path?.let { File(it) }
+        if (file != null && File(file.parentFile, newName).exists()) {
+            return mapOf("outcome" to "nameConflict", "message" to "$newName already exists.")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            // Older MediaStore does not move the file when its name changes.
+            return if (file != null) renamePlainFile(file, newName)
+            else mapOf("outcome" to "failed", "message" to "This file can't be renamed here.")
+        }
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+            }
+            if (activity.contentResolver.update(uri, values, null, null) > 0) {
+                mapOf("outcome" to "succeeded", "resultName" to newName, "resultUri" to uri.toString())
+            } else {
+                mapOf("outcome" to "failed", "message" to "Android rejected the rename request.")
+            }
+        } catch (e: SecurityException) {
+            if (file != null && hasAllFilesAccess()) {
+                renamePlainFile(file, newName)
+            } else {
+                mapOf(
+                    "outcome" to "failed",
+                    "message" to "Android only lets Whittle rename this with All files access."
+                )
+            }
+        } catch (e: Exception) {
+            mapOf("outcome" to "failed", "message" to "This file can't be renamed here.")
         }
     }
 
