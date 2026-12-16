@@ -278,7 +278,7 @@ Without `android/key.properties`, release builds are signed with the debug key. 
 
 ## 📜 10. License
 
-Copyright (C) 2026 [serogee](https://github.com/serogee), [owendenied](https://github.com/owendenied), and Whittle contributors.
+Copyright (C) 2026 [serogee](https://github.com/serogee), [owendenied](https://github.com/owendenied), [minillyy](https://github.com/minillyy), and Whittle contributors.
 
 Whittle is free software. You can redistribute it and modify it under the GNU General Public License, as published by the Free Software Foundation, either version 3 of the License or, at your option, any later version.
 
