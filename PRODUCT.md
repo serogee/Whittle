@@ -14,7 +14,7 @@ Whittle helps someone review a batch of files and decide, file by file or in a g
 
 ## Positioning
 
-Every decision is safe until Final Review. Whittle queues Discard, Keep and Move in a local database, lets the user undo any of them, and only touches storage when they press the final button. It is fully offline: no account, no internet, nothing uploaded. A cloud cleaner cannot truthfully claim either.
+Every decision is safe until Final Review. Whittle queues Discard, Keep and Move in a local database, lets the user undo any of them, and only touches storage when they press the final button. It works offline: no account, nothing uploaded, and no network use except an update check the user starts. A cloud cleaner cannot truthfully claim either.
 
 ## Operating Context
 
@@ -26,7 +26,7 @@ Every decision is safe until Final Review. Whittle queues Discard, Keep and Move
 
 ## Capabilities and Constraints
 
-- Offline only. The app has no `INTERNET` permission, so every font, icon and asset is bundled.
+- Offline first. Scanning, review and every file operation work without a connection, and every font, icon and asset is bundled. The `INTERNET` permission exists only so the user can check GitHub Releases and download an update from Settings. Nothing runs in the background, and no file or personal data is sent.
 - Flutter + Kotlin, Android 7.0+ (API 24). Material 3 is the structural rulebook; system dynamic colour is off so the brand stays consistent.
 - Terminology: **Discard**, **Keep**, **Move** (the three decisions), **session** (a saved batch), **Final Review**, **Quick Move folders**. "Apply" is what Final Review does.
 - Spec capabilities that must stay reachable: folder tabs in the file browser, simple/advanced type filters, exact duplicate-image detection, undo, per-file failure resolution.
