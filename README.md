@@ -1,7 +1,5 @@
 <h1 align="center">
-  <img src="assets/branding/whittle_logo.svg" alt="" width="88" height="88" />
-  <br />
-  Whittle
+  <img src=".github/assets/whittle-header.svg" alt="Whittle" width="264" height="80" />
 </h1>
 
 <p align="center">
@@ -14,6 +12,9 @@
     <img src="https://img.shields.io/badge/Android_7.0%2B-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=20251C" alt="Android 7.0 and later" />
   </a>
 </p>
+
+> [!WARNING]
+> Yahallow! Whittle is still in active development and may contain bugs. Back up important files before cleaning, check [known issues](https://github.com/serogee/Whittle/issues), and [open an issue](https://github.com/serogee/Whittle/issues/new) if anything breaks or feels off. Haven't defined a contribution convention yet, but feel free to do so.
 
 Whittle is an offline Android file manager for clearing out a full phone a few files at a time. Mark each file Discard, Keep, or Move, and nothing changes until you confirm.
 
